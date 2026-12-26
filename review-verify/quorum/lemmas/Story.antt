@@ -1,0 +1,49 @@
+from RattleGenerated.Prelude use
+    Bool, List, [], false, inl, inr, refl, true, ℕ, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.quorum.specs.Base use Decides, Escalates, HasFailedSize, any_missed, count, votes
+from Rattle.quorum.types use Allow, Ballot, Block, Decision, Exhausted, Failed, Partial, Slot
+
+pub allow_requires_quorum_and_strict_lead : (slots : List Slot) (required pass block : ℕ)
+  → Decides (votes slots) required (count slots pass) (count slots block) Allow
+  → (0 < votes slots) × (required ≤ votes slots) × (count slots block < count slots pass)
+allow_requires_quorum_and_strict_lead _ _ _ _ (inl (_, bad)) = absurd (grind only (bad))
+allow_requires_quorum_and_strict_lead _ _ _ _ (inr (inl (_, _, bad))) = absurd (grind only (bad))
+allow_requires_quorum_and_strict_lead _ _ _ _ (inr (inr (inl (n, q, win, _)))) = (n, q, win)
+allow_requires_quorum_and_strict_lead _ _ _ _ (inr (inr (inr (_, _, _, bad)))) = absurd (grind only (bad))
+
+pub ties_block : (slots : List Slot) (required pass block : ℕ) (out : Decision)
+  → 0 < votes slots → required ≤ votes slots → count slots pass ≡ count slots block
+  → Decides (votes slots) required (count slots pass) (count slots block) out → out ≡ Block
+ties_block _ _ _ _ _ n _ _ (inl (empty, _)) = absurd (grind only (empty, n))
+ties_block _ _ _ _ _ _ q _ (inr (inl (_, few, _))) = absurd (grind only (q, few))
+ties_block _ _ _ _ _ _ _ tie (inr (inr (inl (_, _, lead, _)))) = absurd (grind only (tie, lead))
+ties_block _ _ _ _ _ _ _ _ (inr (inr (inr (_, _, _, blocked)))) = blocked
+
+pub failed_slot : (slots : List Slot) → any_missed slots ≡ true → HasFailedSize slots
+failed_slot [] bad = absurd (grind only (bad))
+failed_slot (Ballot _ _ ∷ rest) h = inr (failed_slot rest h)
+failed_slot (Exhausted false ∷ rest) h = inr (failed_slot rest h)
+failed_slot (Exhausted true ∷ _) _ = inl refl
+
+pub escalation_requires_failed_slot : (slots : List Slot) (out : Decision)
+  → Escalates out (any_missed slots) true
+  → ((out ≡ Failed) ⊎ (out ≡ Partial)) × HasFailedSize slots
+escalation_requires_failed_slot slots Failed h = (inl refl, failed_slot slots (grind only (h)))
+escalation_requires_failed_slot slots Partial h = (inr refl, failed_slot slots (grind only (h)))
+escalation_requires_failed_slot _ Allow bad = absurd (grind only (bad))
+escalation_requires_failed_slot _ Block bad = absurd (grind only (bad))
+
+pub count_bounded_by_voters : (slots : List Slot) (choice : ℕ) → count slots choice ≤ votes slots
+count_bounded_by_voters [] _ = grind
+count_bounded_by_voters (Exhausted _ ∷ rest) choice = count_bounded_by_voters rest choice
+count_bounded_by_voters (Ballot c _ ∷ rest) choice =
+  let bound = count_bounded_by_voters rest choice in grind only (bound)
+
+pub no_quorum_no_decision : (slots : List Slot) (required pass block : ℕ) (out : Decision)
+  → votes slots < required
+  → Decides (votes slots) required (count slots pass) (count slots block) out
+  → ((votes slots ≡ 0) × (out ≡ Failed)) ⊎ ((0 < votes slots) × (out ≡ Partial))
+no_quorum_no_decision _ _ _ _ _ _ (inl failed) = inl failed
+no_quorum_no_decision _ _ _ _ _ _ (inr (inl (n, _, partial))) = inr (n, partial)
+no_quorum_no_decision _ _ _ _ _ few (inr (inr (inl (_, q, _, _)))) = absurd (grind only (few, q))
+no_quorum_no_decision _ _ _ _ _ few (inr (inr (inr (_, q, _, _)))) = absurd (grind only (few, q))

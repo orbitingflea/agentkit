@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from agentkit._markdown import render
@@ -93,6 +93,15 @@ class PrivacyCheckConfig:
             assert self.secrets_only_spec is not None
             return self.secrets_only_spec
         return self.spec
+
+    def gate_spec(self, repo_slug: str | None) -> ClassifierSpec:
+        spec = self.spec_for_repo(repo_slug)
+        return replace(
+            spec,
+            tie_priority=frozenset(
+                c.name for c in spec.choices if c.name != PRIVACY_PASS_CHOICE
+            ),
+        )
 
     def regex_rules_for_repo(
         self, repo_slug: str | None

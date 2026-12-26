@@ -1,0 +1,73 @@
+from RattleGenerated.Prelude use Bool, cond, eqb, false, inl, inr, refl, true, ℕ, ⊤, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.verdicts.specs.Base use Run, World, advance, next, start, write
+from Rattle.verdicts.types use
+    Absent, Attempt, Fast, FastVerdict, Finish, Recheck, Transient, Verdict
+from std.Path use subst
+
+pub policy_separation : (world : World) (digest key : ℕ) (attempt : Attempt)
+  → key ≢ digest → write world digest attempt key ≡ world key
+policy_separation world digest key attempt different = grind only (different)
+
+pub transient_preserves_rebuttal : (world : World) (digest : ℕ)
+  → world digest ≡ FastVerdict false → write world digest Transient digest ≡ FastVerdict false
+transient_preserves_rebuttal world digest blocked = grind only (blocked)
+
+pub first_fast : (world : World) (key : ℕ) (clean : Bool)
+  → world key ≡ Absent
+  → write world key (Fast clean) key ≡ FastVerdict clean
+first_fast world key clean empty = grind only (empty)
+
+pub direct_recheck : (world : World) (key : ℕ) (allowed : Bool)
+  → world key ≡ Absent → write world key (Finish allowed) key ≡ Recheck allowed
+direct_recheck world key allowed empty = grind only (empty)
+
+pub recheck_supersedes_fast : (world : World) (key : ℕ) (clean allowed : Bool)
+  → world key ≡ FastVerdict clean → write world key (Finish allowed) key ≡ Recheck allowed
+recheck_supersedes_fast world key clean allowed prior = grind only (prior)
+
+abbrev pub Monotone : Verdict → Verdict → Type 0
+Monotone Absent _ = ⊤
+Monotone (FastVerdict clean) out = (out ≡ FastVerdict clean) ⊎ ((b : Bool) × (out ≡ Recheck b))
+Monotone (Recheck b) out = out ≡ Recheck b
+
+holds : (v : Verdict) → Monotone v v
+holds Absent = tt
+holds (FastVerdict _) = inl refl
+holds (Recheck _) = refl
+
+preserve : (first now : Verdict) (attempt : Attempt)
+  → Monotone first now → Monotone first (advance now attempt)
+preserve Absent _ _ h = h
+preserve (FastVerdict _) _ (Fast _) (inl eq) = inl (grind only (eq))
+preserve (FastVerdict _) _ (Finish b) (inl eq) = inr (b, grind only (eq))
+preserve (FastVerdict _) _ Transient (inl eq) = inl (grind only (eq))
+preserve (FastVerdict _) _ _ (inr (b, eq)) = inr (b, grind only (eq))
+preserve (Recheck _) _ _ eq = grind only (eq)
+
+pub concurrent_upserts_monotone : {first world : World}
+  → Run first world → (key : ℕ) → Monotone (first key) (world key)
+concurrent_upserts_monotone {first} start key = holds (first key)
+concurrent_upserts_monotone {first} (next {world} prior digest attempt) key =
+  let h = concurrent_upserts_monotone prior key in
+  elim (eqb key digest) as (λ yes. Monotone (first key) (cond yes (advance (world key) attempt) (world key))) [
+    | true ↦ preserve (first key) (world key) attempt h
+    | false ↦ h
+  ]
+
+pub retry_after_transient : (world : World) (digest : ℕ) (allowed : Bool)
+  → world digest ≡ FastVerdict false
+  → write (write world digest Transient) digest (Finish allowed) digest ≡ Recheck allowed
+retry_after_transient world digest allowed blocked =
+  recheck_supersedes_fast (write world digest Transient) digest false allowed (transient_preserves_rebuttal world digest blocked)
+
+pub recheck_is_final : {first world : World} (key : ℕ) (allowed : Bool)
+  → first key ≡ Recheck allowed → Run first world → world key ≡ Recheck allowed
+recheck_is_final {first} {world} key allowed done run =
+  subst (λ v. Monotone v (world key)) done (concurrent_upserts_monotone run key)
+
+pub leak_survives_late_writes : (first world : World) (key : ℕ)
+  → first key ≡ FastVerdict true
+  → Run (write first key (Finish false)) world
+  → world key ≡ Recheck false
+leak_survives_late_writes first world key clean run =
+  recheck_is_final key false (recheck_supersedes_fast first key true false clean) run

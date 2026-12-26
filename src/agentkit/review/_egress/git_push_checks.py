@@ -171,6 +171,7 @@ def _run_one_check(
             attachments={},
             runner_override=runner_override,
             host_only=True,
+            tie_priority=check.block_choices,
             addendum=addendum,
         )
         if result.status != "ok" or result.choice is None:

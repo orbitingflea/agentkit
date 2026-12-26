@@ -85,6 +85,10 @@ def privacy_rules_digest(
         "rules_text": spec.rules_text,
         "secrets_only": secrets_only,
     }
+    if max(len(classifiers), len(recheck_classifiers)) > 1:
+        order = spec.tie_order
+        if order != tuple(c.name for c in spec.choices):
+            payload["tie_order"] = order
     if gitleaks:
         payload["gitleaks"] = True
     raw = json.dumps(

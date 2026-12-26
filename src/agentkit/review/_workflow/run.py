@@ -417,7 +417,7 @@ def _classify_plan(
                 seats,
                 host.panel.classifiers,
                 min_classifiers=host.panel.min_classifiers,
-            ),
+            ).result,
         ),
     )
 
@@ -536,6 +536,7 @@ def execute_classify(
     runner_override: Mapping[str, RunnerFn] | None = None,
     config_file: Path | None = None,
     host_only: bool = False,
+    tie_priority: frozenset[str] = frozenset(),
     addendum: str | None = None,
 ) -> ClassifyResult:
     if name in BUILTIN_PRIVACY_COMMANDS:
@@ -549,6 +550,8 @@ def execute_classify(
         spec = project.classifiers.get(name)
         if spec is None:
             raise RefusalError(f"unknown classifier {name!r}")
+        if tie_priority:
+            spec = replace(spec, tie_priority=tie_priority)
         if addendum is not None:
             spec = replace(spec, question=f"{spec.question}\n\n{addendum}")
         return _classify_plan(

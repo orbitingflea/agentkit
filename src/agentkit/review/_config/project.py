@@ -85,6 +85,12 @@ class ClassifierSpec:
     choices: tuple[ClassifyChoice, ...]
     rules_text: str = ""
     rules_files: tuple[ConfigFileDigest, ...] = ()
+    tie_priority: frozenset[str] = frozenset()
+
+    @property
+    def tie_order(self) -> tuple[str, ...]:
+        names = (choice.name for choice in self.choices)
+        return tuple(sorted(names, key=lambda name: name not in self.tie_priority))
 
 
 @dataclass(frozen=True, slots=True)

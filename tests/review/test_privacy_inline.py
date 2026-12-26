@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -388,3 +389,24 @@ def test_inline_window_checks_primary_seat_not_unused_smaller_fallback(
     )
     assert res.status == "ok" and res.choice == "clean"
     assert seen == ["primary"]
+
+
+def test_privacy_digest_changes_only_when_tie_outcomes_can_change() -> None:
+    seat = (SeatProfile("s", "fake", "m"),)
+    clean = ClassifyChoice("clean", "ok")
+    leak = ClassifyChoice("leak", "no")
+
+    def digest(spec: ClassifierSpec, fast: int, recheck: int) -> str:
+        return privacy_rules_digest(
+            spec,
+            secrets_only=False,
+            classifiers=(seat,) * fast,
+            recheck_classifiers=(seat,) * recheck,
+        )
+
+    for choices in ((leak, clean), (clean, leak)):
+        original = ClassifierSpec("privacy-check", "Q", choices)
+        priority = replace(original, tie_priority=frozenset({"leak"}))
+        for fast, recheck in ((1, 0), (1, 1), (2, 0), (1, 2)):
+            changed = digest(original, fast, recheck) != digest(priority, fast, recheck)
+            assert changed == (choices[0] == clean and max(fast, recheck) > 1)
