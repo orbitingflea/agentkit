@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import weakref
 from pathlib import Path
 from typing import Any, cast
 
@@ -141,6 +142,30 @@ def test_find_by_id_reads_only_exact_matches_in_cold_and_changed_projects(
     ]
     assert opened == ["target.json", "target.json"]
     assert [t.id for t in reader.list_all("b")] == ["target", "unrelated"]
+
+
+def test_find_by_id_releases_deleted_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class TrackedThread(Thread):
+        pass
+
+    loaded: list[weakref.ReferenceType[Thread]] = []
+
+    def track_thread(*args: Any, **kwargs: Any) -> Thread:
+        thread = TrackedThread(*args, **kwargs)
+        loaded.append(weakref.ref(thread))
+        return thread
+
+    writer = ThreadStore(tmp_path)
+    writer.save("a", Thread("one", "k1", "First"))
+    writer.save("a", Thread("two", "k2", "Second"))
+    reader = ThreadStore(tmp_path)
+    monkeypatch.setattr("agentkit.chat._store.Thread", track_thread)
+    assert reader.find_by_id("one")
+    (tmp_path / "a" / "threads" / "one.json").unlink()
+    assert reader.find_by_id("two")
+    assert loaded[0]() is None
 
 
 def test_find_by_id_raises_only_for_matching_symlink_loop(tmp_path: Path) -> None:

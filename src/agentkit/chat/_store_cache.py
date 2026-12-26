@@ -261,6 +261,7 @@ class MetaCache:
             proj = self._projects.get(p)
             if proj is not None and proj.dir_sig == sig:
                 return tid in proj.tid_set
+            self._projects.pop(p, None)
             return f"{tid}.json" in os.listdir(d)
         except OSError as exc:
             self._projects.pop(p, None)
