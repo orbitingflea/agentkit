@@ -144,8 +144,15 @@ def test_git_isolation_checkpoint_and_folder_selection(
     outside_md.write_text("# Secret\n", encoding="utf-8")
     (repo_dir / "links").mkdir()
     (repo_dir / "links/ext.md").symlink_to(outside_md)
-    (repo_dir / "guides/alias.md").symlink_to(repo_dir / "index.md")
-    assert list_markdown_files(repo) == ("guides/a.md", "guides/draft.md", "index.md")
+    (repo_dir / "links/dangling.md").symlink_to(repo_dir / "missing.md")
+    (repo_dir / "guides/alias.md").symlink_to("../index.md")
+    _git(repo_dir, "add", "guides/alias.md")
+    assert list_markdown_files(repo) == (
+        "guides/a.md",
+        "guides/alias.md",
+        "guides/draft.md",
+        "index.md",
+    )
     folders = discover_folders(repo)
     assert folders == (".", "guides")
     assert select_oldest_unvisited(folders, {".": "2026-12-24T00:00:00Z"}) == (
