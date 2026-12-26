@@ -45,9 +45,3 @@ pub fn step_value(current: Option<u64>, op: JournalOp) -> Option<Option<u64>>
         OpAction::RejectExternalMutation => None,
     }
 }
-
-pub fn needs_recovery(journal_present: bool) -> bool
-    ensures { result ≡ journal_present }
-{
-    journal_present
-}
