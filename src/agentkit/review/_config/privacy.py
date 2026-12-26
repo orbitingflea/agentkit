@@ -47,9 +47,7 @@ class PrivacyRegexRule:
     """One host-configured deterministic regex pre-scan rule."""
 
     name: str
-    pattern: str
     regex: re.Pattern[str]
-    allow: str | None = None
     allow_regex: re.Pattern[str] | None = None
     allow_self_repo: bool = False
     secrets_only: bool = False
@@ -142,19 +140,20 @@ def _parse_regex_rules(raw: object, where: str) -> tuple[PrivacyRegexRule, ...]:
         if name in seen:
             raise ConfigError(f"{item_where}.name: duplicate regex rule {name!r}")
         seen.add(name)
-        pattern = _as_str(tbl.get("pattern"), f"{item_where}.pattern")
-        compiled = _compile_regex(pattern, f"{item_where}.pattern")
-        allow_raw: str | None = None
+        compiled = _compile_regex(
+            _as_str(tbl.get("pattern"), f"{item_where}.pattern"),
+            f"{item_where}.pattern",
+        )
         allow_compiled: re.Pattern[str] | None = None
         if "allow" in tbl:
-            allow_raw = _as_str(tbl["allow"], f"{item_where}.allow")
-            allow_compiled = _compile_regex(allow_raw, f"{item_where}.allow")
+            allow_compiled = _compile_regex(
+                _as_str(tbl["allow"], f"{item_where}.allow"),
+                f"{item_where}.allow",
+            )
         rules.append(
             PrivacyRegexRule(
                 name=name,
-                pattern=pattern,
                 regex=compiled,
-                allow=allow_raw,
                 allow_regex=allow_compiled,
                 allow_self_repo=_as_bool(
                     tbl.get("allow_self_repo", False),

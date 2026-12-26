@@ -28,6 +28,7 @@ _FILE_START_PREFIXES = ("diff --git ", "diff --cc ", "diff --combined ")
 _HUNK_HDR_RE = re.compile(r"^(@{2,}) (.+?) \1(?: |$)")
 _OLD_RANGE_RE = re.compile(r"-(\d+)(?:,(\d+))?")
 _NEW_RANGE_RE = re.compile(r"\+(\d+)(?:,(\d+))?")
+_COMMIT_HASH_RE = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?(?: |$)")
 
 
 def _seat_entry(seat: SeatProfile) -> list[str]:
@@ -68,7 +69,13 @@ def privacy_rules_digest(
         "question": spec.question,
         "recheck_classifiers": [_seat_slot_entry(s) for s in recheck_classifiers],
         "regex_rules": [
-            [r.name, r.pattern, r.allow, r.allow_self_repo, r.secrets_only]
+            [
+                r.name,
+                r.regex.pattern,
+                r.allow_regex.pattern if r.allow_regex is not None else None,
+                r.allow_self_repo,
+                r.secrets_only,
+            ]
             for r in regex_rules
         ],
         "rules_text": spec.rules_text,
@@ -101,10 +108,22 @@ def _parse_hunk_header(line: str) -> tuple[int, list[int], int] | None:
     return prefix_len, old_rems, new_rem
 
 
-def _iter_added_diff(diff_text: str) -> tuple[list[str], dict[str, list[str]]]:
-    """Parse unified/combined diffs with hunk tracking; return (filtered_diff_lines, added_by_path)."""
+def _diff_path(line: str, prefix: str) -> str:
+    return line[4:].partition("\t")[0].strip('"').removeprefix(prefix)
+
+
+def _parse_diff(
+    diff_text: str,
+) -> tuple[list[str], dict[str, list[str]], dict[str, list[str]], list[str]]:
+    """Parse unified/combined diffs with hunk tracking.
+
+    Returns `(added_diff_lines, added_by_path, hunk_by_path, outside_lines)`.
+    """
     out: list[str] = []
     added_by_path: dict[str, list[str]] = {}
+    hunk_by_path: dict[str, list[str]] = {}
+    outside: list[str] = []
+    old_path = ""
     cur_path = ""
     cur_file_hdr: list[str] = []
     cur_hunk_hdr: str | None = None
@@ -137,9 +156,12 @@ def _iter_added_diff(diff_text: str) -> tuple[list[str], dict[str, list[str]]]:
         line = raw_line.removesuffix("\r")
         if in_hunk:
             if line.startswith("\\"):
+                outside.append(line)
                 continue
             if len(line) >= prefix_len and all(ch in "+- " for ch in line[:prefix_len]):
                 prefix = line[:prefix_len]
+                body = line[prefix_len:]
+                hunk_by_path.setdefault(cur_path, []).append(body)
                 if "-" in prefix:
                     for idx, ch in enumerate(prefix):
                         if ch == "-" and old_rems[idx] > 0:
@@ -152,11 +174,12 @@ def _iter_added_diff(diff_text: str) -> tuple[list[str], dict[str, list[str]]]:
                             old_rems[idx] -= 1
                     if "+" in prefix:
                         cur_hunk_adds.append(line)
-                        added_by_path.setdefault(cur_path, []).append(line[prefix_len:])
+                        added_by_path.setdefault(cur_path, []).append(body)
                 if new_rem == 0 and all(r == 0 for r in old_rems):
                     _flush_hunk()
                 continue
             if line == "":
+                hunk_by_path.setdefault(cur_path, []).append("")
                 if new_rem > 0:
                     new_rem -= 1
                 for idx in range(len(old_rems)):
@@ -167,13 +190,20 @@ def _iter_added_diff(diff_text: str) -> tuple[list[str], dict[str, list[str]]]:
                 continue
             _flush_hunk()
 
+        outside.append(line)
         if line.startswith(_FILE_START_PREFIXES):
             _flush_hunk()
             cur_file_hdr = [line]
             file_emitted = False
+            old_path = ""
+            cur_path = ""
+        elif line.startswith("--- "):
+            parsed = _diff_path(line, "a/")
+            old_path = "" if parsed == "/dev/null" else parsed
         elif line.startswith("+++ "):
             (out if file_emitted else cur_file_hdr).append(line)
-            cur_path = line[4:].rstrip("\t").strip('"').removeprefix("b/")
+            parsed = _diff_path(line, "b/")
+            cur_path = old_path if parsed == "/dev/null" else parsed
         elif (parsed_hunk := _parse_hunk_header(line)) is not None:
             _flush_hunk()
             cur_hunk_hdr = line
@@ -184,12 +214,12 @@ def _iter_added_diff(diff_text: str) -> tuple[list[str], dict[str, list[str]]]:
             _emit_file_hdr()
             out.append(line)
     _flush_hunk()
-    return out, added_by_path
+    return out, added_by_path, hunk_by_path, outside
 
 
 def extract_added_diff(diff_text: str) -> str:
     """Keep file headers, hunk headers, and added lines for hunks with additions."""
-    out, _ = _iter_added_diff(diff_text)
+    out, _, _, _ = _parse_diff(diff_text)
     return "\n".join(out)
 
 
@@ -231,43 +261,57 @@ class ScanText(NamedTuple):
     text: str
 
 
-def workspace_texts(
-    ws: FrozenWorkspace, *, whole_patches: bool = True
-) -> list[ScanText]:
-    """Return the added diff, commits, paths, files, and inspected attachments.
+def _commit_subject(entry: str) -> str:
+    return _COMMIT_HASH_RE.sub("", entry, count=1)
 
-    A patch file gives its added lines by changed file, and with `whole_patches` also its full text.
+
+def _file_scan_texts(scope: str, rel: str, txt: str) -> list[ScanText]:
+    if not rel.lower().endswith((".patch", ".diff")):
+        return [ScanText(scope, rel, txt)]
+    _, _, hunk_by_path, outside = _parse_diff(txt)
+    if not hunk_by_path:
+        return [ScanText(scope, rel, txt)]
+    out: list[ScanText] = []
+    if outside:
+        out.append(ScanText(scope, rel, "\n".join(outside)))
+    out.extend(
+        ScanText(scope, path or rel, "\n".join(lines))
+        for path, lines in hunk_by_path.items()
+    )
+    return out
+
+
+def workspace_texts(ws: FrozenWorkspace) -> list[ScanText]:
+    """Return the added diff, commit subjects, paths, files, and inspected attachments.
+
+    A patch file is partitioned into its surrounding text and each changed file's hunk lines.
     """
     texts: list[ScanText] = []
     if ws.loader == "git" and ws.commits:
-        texts.append(ScanText("commit", "commits.txt", "\n".join(ws.commits)))
+        texts.append(
+            ScanText(
+                "commit",
+                "commits.txt",
+                "\n".join(_commit_subject(c) for c in ws.commits),
+            )
+        )
     if ws.changed_paths:
         texts.append(ScanText("path", "paths.txt", "\n".join(ws.changed_paths)))
     if ws.loader == "git":
-        _, added = _iter_added_diff(ws.diff_bytes.decode("utf-8", "replace"))
+        _, added, _, _ = _parse_diff(ws.diff_bytes.decode("utf-8", "replace"))
         texts.extend(
             ScanText("diff", path, "\n".join(lines)) for path, lines in added.items()
         )
     else:
         for rel, txt in iter_path_texts(ws.mounts[CODE_MOUNT]):
-            added = {}
-            if rel.lower().endswith((".patch", ".diff")):
-                _, added = _iter_added_diff(txt)
-            if whole_patches or not added:
-                texts.append(ScanText("file", rel, txt))
-            texts.extend(
-                ScanText("file", path, "\n".join(lines))
-                for path, lines in added.items()
-            )
+            texts.extend(_file_scan_texts("file", rel, txt))
 
     for att_name in sorted(ws.inspected_attachments):
         texts.append(ScanText("attachment", "name.txt", att_name))
-        texts.extend(
-            ScanText("attachment", label, txt)
-            for label, txt in iter_path_texts(
-                ws.mounts[ws.attachments[att_name]], prefix=att_name
-            )
-        )
+        for label, txt in iter_path_texts(
+            ws.mounts[ws.attachments[att_name]], prefix=att_name
+        ):
+            texts.extend(_file_scan_texts("attachment", label, txt))
     return texts
 
 

@@ -10,7 +10,13 @@ from typing import Any
 import pytest
 from workspace_support import freeze_workspace
 
-from agentkit.review import ConfigError, GitTarget, PathTarget, privacy_check
+from agentkit.review import (
+    Attachment,
+    ConfigError,
+    GitTarget,
+    PathTarget,
+    privacy_check,
+)
 from agentkit.review._config import load_host_config
 from agentkit.review._gitleaks import scan_gitleaks
 from agentkit.review._workflow.privacy import _policy_for_slug
@@ -137,12 +143,108 @@ def test_patch_files_are_scanned_by_changed_file_inside_the_scan_folder(
     )
     (payload / "diff.patch").write_text(extract_added_diff(raw_patch), encoding="utf-8")
     with freeze_workspace(PathTarget(payload), staging_dir=tmp_path / "stage") as ws:
-        texts = workspace_texts(ws, whole_patches=False)
-    assert [(t.path, t.text) for t in texts if t.scope == "file"] == [
-        (n, f"added {i}") for i, n in enumerate(names)
-    ]
+        texts = workspace_texts(ws)
+    file_texts = [(t.path, t.text) for t in texts if t.scope == "file"]
+    assert file_texts[0][0] == "diff.patch"
+    assert file_texts[1:] == [(n, f"added {i}") for i, n in enumerate(names)]
     assert scan_gitleaks(texts, scratch_dir=tmp_path / "scratch") == ()
     assert not outside.exists()
+
+
+@needs_gitleaks
+def test_real_gitleaks_commit_hashes_patch_surrounding_timestamps_and_attachments(
+    tmp_path: Path, git_repo: Any
+) -> None:
+    # #629: 40-hex commit hashes are stripped before scanning commit subjects.
+    repo = git_repo.path
+    (repo / "a.txt").write_text("v1\n", encoding="utf-8")
+    base = git_repo.commit("init")
+    (repo / "a.txt").write_text("v2\n", encoding="utf-8")
+    git_repo.commit("fix: update sourcegraph link")
+    (repo / "a.txt").write_text("v3\n", encoding="utf-8")
+    head = git_repo.commit("docs: explain api key:")
+    with freeze_workspace(
+        GitTarget(repo=repo, base=base, head=head), staging_dir=tmp_path / "stage-git"
+    ) as ws:
+        commit_texts = [t for t in workspace_texts(ws) if t.scope == "commit"]
+        assert commit_texts == [
+            (
+                "commit",
+                "commits.txt",
+                "docs: explain api key:\nfix: update sourcegraph link",
+            )
+        ] or commit_texts == [
+            (
+                "commit",
+                "commits.txt",
+                "fix: update sourcegraph link\ndocs: explain api key:",
+            )
+        ]
+        assert scan_gitleaks(workspace_texts(ws), scratch_dir=tmp_path / "s1") == ()
+
+    # #630: preamble/Subject and removed lines in a .patch file are not hidden by a dummy hunk.
+    payload = tmp_path / "p630"
+    payload.mkdir()
+    (payload / "a.patch").write_text(
+        f"Subject: {FAKE_TOKEN}\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1 +1 @@\n"
+        "-old = 1\n"
+        "+new = 2\n",
+        encoding="utf-8",
+    )
+    with freeze_workspace(
+        PathTarget(payload), staging_dir=tmp_path / "stage-630a"
+    ) as ws:
+        assert scan_gitleaks(workspace_texts(ws), scratch_dir=tmp_path / "s2") == (
+            "file:github-pat",
+        )
+    (payload / "a.patch").write_text(
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
+        "@@ -1 +1 @@\n"
+        f'-token = "{FAKE_TOKEN}"\n'
+        "+token = ''\n",
+        encoding="utf-8",
+    )
+    with freeze_workspace(
+        PathTarget(payload), staging_dir=tmp_path / "stage-630b"
+    ) as ws:
+        assert scan_gitleaks(workspace_texts(ws), scratch_dir=tmp_path / "s3") == (
+            "file:github-pat",
+        )
+
+    # #631: tab-separated timestamps on +++ lines are stripped so path rules match.
+    ts_payload = tmp_path / "p631"
+    ts_payload.mkdir()
+    (ts_payload / "u.diff").write_text(
+        "--- a/go.sum\t2024-01-01 00:00:00 +0000\n"
+        "+++ b/go.sum\t2024-01-01 00:00:00 +0000\n"
+        "@@ -0,0 +1 @@\n"
+        f'+token = "{FAKE_TOKEN}"\n',
+        encoding="utf-8",
+    )
+    with freeze_workspace(
+        PathTarget(ts_payload), staging_dir=tmp_path / "stage-631"
+    ) as ws:
+        assert scan_gitleaks(workspace_texts(ws), scratch_dir=tmp_path / "s4") == ()
+
+    # #632: inspected .patch attachments are partitioned by changed file like path targets.
+    att_patch = tmp_path / "c.patch"
+    att_patch.write_text(
+        f'--- a/go.sum\n+++ /dev/null\n@@ -1 +0,0 @@\n-token = "{FAKE_TOKEN}"\n',
+        encoding="utf-8",
+    )
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    (clean_dir / "note.txt").write_text("ok\n", encoding="utf-8")
+    with freeze_workspace(
+        PathTarget(clean_dir),
+        staging_dir=tmp_path / "stage-632",
+        attachments={"c.patch": Attachment(att_patch, inspect=True)},
+    ) as ws:
+        assert scan_gitleaks(workspace_texts(ws), scratch_dir=tmp_path / "s5") == ()
 
 
 def test_gitleaks_setting_changes_the_policy_digest(host_config_writer: Any) -> None:

@@ -235,7 +235,7 @@ def run_fast_privacy_stage(
         hits["regex"] = scan_workspace_regex(ws, active_regex, repo_slug=repo_slug)
     if privacy.gitleaks:
         hits["gitleaks"] = scan_gitleaks(
-            workspace_texts(ws, whole_patches=False),
+            workspace_texts(ws),
             scratch_dir=host.limits.scratch_dir,
         )
     if found := {scanner: rules for scanner, rules in hits.items() if rules}:
