@@ -314,6 +314,7 @@ path = "local"
 [repos.wiki]
 path = "wiki"
 remote = "{remote}"
+ignore = ["guides/**"]
 [repos.wiki.links]
 "app/docs" = "guides/app"
 """,

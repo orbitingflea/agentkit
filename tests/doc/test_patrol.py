@@ -262,6 +262,7 @@ def test_incremental_patrol_isolates_per_repo_failures(
     cfg = tmp_path / "config.toml"
     cfg.write_text(
         '[patrol]\nrunner = "claude"\nmodel = "test-model"\n'
+        + f'[repos.a0_missing]\npath = "{tmp_path / "missing"}"\n'
         + "".join(f'[repos.{n}]\npath = "{p}"\n' for n, p in repos.items()),
         encoding="utf-8",
     )
@@ -284,10 +285,12 @@ def test_incremental_patrol_isolates_per_repo_failures(
     assert payload["ok"] is False
     assert [(r["repo"], r["ok"], r["reply"]) for r in payload["runs"]] == [
         ("a", True, "done-a"),
+        ("a0_missing", False, None),
         ("b", False, None),
         ("c", True, "done-c"),
     ]
-    assert "boom" in payload["runs"][1]["error"]
+    assert "does not exist" in payload["runs"][1]["error"]
+    assert "boom" in payload["runs"][2]["error"]
 
 
 def test_patrol_cli_incremental_idle_subprocess(tmp_path: Path) -> None:

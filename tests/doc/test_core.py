@@ -203,13 +203,13 @@ def test_subdir_and_ignore_scope_changes_and_folders(tmp_path: Path) -> None:
     assert resolve_repo_folder(repo, "docs/guides") == "docs/guides"
     with pytest.raises(DocError, match="outside subdir"):
         resolve_repo_folder(repo, "src")
-    with pytest.raises(DocError, match="ignored"):
+    with pytest.raises(DocError, match="no in-scope Markdown pages"):
         resolve_repo_folder(repo, "docs/drafts")
     (repo_dir / "docs/.hidden").mkdir()
-    with pytest.raises(DocError, match="ignored"):
+    with pytest.raises(DocError, match="no in-scope Markdown pages"):
         resolve_repo_folder(repo, "docs/.hidden")
     file_only = RepoConfig(
-        name="app", path=repo_dir, subdir="docs", ignore=("**/README.md",)
+        name="app", path=repo_dir, subdir="docs", ignore=("**/[!a]*.md",)
     )
     assert resolve_repo_folder(file_only, "docs/guides") == "docs/guides"
     with pytest.raises(DocError, match="does not exist"):

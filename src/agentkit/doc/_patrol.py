@@ -221,15 +221,28 @@ def run_patrol_incremental(
     """Run incremental patrol for each selected repository with unconfirmed changes."""
     state = load_state(state_dir)
     repos = select_repos(config, repo_name)
+    outcomes: dict[str, PatrolRunResult] = {}
     pending: list[tuple[RepoConfig, RepoStatus]] = []
     for repo in repos:
-        st = inspect_repo_status(repo, state.repos.get(repo.name))
+        try:
+            st = inspect_repo_status(repo, state.repos.get(repo.name))
+        except DocError as exc:
+            outcomes[repo.name] = PatrolRunResult(
+                mode="incremental",
+                repo=repo.name,
+                path=repo.path,
+                prompt="",
+                dry_run=dry_run,
+                ok=False,
+                status="error",
+                error=str(exc),
+            )
+            continue
         if st.has_unconfirmed:
             pending.append((repo, st))
     if not pending:
-        return []
+        return [outcomes[r.name] for r in repos if r.name in outcomes]
     patrol_cfg = None if dry_run else _require_patrol_config(config)
-    results: list[PatrolRunResult] = []
     for repo, st in pending:
         try:
             prompt = build_incremental_prompt(
@@ -239,41 +252,35 @@ def run_patrol_incremental(
                 state_dir=explicit_state_dir,
             )
             if dry_run:
-                results.append(
-                    PatrolRunResult(
-                        mode="incremental",
-                        repo=repo.name,
-                        path=st.path,
-                        prompt=prompt,
-                        dry_run=True,
-                        ok=True,
-                    )
-                )
-            else:
-                assert patrol_cfg is not None
-                results.append(
-                    _invoke_patrol(
-                        mode="incremental",
-                        repo=repo,
-                        repo_path=st.path,
-                        prompt=prompt,
-                        patrol_cfg=patrol_cfg,
-                    )
-                )
-        except DocError as exc:
-            results.append(
-                PatrolRunResult(
+                outcomes[repo.name] = PatrolRunResult(
                     mode="incremental",
                     repo=repo.name,
                     path=st.path,
-                    prompt="",
-                    dry_run=dry_run,
-                    ok=False,
-                    status="error",
-                    error=str(exc),
+                    prompt=prompt,
+                    dry_run=True,
+                    ok=True,
                 )
+            else:
+                assert patrol_cfg is not None
+                outcomes[repo.name] = _invoke_patrol(
+                    mode="incremental",
+                    repo=repo,
+                    repo_path=st.path,
+                    prompt=prompt,
+                    patrol_cfg=patrol_cfg,
+                )
+        except DocError as exc:
+            outcomes[repo.name] = PatrolRunResult(
+                mode="incremental",
+                repo=repo.name,
+                path=st.path,
+                prompt="",
+                dry_run=dry_run,
+                ok=False,
+                status="error",
+                error=str(exc),
             )
-    return results
+    return [outcomes[r.name] for r in repos if r.name in outcomes]
 
 
 def run_patrol_refresh(
