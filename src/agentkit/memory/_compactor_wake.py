@@ -49,7 +49,8 @@ from agentkit.memory._publish import PublishRequest, publish
 from agentkit.memory._quota import is_outage_error_kind
 from agentkit.memory._runners import _invoke_runner, _scrub_secret_text
 from agentkit.memory._selector_format import _est_tokens
-from agentkit.memory._store import channel_rel_path
+from agentkit.memory._store import channel_rel_path, item_rel_path
+from agentkit.memory._types import REDIRECTS_FILENAME, V3_DIRNAME
 
 _MAX_PAGES = 256
 _GUIDE_TOKENS = _est_tokens(COMPACTOR_OPERATING_GUIDE) + 64
@@ -245,6 +246,14 @@ class Wake:
             tmp_root = Path(os.path.realpath(tmp))
             telemetry_log = tmp_root / "telemetry.jsonl"
             ctx_path = tmp_root / "context.json"
+            initial_seen_synced_revs: dict[str, str | None] = {
+                item_rel_path(iid): item.revision.sha256
+                for iid, item in snap.synced_items.items()
+            }
+            if snap.synced_loaded:
+                initial_seen_synced_revs[f"{V3_DIRNAME}/{REDIRECTS_FILENAME}"] = (
+                    snap.synced_redirects_rev
+                )
             CompactorToolContext(
                 pool=self.unit.pool.value,
                 pool_root=_abs(self.pool_root),
@@ -264,6 +273,7 @@ class Wake:
                     for rel, raw in snap.before_files.items()
                     if (digest := sha256_bytes(raw)) is not None
                 },
+                initial_seen_synced_revs=initial_seen_synced_revs,
                 patrol_channel=patrol_channel,
             ).write_private(ctx_path)
             res = _invoke_runner(

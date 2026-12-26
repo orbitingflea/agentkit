@@ -26,6 +26,7 @@ from agentkit.memory._conflicts import (
     format_conflicts_json,
     format_redirects,
     partner_snapshot_from_item,
+    resolve_redirect,
 )
 from agentkit.memory._ids import item_sort_key, pool_for_item_id, validate_item_id
 from agentkit.memory._publish import FileOp
@@ -104,6 +105,8 @@ class OpState:
         items: Mapping[str, Item],
         before_files: Mapping[str, bytes],
         synced_items: Mapping[str, Item],
+        synced_redirects: Mapping[str, RedirectEntry] = {},
+        synced_redirects_rev: str | None = None,
         host_tag: str,
         state_dir: Path,
         now_epoch: float | None,
@@ -121,6 +124,8 @@ class OpState:
         self.state_dir = state_dir
         self.before_files = before_files
         self.synced_items = synced_items
+        self.synced_redirects = synced_redirects
+        self.synced_redirects_rev = synced_redirects_rev
         self.live_items: dict[str, Item] = dict(items)
         self.item_bytes: dict[str, bytes] = {
             iid: before_files[item_rel_path(iid)]
@@ -160,6 +165,28 @@ class OpState:
                 hashlib.sha256(raw).hexdigest() if raw is not None else None
             )
 
+    def track_synced_read(self, item_id: str) -> None:
+        if self.pool is not Pool.LOCAL:
+            return
+        rel = item_rel_path(item_id)
+        if rel not in self.synced_read_deps:
+            s_item = self.synced_items.get(item_id)
+            self.synced_read_deps[rel] = (
+                s_item.revision.sha256 if s_item is not None else None
+            )
+
+    def track_synced_partner(self, item_id: str) -> None:
+        self.track_synced_read(item_id)
+        if item_id not in self.synced_items:
+            self.synced_read_deps.setdefault(
+                f"{V3_DIRNAME}/{REDIRECTS_FILENAME}", self.synced_redirects_rev
+            )
+            try:
+                for tid in resolve_redirect(item_id, self.synced_redirects):
+                    self.track_synced_read(tid)
+            except ValidationError:
+                pass
+
     def owned(self, iid: str) -> Item:
         validate_item_id(iid)
         if pool_for_item_id(iid) is not self.pool:
@@ -175,6 +202,10 @@ class OpState:
         if pair not in self._seen_resolved:
             self._seen_resolved.add(pair)
             self.resolved_pairs.append(pair)
+        if self.pool is Pool.LOCAL:
+            for pid in pair:
+                if pool_for_item_id(pid) is Pool.SYNCED:
+                    self.track_synced_partner(pid)
 
     def ch_count(self, iid: str) -> int:
         return sum(1 for ch in self.channels.values() if iid in ch.members)
@@ -265,18 +296,26 @@ class OpState:
             raise ValidationError(f"resolve_conflict: invalid action {action!r}")
         pair = canonical_conflict_pair(id_x, id_y)
         self.add_resolved(pair[0], pair[1])
-        if pair in self.conflicts:
-            del self.conflicts[pair]
+        rec = self.conflicts.pop(pair, None)
+        if rec is not None:
             self.conflicts_resolved += 1
         for pid in pair:
             if pool_for_item_id(pid) is self.pool:
                 self.track_read(item_rel_path(pid))
-            elif pid in self.synced_items:
-                self.synced_read_deps[item_rel_path(pid)] = self.synced_items[
-                    pid
-                ].revision.sha256
         winner = id_x if action == "keep_a" else (id_y if action == "keep_b" else "")
         loser = id_y if action == "keep_a" else (id_x if action == "keep_b" else "")
+        if winner:
+            if pool_for_item_id(winner) is self.pool:
+                winner_live = winner in self.live_items
+            else:
+                winner_live = winner in self.synced_items or (
+                    rec is not None
+                    and any(t in self.synced_items for t in rec.resolved_partner_ids)
+                )
+            if not winner_live:
+                raise ValidationError(
+                    f"resolve_conflict: winner {winner} is not live; re-read with read_item or use dismiss"
+                )
         if loser:
             if pool_for_item_id(loser) is not self.pool:
                 raise ValidationError(

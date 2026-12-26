@@ -303,8 +303,17 @@ def sync_synced_pool(
                 return SyncMergeResult(status="up_to_date")
             base_sha = _git(repo, ["merge-base", local_sha, remote_sha], env).strip()
             if base_sha == local_sha:
-                _check_files(read_git_v3_snapshot(repo, remote_sha, env))
-                _git(repo, ["merge", "--ff-only", remote_sha], env)
+                remote_files = read_git_v3_snapshot(repo, remote_sha, env)
+                _check_files(remote_files)
+                _move_to_merge(
+                    pool_root,
+                    repo,
+                    state_dir=real_state,
+                    local_files=read_git_v3_snapshot(repo, local_sha, env),
+                    merged_files=remote_files,
+                    merge_sha=remote_sha,
+                    env=env,
+                )
                 return SyncMergeResult(status="fast_forwarded")
             if base_sha != remote_sha:
                 local_files = read_git_v3_snapshot(repo, local_sha, env)

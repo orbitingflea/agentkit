@@ -128,7 +128,12 @@ def merge_v3_snapshots(
             id_x, id_y = (forked.get(iid, iid) for iid in pair)
             links.append((id_x, id_y, rec))
     for id_x, id_y, rec in links:
-        noted = {rec.id_a: rec.rev_a, rec.id_b: rec.rev_b}
+        noted = {
+            iid: rev
+            for iid, rev in ((rec.id_a, rec.rev_a), (rec.id_b, rec.rev_b))
+            if rev
+            and merged.get(item_rel_path(iid)) == ours_files.get(item_rel_path(iid))
+        }
         live_x, live_y = _live(id_x), _live(id_y)
         if live_x == live_y:
             continue  # The remote merged these two cards into the same cards.

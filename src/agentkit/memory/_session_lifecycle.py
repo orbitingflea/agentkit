@@ -199,7 +199,14 @@ def replay_session(
             return _resolve_target_ids(routing, raw_ids)
 
         snapshot = _load_snapshot_unlocked(layout, target_pools, select_wanted=_select)
-        settle_posts(state, state_dir, unsent)
+        loaded_pools = frozenset(snapshot.routing.pools)
+        settleable = [
+            post
+            for post in unsent
+            if all(pool_for_item_id(item["id"]) in loaded_pools for item in post.items)
+        ]
+        if settleable:
+            settle_posts(state, state_dir, settleable)
         plan = plan_replay(
             snapshot,
             session_id=session,
@@ -207,10 +214,23 @@ def replay_session(
             read_map=state.read,
             host_config=host_config,
         )
-        state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
+        state.reset_after_replay(
+            plan.replayed_items,
+            plan.replayed_conflicts,
+            pools=loaded_pools,
+        )
         if plan.overflow:
-            if state.delivery is None:
-                log = {"session": session, "event": "PostCompact"}
-                state.delivery = SessionDelivery("", state.round, log, [])
-            state.delivery.posts = pending_posts(plan.overflow)
+            batch = state.delivery.batch if state.delivery is not None else ""
+            kept = state.delivery.posts if state.delivery is not None else []
+            target_round = (
+                state.delivery.round
+                if kept and state.delivery is not None
+                else state.round
+            )
+            state.delivery = SessionDelivery(
+                batch,
+                target_round,
+                {"session": session, "event": "PostCompact"},
+                [*kept, *pending_posts(plan.overflow)],
+            )
         return plan

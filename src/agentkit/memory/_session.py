@@ -253,7 +253,7 @@ def _find_partner_cards(
     return list(dict.fromkeys((snap.id, snap.rev, snap.sources) for snap in snaps))
 
 
-def show_source(
+def _show_source_with_live_rev(
     synced: Path | None,
     local: Path | None,
     target: str,
@@ -263,8 +263,7 @@ def show_source(
     t3_base_dir: Path | None = None,
     receipt_log: Path | None = None,
     state_dir: Path | None = None,
-) -> tuple[ResolvedSource, ...]:
-    """Resolve an item's anchored sources (issuing Compactor receipts when configured) or one locator."""
+) -> tuple[tuple[ResolvedSource, ...], str | None]:
     receipts = receipt_log or (
         Path(raw) if (raw := os.environ.get(RECEIPT_LOG_ENV_VAR, "").strip()) else None
     )
@@ -279,11 +278,13 @@ def show_source(
 
     item_id = target.strip()
     if not ITEM_ID_RE.match(item_id):
-        return (resolve(target),)
+        return (resolve(target),), None
+    live_rev: str | None = None
     try:
         item = read_item(
             synced, local, item_id, state_dir=state_dir, log_telemetry=False
         )
+        live_rev = item.revision.sha256
         cards = [(item.id, item.revision.sha256, item.sources)]
     except _ItemMissingError:
         cards = _find_partner_cards(
@@ -304,4 +305,29 @@ def show_source(
                     resolved=found,
                 )
             results.append(found)
-    return tuple(results)
+    return tuple(results), live_rev
+
+
+def show_source(
+    synced: Path | None,
+    local: Path | None,
+    target: str,
+    *,
+    transcript_roots: Sequence[Path] = (),
+    repo_root: Path | None = None,
+    t3_base_dir: Path | None = None,
+    receipt_log: Path | None = None,
+    state_dir: Path | None = None,
+) -> tuple[ResolvedSource, ...]:
+    """Resolve an item's anchored sources (issuing Compactor receipts when configured) or one locator."""
+    results, _ = _show_source_with_live_rev(
+        synced,
+        local,
+        target,
+        transcript_roots=transcript_roots,
+        repo_root=repo_root,
+        t3_base_dir=t3_base_dir,
+        receipt_log=receipt_log,
+        state_dir=state_dir,
+    )
+    return results

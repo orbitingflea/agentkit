@@ -10,7 +10,7 @@ import json
 import math
 import os
 import shlex
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,7 +26,7 @@ from agentkit.memory import (
     SessionContext,
     ValidationError,
 )
-from agentkit.memory._ids import item_sort_key
+from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._locks import (
     atomic_write_json,
     ensure_safe_dir,
@@ -232,22 +232,47 @@ class _SessionState:
         self,
         replayed_items: Sequence[Any] = (),
         replayed_conflicts: Mapping[str, str] = {},
+        *,
+        pools: Collection[Pool] | None = None,
     ) -> None:
-        """Reset transient session state after `PostCompact` replay."""
-        self.read.clear()
-        self.injected = {
-            m.id: {
+        """Reset transient session state for `pools` (or all pools when None) after replay."""
+        if pools is None:
+            self.read.clear()
+            kept_injected: dict[str, dict[str, Any]] = {}
+            kept_conflicts: dict[str, dict[str, Any]] = {}
+        else:
+            for item_id in [iid for iid in self.read if pool_for_item_id(iid) in pools]:
+                self.read.pop(item_id, None)
+            kept_injected = {
+                iid: meta
+                for iid, meta in self.injected.items()
+                if pool_for_item_id(iid) not in pools
+            }
+            kept_conflicts = {
+                key: meta
+                for key, meta in self.seen_conflicts.items()
+                if not _conflict_key_in_pools(key, pools)
+            }
+        next_seq = _next_injected_seq(kept_injected)
+        for idx, m in enumerate(replayed_items, start=next_seq):
+            kept_injected[m.id] = {
                 "round": self.round,
                 "line_hash": m.line_hash,
                 "grade": m.grade,
                 "seq": idx,
             }
-            for idx, m in enumerate(replayed_items, start=1)
-        }
-        self.seen_conflicts = {
-            k: {"state_hash": h, "round": self.round}
-            for k, h in replayed_conflicts.items()
-        }
+        for k, h in replayed_conflicts.items():
+            kept_conflicts[k] = {"state_hash": h, "round": self.round}
+        self.injected = kept_injected
+        self.seen_conflicts = kept_conflicts
+
+
+def _conflict_key_in_pools(key: str, pools: Collection[Pool]) -> bool:
+    prefix = "conflict:"
+    if not key.startswith(prefix):
+        return True
+    members = [m for m in key[len(prefix) :].split(",") if ITEM_ID_RE.match(m)]
+    return bool(members) and all(pool_for_item_id(m) in pools for m in members)
 
 
 def _clamp_grade(value: object) -> int:

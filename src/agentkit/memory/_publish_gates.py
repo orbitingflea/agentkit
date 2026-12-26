@@ -257,21 +257,20 @@ def evaluate_conflict_gate(
         return () if raw is None else parse_conflicts_json(raw.decode(), pool=pool)
 
     def side(item_id: str, recorded_rev: str = "") -> _Side:
-        """Read one card; a receipt may name its live or its recorded revision."""
+        """Read one card and match a receipt against its live revision, or recorded revision if absent."""
         rel = item_rel_path(item_id)
         is_own = pool_for_item_id(item_id) is pool
         before = (before_files if is_own else get_synced().files).get(rel)
-        live_rev = sha256_bytes(before) or ""
-        revs = (live_rev or recorded_rev,) if is_own else (recorded_rev, live_rev)
-        found = (
-            find_valid_receipt(receipts, item_id=item_id, item_rev=r) for r in revs if r
+        rev = sha256_bytes(before) or recorded_rev
+        receipt = (
+            find_valid_receipt(receipts, item_id=item_id, item_rev=rev) if rev else None
         )
         return _Side(
             item_id=item_id,
-            rev=revs[0] or live_rev,
+            rev=rev,
             before=before,
             after=after_files.get(rel) if is_own else before,
-            receipt=next((r for r in found if r is not None), None),
+            receipt=receipt,
         )
 
     after_by_pair = {(rec.id_a, rec.id_b): rec for rec in conflicts(after_files)}

@@ -18,7 +18,8 @@ from agentkit.memory._ids import pool_for_item_id, validate_item_id
 from agentkit.memory._locks import atomic_write_json, iter_jsonl
 from agentkit.memory._pool_server import received_sources
 from agentkit.memory._runners import _scrub_secret_text
-from agentkit.memory._session import show_source
+from agentkit.memory._session import _show_source_with_live_rev
+from agentkit.memory._store import item_rel_path
 
 
 @dataclass(slots=True)
@@ -49,6 +50,7 @@ class CompactorToolContext:
     now_epoch: float
     commit_message: str
     initial_seen_revs: dict[str, str] = field(default_factory=dict)
+    initial_seen_synced_revs: dict[str, str | None] = field(default_factory=dict)
     patrol_channel: str | None = None
 
     def write_private(self, path: Path) -> None:
@@ -92,18 +94,20 @@ def verify_requested_sources(
     repo_root: Path | None,
     receipt_log: Path,
     state_dir: Path,
+    seen_synced_revs: dict[str, str | None] | None = None,
 ) -> tuple[str, int]:
     """Resolve requested item sources via `show_source()`, issuing receipts for verified hits."""
     lines: list[str] = []
     unverified_count = 0
     for tid in dict.fromkeys(target.strip() for target in targets):
+        live_rev: str | None = None
         try:
             item_pool = pool_for_item_id(validate_item_id(tid))
             is_blocked = pool is Pool.SYNCED and item_pool is Pool.LOCAL
-            results = (
-                ()
-                if is_blocked
-                else show_source(
+            if is_blocked:
+                results = ()
+            else:
+                results, live_rev = _show_source_with_live_rev(
                     synced,
                     local if pool is Pool.LOCAL else None,
                     tid,
@@ -112,12 +116,17 @@ def verify_requested_sources(
                     receipt_log=receipt_log,
                     state_dir=state_dir,
                 )
-            )
         except AgentKitMemoryError as exc:
             lines.append(render("memory/wake#unverified", id=tid, error=exc))
             unverified_count += 1
             continue
         if any(r.verified for r in results):
+            if (
+                seen_synced_revs is not None
+                and pool is Pool.LOCAL
+                and item_pool is Pool.SYNCED
+            ):
+                seen_synced_revs.setdefault(item_rel_path(tid), live_rev)
             lines.extend(
                 (
                     render(
