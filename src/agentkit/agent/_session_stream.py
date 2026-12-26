@@ -97,14 +97,18 @@ def _hook_batch_targets(
         _is_t3_launch(ev) and ev.get("scheduled_fresh") is True for ev in events
     )
     *earlier, latest = events or (None,)
-    try:
-        candidates = [_event_target(latest), fallback_target]
-    except ConfigError:
-        return
-    for event in reversed(earlier):
-        with suppress(ConfigError):
-            candidates.append(_event_target(event))
-    for candidate in candidates:
+
+    def candidates() -> Iterator[SessionTarget | None]:
+        try:
+            yield _event_target(latest)
+        except ConfigError:
+            return
+        yield fallback_target
+        for event in reversed(earlier):
+            with suppress(ConfigError):
+                yield _event_target(event)
+
+    for candidate in candidates():
         if candidate is None or is_t3 and candidate.kind != "t3":
             continue
         if is_fresh and (candidate.kind != "t3" or candidate.run_id is None):
