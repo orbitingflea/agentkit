@@ -398,3 +398,34 @@ def test_short_nonempty_evidence_quotes_accepted_while_empty_and_mismatched_reje
     assert len(out.created_ids) == 2
     assert out.review_needed_count == 0
     assert calls == 3
+
+
+def test_estimate_tokens_ascii_cjk_emoji_and_surrogates() -> None:
+    def reference(text: str) -> int:
+        if not text:
+            return 0
+        ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+        non_ascii = len(text) - ascii_chars
+        return max(1, (ascii_chars + 3) // 4 + non_ascii)
+
+    samples = [
+        "",
+        "a",
+        "ab",
+        "abc",
+        "abcd",
+        "abcde",
+        "\x00\x7f",
+        "\x80\xff",
+        "中",
+        "中文测试",
+        "🚀",
+        "👨\u200d👩\u200d👧\u200d👦",
+        "\ud800",
+        "\udfff",
+        "a\ud800b\udfffc",
+        "hello 世界 🚀 \x00\x7f\x80\ud800\udfff!",
+        ("ASCII text 12345 " + "混合中文🎉\ud800") * 50,
+    ]
+    for sample in samples:
+        assert estimate_tokens(sample) == reference(sample)

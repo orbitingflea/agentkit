@@ -28,7 +28,7 @@ def estimate_tokens(text: str) -> int:
     """Return a deterministic CJK-aware token estimate over readable text."""
     if not text:
         return 0
-    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+    ascii_chars = len(text) if text.isascii() else len(text.encode("ascii", "ignore"))
     non_ascii = len(text) - ascii_chars
     return max(1, (ascii_chars + 3) // 4 + non_ascii)
 
