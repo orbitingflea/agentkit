@@ -221,6 +221,7 @@ def test_real_gitleaks_commit_hashes_patch_surrounding_timestamps_and_attachment
     sha40 = "a" * 40
     (ts_payload / "u.diff").write_text(
         f"From {sha40} Mon Sep 17 00:00:00 2001\n"
+        f"commit {sha40}\n"
         "Subject: fix sourcegraph link\n"
         "diff --git a/go.sum b/go.sum\n"
         f"index {sha40}..{'b' * 40} 100644\n"

@@ -30,6 +30,7 @@ _OLD_RANGE_RE = re.compile(r"-(\d+)(?:,(\d+))?")
 _NEW_RANGE_RE = re.compile(r"\+(\d+)(?:,(\d+))?")
 _GIT_HASH_HDR_RE = re.compile(
     r"^(?:From [0-9a-f]{40}(?:[0-9a-f]{24})? Mon Sep 17 00:00:00 2001"
+    r"|commit [0-9a-f]{40}(?:[0-9a-f]{24})?"
     r"|index [0-9a-f,]+[.]{2}[0-9a-f]+(?: [0-7]{6})?)$"
 )
 
