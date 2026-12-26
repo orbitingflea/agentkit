@@ -25,10 +25,13 @@ from agentkit.review._workspace.tree import walk_tree
 
 _BINARY_PREFIXES = ("GIT binary patch", "Binary files ")
 _FILE_START_PREFIXES = ("diff --git ", "diff --cc ", "diff --combined ")
-_HUNK_HDR_RE = re.compile(r"^(@{2,}) (.+?) \1(?: |$)")
+_HUNK_HDR_RE = re.compile(r"^((@{2,}) (.+?) \2)(?: (.*))?$")
 _OLD_RANGE_RE = re.compile(r"-(\d+)(?:,(\d+))?")
 _NEW_RANGE_RE = re.compile(r"\+(\d+)(?:,(\d+))?")
-_COMMIT_HASH_RE = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?(?: |$)")
+_GIT_HASH_HDR_RE = re.compile(
+    r"^(?:From [0-9a-f]{40}(?:[0-9a-f]{24})? Mon Sep 17 00:00:00 2001"
+    r"|index [0-9a-f,]+[.]{2}[0-9a-f]+(?: [0-7]{6})?)$"
+)
 
 
 def _seat_entry(seat: SeatProfile) -> list[str]:
@@ -91,12 +94,12 @@ def privacy_rules_digest(
     return h.hexdigest()
 
 
-def _parse_hunk_header(line: str) -> tuple[int, list[int], int] | None:
+def _parse_hunk_header(line: str) -> tuple[int, list[int], int, str, str] | None:
     match = _HUNK_HDR_RE.match(line)
     if match is None:
         return None
-    prefix_len = len(match.group(1)) - 1
-    ranges_txt = match.group(2)
+    prefix_len = len(match.group(2)) - 1
+    ranges_txt = match.group(3)
     old_rems = [
         int(m.group(2)) if m.group(2) is not None else 1
         for m in _OLD_RANGE_RE.finditer(ranges_txt)
@@ -105,7 +108,7 @@ def _parse_hunk_header(line: str) -> tuple[int, list[int], int] | None:
     if len(old_rems) != prefix_len or new_match is None:
         return None
     new_rem = int(new_match.group(2)) if new_match.group(2) is not None else 1
-    return prefix_len, old_rems, new_rem
+    return prefix_len, old_rems, new_rem, match.group(1), match.group(4) or ""
 
 
 def _diff_path(line: str, prefix: str) -> str:
@@ -190,7 +193,15 @@ def _parse_diff(
                 continue
             _flush_hunk()
 
-        outside.append(line)
+        if (parsed_hunk := _parse_hunk_header(line)) is not None:
+            _flush_hunk()
+            prefix_len, old_rems, new_rem, cur_hunk_hdr, heading = parsed_hunk
+            if heading:
+                hunk_by_path.setdefault(cur_path, []).append(heading)
+            in_hunk = new_rem > 0 or any(r > 0 for r in old_rems)
+            continue
+        if not _GIT_HASH_HDR_RE.match(line):
+            outside.append(line)
         if line.startswith(_FILE_START_PREFIXES):
             _flush_hunk()
             cur_file_hdr = [line]
@@ -204,11 +215,6 @@ def _parse_diff(
             (out if file_emitted else cur_file_hdr).append(line)
             parsed = _diff_path(line, "b/")
             cur_path = old_path if parsed == "/dev/null" else parsed
-        elif (parsed_hunk := _parse_hunk_header(line)) is not None:
-            _flush_hunk()
-            cur_hunk_hdr = line
-            prefix_len, old_rems, new_rem = parsed_hunk
-            in_hunk = new_rem > 0 or any(r > 0 for r in old_rems)
         elif line.startswith(("new file mode ", *_BINARY_PREFIXES)) and cur_file_hdr:
             _flush_hunk()
             _emit_file_hdr()
@@ -261,10 +267,6 @@ class ScanText(NamedTuple):
     text: str
 
 
-def _commit_subject(entry: str) -> str:
-    return _COMMIT_HASH_RE.sub("", entry, count=1)
-
-
 def _file_scan_texts(scope: str, rel: str, txt: str) -> list[ScanText]:
     if not rel.lower().endswith((".patch", ".diff")):
         return [ScanText(scope, rel, txt)]
@@ -292,7 +294,7 @@ def workspace_texts(ws: FrozenWorkspace) -> list[ScanText]:
             ScanText(
                 "commit",
                 "commits.txt",
-                "\n".join(_commit_subject(c) for c in ws.commits),
+                "\n".join(c.partition(" ")[2] for c in ws.commits),
             )
         )
     if ws.changed_paths:

@@ -215,13 +215,18 @@ def test_real_gitleaks_commit_hashes_patch_surrounding_timestamps_and_attachment
             "file:github-pat",
         )
 
-    # #631: tab-separated timestamps on +++ lines are stripped so path rules match.
+    # #631: tab-separated timestamps on +++ lines and hunk section headings respect file path rules.
     ts_payload = tmp_path / "p631"
     ts_payload.mkdir()
+    sha40 = "a" * 40
     (ts_payload / "u.diff").write_text(
+        f"From {sha40} Mon Sep 17 00:00:00 2001\n"
+        "Subject: fix sourcegraph link\n"
+        "diff --git a/go.sum b/go.sum\n"
+        f"index {sha40}..{'b' * 40} 100644\n"
         "--- a/go.sum\t2024-01-01 00:00:00 +0000\n"
         "+++ b/go.sum\t2024-01-01 00:00:00 +0000\n"
-        "@@ -0,0 +1 @@\n"
+        f'@@ -1 +1 @@ token = "{FAKE_TOKEN}"\n'
         f'+token = "{FAKE_TOKEN}"\n',
         encoding="utf-8",
     )
@@ -229,6 +234,14 @@ def test_real_gitleaks_commit_hashes_patch_surrounding_timestamps_and_attachment
         PathTarget(ts_payload), staging_dir=tmp_path / "stage-631"
     ) as ws:
         assert scan_gitleaks(workspace_texts(ws), scratch_dir=tmp_path / "s4") == ()
+    # extract_added_diff strips unchanged hunk section headings so pushes are not blocked by them.
+    extracted = extract_added_diff(
+        "diff --git a/app.py b/app.py\n"
+        "+++ b/app.py\n"
+        f'@@ -10,0 +11 @@ token = "{FAKE_TOKEN}"\n'
+        "+# harmless\n"
+    )
+    assert FAKE_TOKEN not in extracted and "@@ -10,0 +11 @@" in extracted
 
     # #632: inspected .patch attachments are partitioned by changed file like path targets.
     att_patch = tmp_path / "c.patch"
