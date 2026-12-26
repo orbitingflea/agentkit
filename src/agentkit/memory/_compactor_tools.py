@@ -33,6 +33,7 @@ from agentkit.memory._compactor_tool_state import (
     item_to_dict,
     verify_requested_sources,
 )
+from agentkit.memory._conflicts import resolve_redirect
 from agentkit.memory._ids import item_sort_key, pool_for_item_id, validate_item_id
 from agentkit.memory._locks import sha256_bytes
 from agentkit.memory._publish import PublishRequest, publish
@@ -81,7 +82,7 @@ class CompactorToolSession:
         self.now_epoch = ctx.now_epoch
         self.commit_message = ctx.commit_message
         self.seen_revs: dict[str, str] = dict(ctx.initial_seen_revs)
-        self.seen_synced_revs: dict[str, str] = {}
+        self.seen_synced_revs: dict[str, str] = dict(ctx.initial_seen_synced_revs)
         self.patrol_channel_rel = (
             channel_rel_path(ctx.patrol_channel)
             if ctx.patrol_channel is not None
@@ -181,6 +182,7 @@ class CompactorToolSession:
 
         snap = self._snapshot()
         self._record_rev(snap, _CONFLICTS_REL)
+        self._record_rev(snap, _REDIRECTS_REL)
         if slug == "__buffer__":
             page = self._item_page(
                 snap, snap.routing.buffer_ids, cursor=cursor, limit=limit
@@ -249,6 +251,14 @@ class CompactorToolSession:
             return _ok_json(item_to_dict(s_item, read_only=True))
         for rec in snap.routing.conflicts:
             if rec.id_b == iid and rec.partner_snapshot is not None:
+                self.seen_synced_revs.pop(item_rel_path(iid), None)
+                try:
+                    targets = resolve_redirect(iid, snap.synced_redirects)
+                except ValidationError:
+                    targets = ()
+                for target_id in targets:
+                    if target_id not in snap.synced_items:
+                        self.seen_synced_revs.pop(item_rel_path(target_id), None)
                 return _ok_json(
                     {
                         "id": iid,
@@ -289,6 +299,7 @@ class CompactorToolSession:
             repo_root=self.repo_root,
             receipt_log=self.receipt_log,
             state_dir=self.state_dir,
+            verified_synced_revs=self.seen_synced_revs,
         )
         if unv > 0:
             _log_event_safe(
@@ -339,6 +350,7 @@ class CompactorToolSession:
             operations=raw_ops,
             declared_resolved_pairs=raw_resolved,
             synced_items=snap.synced_items,
+            synced_redirects=snap.synced_redirects,
             host_tag=self.host_tag,
             state_dir=self.state_dir,
             now_epoch=self.now_epoch,
@@ -353,10 +365,14 @@ class CompactorToolSession:
         read_deps = {
             rel: self.seen_revs.get(rel, sha) for rel, sha in plan.read_deps.items()
         }
-        synced_read_deps = {
-            rel: self.seen_synced_revs.get(rel, sha)
-            for rel, sha in plan.synced_read_deps.items()
-        }
+        synced_read_deps = (
+            {
+                rel: self.seen_synced_revs.get(rel, sha)
+                for rel, sha in plan.synced_read_deps.items()
+            }
+            if self.synced_root is not None
+            else {}
+        )
         pub = publish(
             PublishRequest(
                 pool=self.pool,
