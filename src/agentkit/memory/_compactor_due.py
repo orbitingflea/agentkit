@@ -61,11 +61,8 @@ def spawn_due_compactors(
             if is_within_min_gap(state.last_run_at, cfg.compactor, cur_now):
                 results[pool.value] = {"status": "noop"}
                 continue
-            synced_root = cfg.paths.layout.synced if pool is Pool.LOCAL else None
             unit = select_unit(
-                load_pool_snapshot(
-                    root, pool, synced_root=synced_root, state_dir=real_state
-                ),
+                load_pool_snapshot(root, pool, synced_root=None, state_dir=real_state),
                 mode="auto",
                 channel=None,
                 state=state,
