@@ -234,7 +234,7 @@ def _inspect_path(
 
 
 def sweep_path(path: Path | str, now: float) -> bool:
-    """Report pending work without allocating Root for idle paths."""
+    """Report pending work. Only cleanup candidates need a locked second look."""
     found = _inspect_path(path, now)
     if found is None:
         return False
@@ -483,15 +483,6 @@ class Root:
         with suppress(OSError):
             (staging / "lock").unlink(missing_ok=True)
             os.rmdir(staging)
-
-    def sweep(self, now: float) -> bool:
-        """Report pending work. Only cleanup candidates need a locked second look."""
-        found = self._inspect(now)
-        if found is None:
-            return False
-        if found.archive or found.remove or found.dead:
-            self.prune(now)
-        return found.queued
 
     def prune(self, now: float) -> None:
         if not math.isfinite(now):

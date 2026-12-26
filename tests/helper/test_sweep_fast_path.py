@@ -32,28 +32,22 @@ _FORBIDDEN_SWEEP_MODULES = (
 )
 
 
-def _run_sweep_probe(
-    tree: Any,
-    *,
-    extra_check: str = "",
-) -> dict[str, Any]:
-    probe = f"""
+def _run_sweep_probe(tree: Any) -> dict[str, Any]:
+    probe = """
 import json, sys
-from pathlib import Path
 from agentkit.cli import main
 from agentkit.helper import _cli
 
 spawned = []
 _cli.spawn = lambda root, *, extra_env=(): spawned.append(str(root))
 rc = main(["helper", "sweep"])
-{extra_check}
 loaded = sorted(sys.modules)
-print(json.dumps({{
+print(json.dumps({
     "rc": rc,
     "spawned": spawned,
     "loaded": loaded,
     "agent_mods": [m for m in loaded if m == "agentkit.agent" or m.startswith("agentkit.agent.")],
-}}))
+}))
 """
     env = {
         "HOME": str(tree.home),
