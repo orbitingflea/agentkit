@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -110,7 +110,9 @@ class TranscriptBookmark:
         return Path(self.host_config) if self.host_config is not None else None
 
     def is_quiet(self) -> bool:
-        return self.request_id == 0 or self.target.is_quiet(self.quiet_stamp)
+        if self.request_id == 0:
+            return self.target.check() != "missing"
+        return self.target.is_quiet(self.quiet_stamp)
 
     def claim(self, path: Path, now: float) -> Literal["pending", "removed", "skip"]:
         """Under run ownership, arm silent writes and prune confirmed missing targets."""
@@ -121,7 +123,7 @@ class TranscriptBookmark:
             if status == "missing":
                 path.unlink()
                 return "removed"
-            if status != "live":
+            if status != "live" or self.request_id == 0:
                 return "skip"
             if self.stop_at is None and not self.force_extract:
                 self.stop_at = now
@@ -333,18 +335,24 @@ class TranscriptBatch:
         start = stream.target.initial_cursor()
         self.cursor = bm.cursor if stream.through_seq else start
         # A session that starts again from line one is a new text.
-        self.summaries = (
-            list(bm.extracted_summaries) if self.cursor == bm.cursor else []
-        )
+        if self.cursor == bm.cursor:
+            self.summaries = list(bm.extracted_summaries)
+            self._stale_ids: frozenset[str] = frozenset()
+        else:
+            self.summaries = []
+            self._stale_ids = frozenset(
+                row["id"] for row in bm.extracted_summaries if row.get("id")
+            )
 
     def publish(
         self,
         through_line: int | None = None,
         summaries: Sequence[Mapping[str, str]] = (),
+        *,
+        drop_ids: Collection[str] = (),
     ) -> None:
         """Commit finalized cursor progress and acknowledge only the covered request."""
-        if summaries:
-            self.summaries = _merge_summaries(self.summaries, summaries)
+        dropped = self._stale_ids | set(drop_ids) if drop_ids else self._stale_ids
         last_seq = self.stream.events[-1].seq if self.stream.events else 0
         settled = through_line is None or through_line >= last_seq
         if settled:
@@ -354,15 +362,23 @@ class TranscriptBatch:
             new_cursor = passed[-1].cursor_after if passed else self.cursor
 
         with file_lock(self.path.with_suffix(".lock")):
-            current = load_bookmark(self.path) or self.request
+            on_disk = load_bookmark(self.path)
+            current = on_disk if on_disk is not None else self.request
             current.cursor = new_cursor
-            current.extracted_summaries = self.summaries
+            base = (
+                on_disk.extracted_summaries if on_disk is not None else self.summaries
+            )
+            if dropped:
+                base = [row for row in base if row.get("id") not in dropped]
+            current.extracted_summaries = _merge_summaries(base, summaries)
             if settled and current.request_id == self.request.request_id:
                 current.quiet_stamp = self.stream.quiet_stamp
                 if not self.stream.has_pending:
                     current.stop_at = None
                     current.force_extract = False
             atomic_write_json(self.path, current.to_dict())
+        self._stale_ids = frozenset()
+        self.summaries = list(current.extracted_summaries)
 
 
 def capture_batch(
@@ -378,7 +394,7 @@ def capture_batch(
     current = load_bookmark(bm_file)
     if current is None or current.request_id != bm.request_id:
         return None
-    batch = TranscriptBatch(bm_file, bm, stream)
+    batch = TranscriptBatch(bm_file, current, stream)
     if stream.has_unread and stream.unread_work_tokens >= threshold:
         return batch
     if not stream.has_unread:

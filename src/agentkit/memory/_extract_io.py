@@ -196,8 +196,8 @@ def _commit_window_drafts(
         refused = synced.refused_ids.intersection(created_ids)
         review_added += len(refused)
         created_ids[:] = [i for i in created_ids if i not in refused]
-        batch.summaries = [s for s in batch.summaries if s["id"] not in refused]
-        batch.publish(through_line)
+        if refused:
+            batch.publish(through_line, drop_ids=refused)
     return review_added, None
 
 
