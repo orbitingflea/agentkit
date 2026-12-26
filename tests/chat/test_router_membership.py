@@ -32,8 +32,8 @@ def test_membership_callers_skip_thread_log_reads_and_single_log_per_subscribers
         # Ensure all three subscribers on t1 have cur >= 0.
         router.on_message("p1", "k1", "second message on k1")
 
-        # Thread with no real subscriber yet (for bind_thread check).
-        t3, _, _, _ = core.receive("p1", "k3", "unbound")
+        # Thread with no real subscriber and no unread messages (for bind_thread check).
+        t3, _ = core.ensure_thread("p1", "k3", title="unbound")
 
         log_reads: list[tuple[str, str]] = []
         real_thread_log = core.thread_log
@@ -92,9 +92,9 @@ def test_membership_callers_skip_thread_log_reads_and_single_log_per_subscribers
             router.bind_thread("p1", "k1", "sess-other")
         assert log_reads == []
 
-        # New bind on t3 does not read sibling thread logs.
+        # New bind on empty t3 spawns no background turn and does not read sibling thread logs.
         router.bind_thread("p1", t3.key, "sess-bound")
-        router.wake(t3.id, sync=True)
+        assert router.snapshot().active_sessions == frozenset()
         assert ("p1", t1_id) not in log_reads
         assert ("p1", t2_id) not in log_reads
 

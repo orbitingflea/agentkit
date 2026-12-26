@@ -113,17 +113,18 @@ class Router:
 
     def _project_rows(self, kind: str, name: str) -> list[T.Subscription]:
         out: list[T.Subscription] = []
-        logs: dict[str, T.ThreadLog | None] = {}
+        cached_tid: str | None = None
+        cached_log: T.ThreadLog | None = None
         for row in self._membership_rows(kind, name):
             assert row.session_id is not None
             cursor: str | None = None
             if row.cur >= 0:
-                if row.thread_id not in logs:
+                if row.thread_id != cached_tid:
                     found = self._engine.read_log(row.thread_id)
-                    logs[row.thread_id] = found[1] if found else None
-                log = logs[row.thread_id]
-                if log is not None and row.cur < len(log.entries):
-                    cursor = log.entries[row.cur].message.id
+                    cached_tid = row.thread_id
+                    cached_log = found[1] if found else None
+                if cached_log is not None and row.cur < len(cached_log.entries):
+                    cursor = cached_log.entries[row.cur].message.id
             out.append(
                 T.Subscription(row.thread_id, row.session_id, cursor, row.sub_gen)
             )
