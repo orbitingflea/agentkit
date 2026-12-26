@@ -1,4 +1,4 @@
-"""Tests that incremental git pack-objects disables delta search via --window=0."""
+"""Tests that incremental git pack-objects narrows delta search via --window=1."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def _install_git_pack_logger(bin_dir: Path) -> None:
     wrapper.chmod(0o755)
 
 
-def test_copy_history_passes_window_zero_only_to_incremental_pack(
+def test_copy_history_passes_window_one_only_to_incremental_pack(
     tmp_path: Path, git_repo: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     log_file = tmp_path / "pack_calls.log"
@@ -68,7 +68,7 @@ def test_copy_history_passes_window_zero_only_to_incremental_pack(
     inc_calls = log_file.read_text(encoding="utf-8").splitlines()
     assert len(inc_calls) == 1
     assert "--incremental" in inc_calls[0].split()
-    assert "--window=0" in inc_calls[0].split()
+    assert "--window=1" in inc_calls[0].split()
 
     # Full pack fallback: repo has no packs, so full pack keeps normal delta search.
     log_file.write_text("", encoding="utf-8")
@@ -89,4 +89,4 @@ def test_copy_history_passes_window_zero_only_to_incremental_pack(
     full_calls = log_file.read_text(encoding="utf-8").splitlines()
     assert len(full_calls) == 1
     assert "--incremental" not in full_calls[0].split()
-    assert "--window=0" not in full_calls[0].split()
+    assert "--window=1" not in full_calls[0].split()
