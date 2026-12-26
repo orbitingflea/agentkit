@@ -103,6 +103,7 @@ def test_config_env_overrides_and_validation(
     bad = tmp_path / "bad.toml"
     for text in (
         '[patrol]\nrunner = "bogus"\nmodel = "m"\n',
+        '[patrol]\nrunner = "codex"\nmodel = "m"\n',
         '[repos.docs]\npath = "docs"\nsubdir = ""\n',
         '[repos.docs]\npath = "docs"\nignore = "drafts/**"\n',
     ):
@@ -202,8 +203,25 @@ def test_subdir_and_ignore_scope_changes_and_folders(tmp_path: Path) -> None:
     assert resolve_repo_folder(repo, "docs/guides") == "docs/guides"
     with pytest.raises(DocError, match="outside subdir"):
         resolve_repo_folder(repo, "src")
+    with pytest.raises(DocError, match="ignored"):
+        resolve_repo_folder(repo, "docs/drafts")
+    (repo_dir / "docs/.hidden").mkdir()
+    with pytest.raises(DocError, match="ignored"):
+        resolve_repo_folder(repo, "docs/.hidden")
+    file_only = RepoConfig(
+        name="app", path=repo_dir, subdir="docs", ignore=("**/README.md",)
+    )
+    assert resolve_repo_folder(file_only, "docs/guides") == "docs/guides"
     with pytest.raises(DocError, match="does not exist"):
         inspect_repo_status(RepoConfig("app", repo_dir, subdir="missing"), None)
+
+    sparse = repo_dir / "docs/huge.bin"
+    with sparse.open("wb") as fh:
+        fh.truncate(1 << 30)
+    st_sparse = inspect_repo_status(repo, RepoState(checkpoint=c1))
+    diff_sparse = collect_unconfirmed_diff(repo, st_sparse)
+    assert "+++ b/docs/huge.bin\n(binary file)" in diff_sparse
+    sparse.unlink()
 
     (repo_dir / "wiki").symlink_to("docs")
     linked = RepoConfig("app", repo_dir, subdir="wiki", ignore=("docs/drafts/**",))

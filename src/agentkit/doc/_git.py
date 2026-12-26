@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -70,12 +71,19 @@ def _git_env() -> dict[str, str]:
 
 
 def _run_git(
-    repo_path: Path, args: Sequence[str], *, check: bool = True
+    repo_path: Path,
+    args: Sequence[str],
+    *,
+    check: bool = True,
+    env_extra: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    env = _git_env()
+    if env_extra:
+        env.update(env_extra)
     proc = subprocess.run(
         ["git", "-C", str(repo_path), *args],
         stdin=subprocess.DEVNULL,
-        env=_git_env(),
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -243,7 +251,8 @@ def collect_unconfirmed_diff(
         if not file_path.is_file():
             continue
         try:
-            raw = file_path.read_bytes()
+            with file_path.open("rb") as fh:
+                raw = fh.read(_MAX_UNTRACKED_BYTES + 1)
         except OSError:
             continue
         head_bytes = raw[:_MAX_UNTRACKED_BYTES]
@@ -274,12 +283,32 @@ def _resolve_folder(root: Path, folder: str) -> str:
     return target.relative_to(root).as_posix()
 
 
+def _is_ignored_folder(root: Path, resolved: str, pathspec: tuple[str, ...]) -> bool:
+    probe = "\x01.md" if resolved == "." else f"{resolved}/\x01.md"
+    empty = _run_git(root, ["hash-object", "/dev/null"]).stdout.strip()
+    with tempfile.TemporaryDirectory() as tmp:
+        env_extra = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        _run_git(
+            root,
+            ["update-index", "--add", "--cacheinfo", f"100644,{empty},{probe}"],
+            env_extra=env_extra,
+        )
+        out = _run_git(
+            root, ["ls-files", "-z", "--cached", *pathspec], env_extra=env_extra
+        ).stdout
+    return probe not in out.split("\0")
+
+
 def resolve_repo_folder(repo: RepoConfig, folder: str) -> str:
     """Normalize a repository-relative folder and verify it is in the documentation tree."""
-    root, subdir, _ = _doc_tree(repo)
+    root, subdir, pathspec = _doc_tree(repo)
     resolved = _resolve_folder(root, folder)
     if not PurePosixPath(resolved).is_relative_to(subdir):
         raise DocError(f"folder {resolved!r} is outside subdir {subdir!r}")
+    if _is_hidden(resolved, subdir) or (
+        repo.ignore and _is_ignored_folder(root, resolved, pathspec)
+    ):
+        raise DocError(f"folder {resolved!r} is ignored")
     return resolved
 
 

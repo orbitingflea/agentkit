@@ -16,6 +16,7 @@ from agentkit.doc._git import (
 )
 from agentkit.doc._state import normalize_folder
 from agentkit.doc._sync import (
+    commit_changes,
     ensure_private_remote,
     fetch_branch,
     sync_repo,
@@ -48,6 +49,8 @@ def _populate(repo: RepoConfig, root: Path) -> Literal["created", "cloned"]:
         _run_git(root, ["add", "--", str(index)])
         message = "Initialize documentation"
         _run_git(root, ["commit", "--quiet", "-m", message, "--", str(index)])
+    else:
+        commit_changes(root)
     return "created"
 
 

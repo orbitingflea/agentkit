@@ -231,32 +231,46 @@ def run_patrol_incremental(
     patrol_cfg = None if dry_run else _require_patrol_config(config)
     results: list[PatrolRunResult] = []
     for repo, st in pending:
-        prompt = build_incremental_prompt(
-            repo,
-            st,
-            config_path=explicit_config_path,
-            state_dir=explicit_state_dir,
-        )
-        if dry_run:
+        try:
+            prompt = build_incremental_prompt(
+                repo,
+                st,
+                config_path=explicit_config_path,
+                state_dir=explicit_state_dir,
+            )
+            if dry_run:
+                results.append(
+                    PatrolRunResult(
+                        mode="incremental",
+                        repo=repo.name,
+                        path=st.path,
+                        prompt=prompt,
+                        dry_run=True,
+                        ok=True,
+                    )
+                )
+            else:
+                assert patrol_cfg is not None
+                results.append(
+                    _invoke_patrol(
+                        mode="incremental",
+                        repo=repo,
+                        repo_path=st.path,
+                        prompt=prompt,
+                        patrol_cfg=patrol_cfg,
+                    )
+                )
+        except DocError as exc:
             results.append(
                 PatrolRunResult(
                     mode="incremental",
                     repo=repo.name,
                     path=st.path,
-                    prompt=prompt,
-                    dry_run=True,
-                    ok=True,
-                )
-            )
-        else:
-            assert patrol_cfg is not None
-            results.append(
-                _invoke_patrol(
-                    mode="incremental",
-                    repo=repo,
-                    repo_path=st.path,
-                    prompt=prompt,
-                    patrol_cfg=patrol_cfg,
+                    prompt="",
+                    dry_run=dry_run,
+                    ok=False,
+                    status="error",
+                    error=str(exc),
                 )
             )
     return results

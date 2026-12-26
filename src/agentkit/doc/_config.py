@@ -41,6 +41,7 @@ _REPO_KEYS = frozenset(
     }
 )
 _PATROL_KEYS = frozenset({"runner", "model", "effort", "timeout_seconds"})
+_PATROL_RUNNERS = BUILT_IN_RUNNERS - {"codex"}
 
 
 class DocError(Exception):
@@ -78,6 +79,10 @@ class PatrolConfig:
     effort: str = DEFAULT_PATROL_EFFORT
     timeout_seconds: float = DEFAULT_PATROL_TIMEOUT_SECONDS
 
+    def __post_init__(self) -> None:
+        if not _is_runner(self.runner):
+            raise ConfigError(_patrol_runner_error(self.runner))
+
 
 @dataclass(frozen=True, slots=True)
 class DocConfig:
@@ -89,7 +94,17 @@ class DocConfig:
 
 
 def _is_runner(value: str) -> TypeGuard[RunnerKind]:
-    return value in BUILT_IN_RUNNERS
+    return value in _PATROL_RUNNERS
+
+
+def _patrol_runner_error(runner: str) -> str:
+    allowed = sorted(_PATROL_RUNNERS)
+    if runner == "codex":
+        return (
+            f"patrol.runner must be one of {allowed} "
+            "('codex' runs in a workspace-write sandbox that blocks git commits and state writes)"
+        )
+    return f"patrol.runner must be one of {allowed}"
 
 
 def default_config_path() -> Path:
@@ -193,7 +208,7 @@ def _parse_patrol(raw: Any) -> PatrolConfig:
     tbl = _table(raw, "patrol", _PATROL_KEYS)
     runner = _req_str(tbl, "runner", "patrol")
     if not _is_runner(runner):
-        raise ConfigError(f"patrol.runner must be one of {sorted(BUILT_IN_RUNNERS)}")
+        raise ConfigError(_patrol_runner_error(runner))
     model = _req_str(tbl, "model", "patrol")
     effort = (
         _req_str(tbl, "effort", "patrol") if "effort" in tbl else DEFAULT_PATROL_EFFORT
