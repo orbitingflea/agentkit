@@ -209,7 +209,12 @@ class ZoomOAuthCallbacks:
             try:
                 deleted = future.result(timeout=self._ack_timeout)
             except concurrent.futures.TimeoutError:
-                return _json_response(200, {"ok": True, "pending": True})
+                future.cancel()
+                logger.warning(
+                    "Zoom app_deauthorized timed out after %.2fs",
+                    self._ack_timeout,
+                )
+                return _json_response(504, {"error": "attendee_timeout"})
             except AttendeeError:
                 return _json_response(502, {"error": "attendee_failed"})
             return _json_response(200, {"ok": True, "deleted_connections": deleted})

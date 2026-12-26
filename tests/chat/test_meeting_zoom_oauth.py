@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import time
 import urllib.error
 import urllib.request
@@ -290,11 +291,101 @@ def test_zoom_deauthorize_skips_newer_reconnections_and_meets_deadline(
                 headers=_zoom_headers(secret, slow_raw),
             )
             elapsed = time.monotonic() - started
-            assert status == 200 and json.loads(body) == {"ok": True, "pending": True}
+            assert status == 504 and json.loads(body) == {"error": "attendee_timeout"}
             assert elapsed < 0.35
             deadline = time.monotonic() + 2.0
             while attendee.zoom_connections and time.monotonic() < deadline:
                 time.sleep(0.05)
+            assert attendee.zoom_connections == []
+
+            attendee.zoom_delay = 0.0
+            status, body = _http_call(
+                f"{base}/zoom/deauthorize",
+                method="POST",
+                body=slow_raw,
+                headers=_zoom_headers(secret, slow_raw),
+            )
+            assert status == 200 and json.loads(body) == {
+                "ok": True,
+                "deleted_connections": [],
+            }
+    finally:
+        attendee.close()
+
+
+def test_zoom_deauthorize_timeout_before_attendee_failure_allows_retry(
+    sock_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    attendee = FakeAttendee()
+    attendee.zoom_connections = [
+        {
+            "id": "zoc_stalled",
+            "user_id": "u_alice",
+            "account_id": "acct_1",
+            "created_at": "2026-12-25T01:00:00Z",
+        }
+    ]
+    attendee.zoom_delay = 0.3
+    attendee.zoom_fail_status = 500
+    secret = "zoom-webhook-secret"
+    try:
+        client = AttendeeClient(base_url=attendee.base_url, api_key=attendee.api_key)
+        callbacks = ZoomOAuthCallbacks(
+            client=client, secret_token=secret, deauthorize_ack_timeout=0.15
+        )
+        with receiver(sock_dir / "meeting.sock", zoom_oauth=callbacks) as srv:
+            base = f"http://127.0.0.1:{srv.webhook_port}"
+            deauth_raw = json.dumps(
+                {
+                    "event": "app_deauthorized",
+                    "payload": {
+                        "user_id": "u_alice",
+                        "account_id": "acct_1",
+                        "deauthorization_time": "2026-12-25T02:00:00.000Z",
+                    },
+                }
+            ).encode()
+            with caplog.at_level(logging.WARNING, logger="agentkit.chat.meeting"):
+                started = time.monotonic()
+                status, body = _http_call(
+                    f"{base}/zoom/deauthorize",
+                    method="POST",
+                    body=deauth_raw,
+                    headers=_zoom_headers(secret, deauth_raw),
+                )
+                elapsed = time.monotonic() - started
+                assert status == 504
+                assert json.loads(body) == {"error": "attendee_timeout"}
+                assert elapsed < 0.35
+
+                deadline = time.monotonic() + 2.0
+                while (
+                    not any(
+                        "Failed to delete Zoom OAuth connections" in rec.message
+                        for rec in caplog.records
+                    )
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(0.02)
+                assert any(
+                    "Failed to delete Zoom OAuth connections" in rec.message
+                    for rec in caplog.records
+                )
+            assert [c["id"] for c in attendee.zoom_connections] == ["zoc_stalled"]
+
+            attendee.zoom_delay = 0.0
+            attendee.zoom_fail_status = None
+            status, body = _http_call(
+                f"{base}/zoom/deauthorize",
+                method="POST",
+                body=deauth_raw,
+                headers=_zoom_headers(secret, deauth_raw),
+            )
+            assert status == 200
+            assert json.loads(body) == {
+                "ok": True,
+                "deleted_connections": ["zoc_stalled"],
+            }
             assert attendee.zoom_connections == []
     finally:
         attendee.close()
