@@ -65,7 +65,9 @@ class T3Bridge:
     def _authorize(
         self, t3_thread_id: str, cmd: str, args: dict[str, Any]
     ) -> Generator[str]:
-        subscribed = bool(t3_thread_id and self._router.subscriptions_for(t3_thread_id))
+        subscribed = bool(
+            t3_thread_id and self._router._membership_rows("session", t3_thread_id)
+        )
         if not subscribed and not self._allow_unsubscribed(cmd, args):
             raise PermissionError(f"unknown T3 thread: {t3_thread_id!r}")
         yield t3_thread_id
