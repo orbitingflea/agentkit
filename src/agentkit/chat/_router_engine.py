@@ -6,20 +6,21 @@ import contextlib
 import logging
 import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
 from agentkit.chat import _types as T
+from agentkit.chat._attachments import Attachment
 from agentkit.chat._bounded import KeyedLocks
 from agentkit.chat._core import Core
 from agentkit.chat._ipc import IPCServer
 from agentkit.chat._lifecycle import Lifecycle
 from agentkit.chat._prompts import format_turn_prompt
 from agentkit.chat._router_core import DISK_ERRS, DeliveryCore, Logs, groups
-from agentkit.chat._router_store import RouterStore, Row
+from agentkit.chat._router_store import AmbiguousSaveError, RouterStore, Row
 from agentkit.chat._runtime_port import RuntimePort
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,14 @@ Owner = tuple[str, ...]
 
 class _LostError(RuntimeError):
     """Nothing is left to do for a new session."""
+
+
+class _PrepFailedError(Exception):
+    """Turn preparation failed and `fail` has already cleared the turn."""
+
+    def __init__(self, tid: str, cause: Exception, should_notify: bool) -> None:
+        super().__init__(str(cause))
+        self.tid, self.cause, self.should_notify = tid, cause, should_notify
 
 
 def _log_drain_err(fut: Future[Exception | None]) -> None:
@@ -80,18 +89,24 @@ class DeliveryEngine:
             sorted({row.thread_id for row in self.rows("session", session_id)})
         )
 
-    def _ask_renew(self, old: str, sid: str) -> list[str]:
-        tids = self._session_tids(old)
+    @contextlib.contextmanager
+    def _lock_session_threads(self, session_id: str) -> Generator[None]:
+        tids = self._session_tids(session_id)
         with contextlib.ExitStack() as stack:
             while True:
                 for tid in tids:
                     stack.enter_context(self._core.thread_lock(tid))
-                with self._session_locks.acquire(old):
-                    current = self._session_tids(old)
+                with self._session_locks.acquire(session_id):
+                    current = self._session_tids(session_id)
                     if current == tids:
-                        return self.ask("renew", old, sid)
+                        yield
+                        return
                 stack.close()
                 tids = current
+
+    def _ask_renew(self, old: str, sid: str) -> list[str]:
+        with self._lock_session_threads(old):
+            return self.ask("renew", old, sid)
 
     def _save(self, fields: Sequence[str]) -> None:
         self._store.save(_rows(fields[1:]), int(fields[0]))
@@ -224,6 +239,35 @@ class DeliveryEngine:
             except Exception:
                 logger.warning("Background wake for %s failed", tid, exc_info=True)
 
+    def _pick_and_prepare(
+        self,
+        owner: Owner,
+        first_tid: str,
+        prompt: str | None,
+        stack: contextlib.ExitStack,
+    ) -> tuple[list[str], tuple[str, str, list[Attachment]] | None]:
+        logs: Logs = {}
+        # Hold the session's thread locks across pick + file open so a
+        # concurrent post_for cannot acknowledge undelivered files before
+        # runtime.turn runs.
+        lock_ctx: AbstractContextManager[None] = (
+            self._lock_session_threads(owner[1])
+            if owner[0] == "session" and not self.runtime.async_turns
+            else contextlib.nullcontext()
+        )
+        with lock_ctx:
+            step = (
+                self.ask("pick", *owner, logs=logs)
+                if prompt is None
+                else self.ask("first", *owner, first_tid, logs=logs, strict=True)
+            )
+            if step[0] != "turn":
+                return step, None
+            try:
+                return step, self._prepare_turn(step, logs, prompt, stack)
+            except Exception as exc:
+                raise _PrepFailedError(step[1], exc, self.says("fail", *owner)) from exc
+
     def _drain(
         self, owner: Owner, *, notify: bool, prompt: str | None = None
     ) -> Exception | None:
@@ -234,38 +278,59 @@ class DeliveryEngine:
         first_tid, error, is_new, is_done = owner[1], None, False, False
         try:
             while True:
-                logs: Logs = {}
-                if prompt is None:
-                    step = self.ask("pick", *owner, logs=logs)
-                else:
-                    step = self.ask("first", *owner, first_tid, logs=logs, strict=True)
-                if step == ["stop"]:
-                    is_done = True
-                    self._settle()
-                    return error
-                try:
-                    if step == ["none"]:
-                        raise _LostError(f"{first_tid!r} changed before its first turn")
-                    if step[0] == "start":
-                        owner, is_new = self._start("claim", step[1]), True
-                        continue
+                with contextlib.ExitStack() as file_stack:
                     try:
-                        self._turn(step, logs, prompt)
-                    except T.SessionInvalidError:
-                        if is_new or not self.runtime.can_start:
-                            raise
-                        owner, is_new = self._start("renew", owner[1]), True
+                        step, prepared = self._pick_and_prepare(
+                            owner, first_tid, prompt, file_stack
+                        )
+                    except _PrepFailedError as exc:
+                        logger.warning("Work for %s failed", owner, exc_info=exc.cause)
+                        error = error or exc.cause
+                        if exc.should_notify and notify:
+                            self._notify_failure(exc.tid)
+                        if prompt is not None:
+                            is_done = True
+                            self._submit((owner,), notify=True)
+                            return error
                         continue
-                    self.ask("finish", *owner)
-                    is_new = False
-                except Exception as exc:
-                    is_lost = isinstance(exc, _LostError)
-                    if not is_lost:
+                    if step == ["stop"]:
+                        is_done = True
+                        self._settle()
+                        return error
+                    try:
+                        if step == ["none"]:
+                            raise _LostError(
+                                f"{first_tid!r} changed before its first turn"
+                            )
+                        if step[0] == "start":
+                            owner, is_new = self._start("claim", step[1]), True
+                            continue
+                        assert prepared is not None
+                        try:
+                            try:
+                                self._run_turn(*prepared)
+                            finally:
+                                file_stack.close()
+                        except T.SessionInvalidError:
+                            if is_new or not self.runtime.can_start:
+                                raise
+                            owner, is_new = self._start("renew", owner[1]), True
+                            continue
+                        self.ask("finish", *owner)
+                        is_new = False
+                    except AmbiguousSaveError as exc:
                         logger.warning("Work for %s failed", owner, exc_info=True)
-                    if not is_lost or prompt is not None or self.life.closed:
-                        error = error or exc
-                    if self.says("fail", *owner) and notify and not is_lost:
-                        self._notify_failure(step[1])
+                        is_done = True
+                        self._settle()
+                        return error or exc
+                    except Exception as exc:
+                        is_lost = isinstance(exc, _LostError)
+                        if not is_lost:
+                            logger.warning("Work for %s failed", owner, exc_info=True)
+                        if not is_lost or prompt is not None or self.life.closed:
+                            error = error or exc
+                        if self.says("fail", *owner) and notify and not is_lost:
+                            self._notify_failure(step[1])
                 if prompt is not None:
                     is_done = True
                     self._submit((owner,), notify=True)
@@ -305,7 +370,13 @@ class DeliveryEngine:
         except Exception:
             logger.warning("Posting notice in %s failed", tid, exc_info=True)
 
-    def _turn(self, step: Sequence[str], logs: Logs, prompt: str | None) -> None:
+    def _prepare_turn(
+        self,
+        step: Sequence[str],
+        logs: Logs,
+        prompt: str | None,
+        stack: contextlib.ExitStack,
+    ) -> tuple[str, str, list[Attachment]]:
         tid, sid = step[1:3]
         fresh, renewed, shared = (flag == "1" for flag in step[3:6])
         start, *places = map(int, step[6:])
@@ -323,17 +394,19 @@ class DeliveryEngine:
             eager=prompt,
             rebuilt=renewed,
         )
+        files = [
+            file
+            for msg in batch
+            if msg.role == "user"
+            for file in self._core.open_files(project, tid, msg, stack)
+        ]
+        return sid, text, files
+
+    def _run_turn(self, sid: str, text: str, files: list[Attachment]) -> None:
         token = self._ipc.issue_token(sid)
         env = {T.ENV_SOCKET: self._ipc.socket_path, T.ENV_TOKEN: token}
         try:
-            with contextlib.ExitStack() as stack:
-                files = [
-                    file
-                    for msg in batch
-                    if msg.role == "user"
-                    for file in self._core.open_files(project, tid, msg, stack)
-                ]
-                self.runtime.turn(sid, text, env, files)
+            self.runtime.turn(sid, text, env, files)
         finally:
             self._ipc.revoke_token(token)
 

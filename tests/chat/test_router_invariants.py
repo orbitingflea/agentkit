@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ import pytest
 from support.chat import PausedStart, RecordingAdapter, catch, chat, start_thread
 from support.external import FakeExternal
 
+from agentkit import _slots
 from agentkit.chat import (
     Channel,
     Core,
@@ -20,6 +23,8 @@ from agentkit.chat import (
     Router,
     SessionInvalidError,
 )
+from agentkit.chat._attachments import Attachment
+from agentkit.chat._router_store import AmbiguousSaveError, RouterStore
 
 _UNGATED_ROUTER_PUBLIC = frozenset(
     {"close", "match_external", "snapshot", "subscribers_of", "subscriptions_for"}
@@ -289,3 +294,147 @@ def test_i12_read_fallback_isolates_failing_external_backend(
             router.dispatch_command(
                 None, "read", {"channel": "broken", "thread": "ext-42"}
             )
+
+
+def test_post_replace_fsync_dir_failure_fails_closed_without_diverging_from_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_fsync_dir = _slots.fsync_dir
+
+    # 1. Direct router action (`subscribe`) fails closed when fsync_dir fails after os.replace.
+    d1 = tmp_path / "subscribe"
+    fail_router_fsync = {"on": False}
+
+    def flaky_fsync_dir(path: str | Path) -> None:
+        if fail_router_fsync["on"] and Path(path) == d1 / "router":
+            raise OSError(errno.EIO, "dir fsync failed")
+        real_fsync_dir(path)
+
+    monkeypatch.setattr(_slots, "fsync_dir", flaky_fsync_dir)
+    with chat(d1, RecordingAdapter(), MockRuntime()) as (core, router):
+        router.on_message("p1", "k1", "seed")
+        thread = core.find_thread_by_key("p1", "k1")
+        assert thread is not None
+        fail_router_fsync["on"] = True
+        with pytest.raises(AmbiguousSaveError, match="dir fsync failed"):
+            router.subscribe("sess-2", thread.id)
+        rows, _ = RouterStore(d1).load_v2()
+        assert {row.session_id for row in rows} == {"sess-1", "sess-2"}
+        assert router.snapshot().closed
+        with pytest.raises(RuntimeError, match="has stopped"):
+            router.subscribers_of(thread.id)
+
+    # Restarting loads the already-replaced rows cleanly.
+    fail_router_fsync["on"] = False
+    with chat(d1, RecordingAdapter(), MockRuntime()) as (core, router):
+        thread = core.find_thread_by_key("p1", "k1")
+        assert thread is not None
+        assert {sub.session_id for sub in router.subscribers_of(thread.id)} == {
+            "sess-1",
+            "sess-2",
+        }
+
+    # 2. Drain-path save (`finish`) propagates AmbiguousSaveError (not masked by RuntimeError).
+    d2 = tmp_path / "finish"
+    fail_d2 = {"on": False}
+
+    def flaky_fsync_d2(path: str | Path) -> None:
+        if fail_d2["on"] and Path(path) == d2 / "router":
+            raise OSError(errno.EIO, "finish dir fsync failed")
+        real_fsync_dir(path)
+
+    monkeypatch.setattr(_slots, "fsync_dir", flaky_fsync_d2)
+    with chat(d2, RecordingAdapter(), MockRuntime()) as (core, router):
+        router.on_message("p1", "k1", "seed")
+        thread = core.find_thread_by_key("p1", "k1")
+        assert thread is not None
+        fail_d2["on"] = True
+        with pytest.raises(AmbiguousSaveError, match="finish dir fsync failed"):
+            router.on_message("p1", "k1", "second")
+        rows, _ = RouterStore(d2).load_v2()
+        assert [row.cur for row in rows if row.session_id == "sess-1"] == [1]
+        assert router.snapshot().closed
+        with pytest.raises(RuntimeError, match="has stopped"):
+            router.subscribers_of(thread.id)
+
+
+def test_concurrent_external_post_during_sync_open_files_does_not_skip_undelivered_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _SyncFileRuntime(MockRuntime):
+        max_file_bytes = 32
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.received: list[list[tuple[str, bytes]]] = []
+
+        def turn(
+            self,
+            session_id: str,
+            input_text: str,
+            env: Mapping[str, str],
+            files: Sequence[Attachment] = (),
+        ) -> None:
+            self.received.append([(name, fp.read()) for name, fp in files])
+            super().turn(session_id, input_text, env)
+
+    file_path = tmp_path / "a.txt"
+    file_path.write_bytes(b"payload")
+    runtime = _SyncFileRuntime()
+    in_open, release_open = threading.Event(), threading.Event()
+    post_done = threading.Event()
+    wake_errors: list[Exception] = []
+    post_results: list[str] = []
+
+    with chat(tmp_path / "data", RecordingAdapter(), runtime) as (core, router):
+        router.on_message("p1", "k1", "seed")
+        ing = router.ingest_message("p1", "k1", "look", files=[str(file_path)])
+        real_open_files = core.open_files
+
+        def failing_open_files(
+            project: str, tid: str, msg: Any, stack: ExitStack
+        ) -> list[Attachment]:
+            if msg.id == ing.message.id:
+                in_open.set()
+                assert release_open.wait(timeout=3.0)
+                raise OSError("attachment read failed")
+            return real_open_files(project, tid, msg, stack)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(core, "open_files", failing_open_files)
+            waker = start_thread(
+                catch,
+                wake_errors,
+                OSError,
+                router.wake,
+                ing.thread.id,
+                sync=True,
+            )
+            assert in_open.wait(timeout=3.0)
+
+            def do_external_post() -> None:
+                mid = router.post_for(
+                    "p1",
+                    ing.thread.id,
+                    "sess-1",
+                    "external reply",
+                    after=ing.message.id,
+                )
+                post_results.append(mid)
+                post_done.set()
+
+            poster = start_thread(do_external_post)
+            assert not post_done.wait(timeout=0.08)
+            release_open.set()
+            waker.join(timeout=3.0)
+            poster.join(timeout=3.0)
+
+        assert len(wake_errors) == 1 and "attachment read failed" in str(wake_errors[0])
+        assert len(post_results) == 1
+        assert runtime.received == [[]]
+
+        # Once the file is readable again, the next wake must still deliver `a.txt`.
+        router.on_message("p1", "k1", "next")
+
+    assert runtime.received == [[], [("a.txt", b"payload")]]
+    assert "look" in runtime.calls[-1][1]

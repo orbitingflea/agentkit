@@ -16,6 +16,18 @@ from agentkit.chat._fsio import atomic_write_text
 _FILE_KEYS = {"version", "next_sub_gen", "rows"}
 
 
+class AmbiguousSaveError(OSError):
+    """`subscriptions.json` may already hold the new rows after a failed save."""
+
+
+def _file_identity(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
+
+
 @dataclass(frozen=True, slots=True)
 class Row:
     """One agent in one thread, or without a session the place for the first one."""
@@ -78,7 +90,18 @@ class RouterStore:
         }
         body = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
         with self._locked():
-            atomic_write_text(self._path, body, prefix=".subscriptions.")
+            before = _file_identity(self._path)
+            try:
+                atomic_write_text(self._path, body, prefix=".subscriptions.")
+            except Exception as exc:
+                try:
+                    changed = _file_identity(self._path) != before
+                except OSError:
+                    changed = True
+                if changed:
+                    args = exc.args if isinstance(exc, OSError) else (str(exc),)
+                    raise AmbiguousSaveError(*args) from exc
+                raise
 
     @contextmanager
     def _locked(self) -> Generator[None]:

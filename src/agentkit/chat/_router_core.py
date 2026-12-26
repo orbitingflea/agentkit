@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from urllib.parse import quote, unquote
 
+from agentkit.chat._router_store import AmbiguousSaveError
 from agentkit.chat._types import ThreadLog
 
 logger = logging.getLogger(__name__)
@@ -96,11 +97,16 @@ class DeliveryCore:
                     try:
                         self._save(reply[1:])
                         self._say((True,))
+                    except AmbiguousSaveError:
+                        raise
                     except DISK_ERRS as exc:
                         error = exc
                         self._say((False,))
             except BaseException:
-                self._proc.kill()
+                with contextlib.suppress(OSError):
+                    self._proc.kill()
+                with contextlib.suppress(OSError):
+                    self._proc.wait()
                 raise
         if error is not None:
             raise error
