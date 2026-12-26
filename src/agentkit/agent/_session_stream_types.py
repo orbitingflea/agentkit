@@ -16,7 +16,7 @@ from agentkit._source_hash import (
     sanitize_source_session_id,
 )
 from agentkit.agent._errors import ConfigError
-from agentkit.agent._view_types import SessionEvent
+from agentkit.agent._view_types import SessionEvent, SessionEventKind
 
 if TYPE_CHECKING:
     from agentkit.agent._session_stream import SessionTarget
@@ -152,6 +152,7 @@ class SessionStreamEvent:
     """One finalized readable event in a unified session stream snapshot."""
 
     seq: int
+    kind: SessionEventKind
     text: str
     as_of: str | None
     cursor_after: SessionCursor

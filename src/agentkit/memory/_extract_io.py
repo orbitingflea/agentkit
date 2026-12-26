@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from agentkit.agent import SessionTarget
 from agentkit.memory import (
     AgentKitMemoryError,
     ConflictError,
@@ -84,6 +85,56 @@ def _load_delivered_catalog_lines(
     return lines, frozenset(recent_ids)
 
 
+def write_draft(
+    draft: _ValidatedDraft,
+    root: Path,
+    *,
+    layout: StoreLayout,
+    config: HostConfig,
+    state_dir: Path,
+    target: SessionTarget,
+    session: str | None,
+) -> tuple[str, PublishResult | None]:
+    """Add one card to its pool, or queue it if `root` is a copy, and return its new ID."""
+    if draft.pool is Pool.SYNCED and is_pool_copy(root):
+        new_id = queue_card(
+            state_dir,
+            host_tag=config.host.tag,
+            keywords=draft.keywords,
+            summary=draft.summary,
+            sources=draft.sources,
+            body=draft.body,
+            as_of=draft.as_of,
+            revises=draft.revises,
+            target=target,
+            session=session,
+        )
+        return new_id, None
+    attempts_left = 3
+    while True:
+        attempts_left -= 1
+        try:
+            return append_item(
+                root,
+                draft.pool,
+                state_dir=state_dir,
+                host_tag=config.host.tag,
+                keywords=draft.keywords,
+                summary=draft.summary,
+                sources=draft.sources,
+                body=draft.body,
+                as_of=draft.as_of,
+                revises=draft.revises,
+                synced_root=layout.synced if draft.pool is Pool.LOCAL else None,
+                allow_legacy_sources=False,
+                auto_commit=False,
+                auto_push=False,
+            )
+        except ConflictError:
+            if not attempts_left:
+                raise
+
+
 def _commit_window_drafts(
     drafts: Sequence[_ValidatedDraft],
     *,
@@ -106,63 +157,32 @@ def _commit_window_drafts(
         root = layout.pool_root(draft.pool)
         if root is None:
             continue
-        published: tuple[str, PublishResult | None] | None = None
-        for attempt in range(3):
-            try:
-                if draft.pool is Pool.SYNCED and is_pool_copy(root):
-                    new_id = queue_card(
-                        state_dir,
-                        host_tag=config.host.tag,
-                        keywords=draft.keywords,
-                        summary=draft.summary,
-                        sources=draft.sources,
-                        body=draft.body,
-                        as_of=draft.as_of,
-                        revises=draft.revises,
-                        target=window.stream.target,
-                        session=session,
-                    )
-                    published = new_id, None
-                    has_queued = True
-                    break
-                published = append_item(
-                    root,
-                    draft.pool,
-                    state_dir=state_dir,
-                    host_tag=config.host.tag,
-                    keywords=draft.keywords,
-                    summary=draft.summary,
-                    sources=draft.sources,
-                    body=draft.body,
-                    as_of=draft.as_of,
-                    revises=draft.revises,
-                    synced_root=layout.synced if draft.pool is Pool.LOCAL else None,
-                    allow_legacy_sources=False,
-                    auto_commit=False,
-                    auto_push=False,
-                )
-                break
-            except ConflictError as exc:
-                if attempt < 2:
-                    continue
-                return review_added, str(exc)
-            except ValidationError as exc:
-                append_window_review_needed(
-                    state_dir,
-                    window,
-                    session=session,
-                    raw_draft=draft.raw_dict,
-                    error=str(exc),
-                )
-                review_added += 1
-                break
-            except (AgentKitMemoryError, OSError) as exc:
-                return review_added, str(exc)
-        if published is None:
+        try:
+            new_id, pub_res = write_draft(
+                draft,
+                root,
+                layout=layout,
+                config=config,
+                state_dir=state_dir,
+                target=window.stream.target,
+                session=session,
+            )
+        except ValidationError as exc:
+            append_window_review_needed(
+                state_dir,
+                window,
+                session=session,
+                raw_draft=draft.raw_dict,
+                error=str(exc),
+            )
+            review_added += 1
             continue
-        new_id, pub_res = published
+        except (AgentKitMemoryError, OSError) as exc:
+            return review_added, str(exc)
         created_ids.append(new_id)
-        if pub_res is not None:
+        if pub_res is None:
+            has_queued = True
+        else:
             changed_files.extend(
                 f"{draft.pool.value}/{p}" for p in pub_res.changed_paths
             )

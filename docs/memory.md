@@ -13,6 +13,9 @@ sources:
   - id: cli
     resource: "../src/agentkit/memory/_cli_parser.py"
     title: "Memory command line"
+  - id: write
+    resource: "../src/agentkit/memory/_write.py"
+    title: "Memory write command"
   - id: compactor
     resource: "../src/agentkit/memory/_compactor_tool_state.py"
     title: "Compactor source checks"
@@ -24,7 +27,7 @@ sources:
     title: "Memory selector plugin"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T15:43:40+00:00
+  at: 2026-12-25T23:51:40+00:00
 status: stable
 ---
 
@@ -41,6 +44,7 @@ Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `record
 
 - `agentkit.memory.helper_plugin` runs a two-wave selector (Wave 0 scans channel labels, L0 buffer in the shared system prompt before per-turn context, and `global`; Wave 1 opens up to two matched channels) and posts conflict-grouped catalog lines for grade 2+ picks to the session inbox.
 - Worker agents fetch full bodies with `agentkit memory read`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only.
+- `agentkit memory write` lets a working agent add one item to the L0 buffer. It finds each `--quote` in the transcript of the session, applies the evidence checks and the write-lint of the Extractor, and stores the item in the same form as an extracted one. `--revises <id>` opens a conflict with the corrected item. The next extraction of the session is told about the item.[^write]
 - `agentkit memory move <id> --to <page>` deletes an item once an existing doc page states its fact, so each fact lives in one place. With the three `--keep-*` options it keeps the item and replaces its text with what the page does not state. It writes through `publish()` and refuses items in an unresolved conflict.
 - `agentkit-memory-write-guard`, a part of `agentkit-hooks-runner`, blocks file-edit tools and plain shell writes under the configured `synced` and `local` pool roots on `PreTool`. It is a [mistake guard, not a security boundary](guardrails.md). `agentkit memory hook agentkit` reports stale or redirected reads on `PromptSubmit`, replays priority items on `PostCompact`, and queues extraction nudges on `PromptSubmit` (lazy), `Stop`, and `PostCompact`.
 - A tool-less Extractor appends source-grounded atomic items through a crash-safe write-ahead journal (`publish()`), with optional single-card soft write-lint. Built-in runners reuse the extraction session for corrections within one window, pass `prompt_caching=False` (setting `DISABLE_PROMPT_CACHING=1` on `claude` and a no-op on `codex` and `agy`) to avoid cache-write surcharges on one-shot windows, and start a fresh session for each new window.
@@ -122,6 +126,7 @@ agentkit memory init
 agentkit memory init [--pool synced|local]
 agentkit memory list [--channel <slug> | --buffer | --tree] [--json]
 agentkit memory read <id> --session <session_id> [--json]
+agentkit memory write --session <session_id> --pool synced|local --keywords <text> --summary <text> --body <text> --quote <text>... [--revises <id>...] [--force-reason <text>] [--json]
 agentkit memory move <id> --to <page> [--keep-body <text> --keep-summary <text> --keep-keywords <text>] [--json]
 agentkit memory source show <id-or-ref> [--json]
 agentkit memory lint [--repair-routing] [--json]
@@ -150,8 +155,8 @@ On every machine, including the owner, save the store URL and the token with `ag
 
 On each other machine, set `paths.synced_url` to the URL of the memory service and `paths.synced` to a new directory. Give each machine its own `host.tag`, because card IDs contain it. Then run `agentkit memory init` to fetch the copy.
 
-- Extraction writes a shared card to `<state_dir>/outbox`, uploads the transcript of that session to the store (alias `native-trace:<session_id>` or `t3-trace:<thread_id>`), and then sends the card. If the store or the owner cannot be reached, the card waits, and the next extraction with shared cards or `drain --all` sends it. Waiting cards go to the owner and store that the configuration names when they are sent. A card that the owner refuses goes to `<state_dir>/review_needed.jsonl`.
-- `drain --all` and every extraction with shared cards update the copy. The machine sends the version of its copy and gets only the files that differ.
+- Extraction and `write` put a shared card in `<state_dir>/outbox`, upload the transcript of that session to the store (alias `native-trace:<session_id>` or `t3-trace:<thread_id>`), and then send the card. If the store or the owner cannot be reached, the card waits, and the next extraction or `write` with shared cards or `drain --all` sends it. Waiting cards go to the owner and store that the configuration names when they are sent. A card that the owner refuses goes to `<state_dir>/review_needed.jsonl`.
+- `drain --all` and every extraction or `write` with shared cards update the copy. The machine sends the version of its copy and gets only the files that differ.
 - Commands that change the shared pool, such as `move` and `compact --pool synced`, work only on the owner.
 - `source show` and the Compactor read a session from the store if the machine does not have the cited lines. The Compactor deletes a card from another machine if the store does not have its sources either and all of them came with that card.[^compactor]
 
@@ -209,6 +214,7 @@ On non-systemd hosts or for custom `--state-dir` roots, schedule `agentkit memor
 [^types]: Memory types and defaults
 [^config]: Memory host configuration parser
 [^cli]: Memory command line
+[^write]: Memory write command
 [^compactor]: Compactor source checks
 [^server]: Shared pool server
 [^plugin]: Memory selector plugin

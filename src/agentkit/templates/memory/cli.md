@@ -19,6 +19,24 @@ Initialize empty v3 pool layout(s) (`v3/store.toml`, `items/`, `channels/global.
 <!-- identifier -->
 Host-namespaced v3 item identifier (`s-<11b32>` or `l-<11b32>`).
 
+<!-- write -->
+Add one new item, with quotes from the conversation as its source.
+
+<!-- conversation -->
+Session ID from the `[agentkit-memory]` header.
+
+<!-- destination -->
+`synced` for facts that hold on every machine, `local` for facts about this machine.
+
+<!-- quote -->
+Verbatim words from one message of this session that establish the fact (repeatable).
+
+<!-- revises -->
+Item that this one corrects, already read or injected in this session (repeatable).
+
+<!-- force -->
+Why the item is right although the wording check rejected it.
+
 <!-- move -->
 Delete an item, or only part of it, after a doc page states the fact.
 

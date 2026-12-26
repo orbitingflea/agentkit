@@ -255,6 +255,7 @@ def test_i10_window_groups_same_line_events_without_skipping_or_overwriting() ->
     events = tuple(
         SessionStreamEvent(
             seq=seq,
+            kind="user",
             text=text,
             as_of=as_of,
             cursor_after=FileSessionCursor(byte_offset=offset),
