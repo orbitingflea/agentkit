@@ -13,6 +13,7 @@ import pytest
 
 from agentkit.memory import (
     Pool,
+    ValidationError,
     encode_base32,
     format_item,
     init_v3_pool,
@@ -20,7 +21,13 @@ from agentkit.memory import (
     replay_session,
 )
 from agentkit.memory._delivery import plan_delivery
-from agentkit.memory._session_state import _load_session_state, _session_path
+from agentkit.memory._delivery_state import confirm_posts
+from agentkit.memory._session_state import (
+    SessionDelivery,
+    _load_session_state,
+    _locked_session,
+    _session_path,
+)
 from agentkit.memory.helper_plugin import PLUGIN, handle, requests
 from tests.memory._support import BatchResult, write_paths_config
 
@@ -421,3 +428,70 @@ def test_unsaved_delivery_plan_retries_the_batch(tmp_path: Path) -> None:
     retry = handle(ctx, (BatchResult("root", reply),))
     assert retry.agentkit_helper_control == "retry_batch"
     assert "cannot save the delivery plan" in retry.reason
+
+
+def test_replay_preserves_unsent_posts_when_pool_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    ctx, reply, ids, state_dir = _large_batch(tmp_path, 3)
+    posts = _handle_root(ctx, reply)
+    assert len(posts) == 1
+
+    synced, local = tmp_path / "synced", tmp_path / "local"
+    _write_item(local, L1, keywords="local", summary="Local rule")
+    with _locked_session(state_dir, "sess-large") as st:
+        st.injected[L1] = {"round": 0, "line_hash": "", "grade": 2, "seq": 1}
+
+    synced.rename(tmp_path / "away")
+    with pytest.raises(ValidationError, match="synced pool is unavailable"):
+        replay_session(synced, local, session="sess-large", state_dir=state_dir)
+    assert _delivered_ids(state_dir) == []
+    assert [p.key for p in _resumed_posts(ctx)] == [posts[0].key]
+
+    (tmp_path / "away").rename(synced)
+    restored = replay_session(synced, local, session="sess-large", state_dir=state_dir)
+    assert sorted(m.id for m in restored.replayed_items) == sorted([*ids, L1])
+    assert sorted(_delivered_ids(state_dir)) == ids
+    assert requests(ctx) == ()
+
+
+def test_replay_overflow_replaces_stale_completed_delivery_round_and_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synced, state_dir = tmp_path / "synced", tmp_path / "state"
+    ids = [f"s-03k9ma1{encode_base32(idx, 4)}" for idx in range(1, 10)]
+    for idx, sid in enumerate(ids, start=1):
+        _write_item(
+            synced,
+            sid,
+            keywords=("kw-" + sid + ", ") * 6 + "end",
+            summary="Synced summary " + ("x" * 100),
+        )
+        with _locked_session(state_dir, "sess-meta") as st:
+            st.round = 3
+            st.delivery = SessionDelivery(
+                batch="oldbatch",
+                round=1,
+                log={"session": "sess-meta", "event": "PromptSubmit", "cwd": "/old"},
+                posts=[],
+            )
+            st.read[sid] = {"sha256": "0" * 64, "read_seq": idx}
+
+    monkeypatch.setattr("agentkit.memory._replay._MAX_HOOK_REPLY_BYTES", 1_000)
+    plan = replay_session(synced, None, session="sess-meta", state_dir=state_dir)
+    assert plan.overflow
+
+    after = _load_session_state(_session_path(state_dir, "sess-meta"))
+    assert after.delivery is not None
+    assert after.delivery.batch == "oldbatch"
+    assert after.delivery.round == 3
+    assert after.delivery.log == {"session": "sess-meta", "event": "PostCompact"}
+    assert len(after.delivery.posts) == len(plan.overflow)
+
+    confirm_posts(state_dir, "sess-meta", [p.key for p in after.delivery.posts])
+    delivered_rows = [
+        row for row in _read_selector_log(state_dir) if row.get("newly_injected")
+    ]
+    assert delivered_rows
+    assert all(row.get("event") == "PostCompact" for row in delivered_rows)
+    assert all("cwd" not in row for row in delivered_rows)

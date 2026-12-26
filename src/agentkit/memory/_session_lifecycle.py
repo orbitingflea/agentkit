@@ -164,7 +164,9 @@ def replay_session(
     """Run 3-tier conflict-aware `PostCompact` replay and update session state.
 
     The replay shows the cards of all unsent posts and removes these posts from the plan.
-    Cards that do not fit in one hook reply become the new unsent posts.
+    Cards that do not fit in one hook reply become the new unsent posts. Raises
+    `ValidationError` without mutating session state if a configured pool referenced by
+    the session is unavailable.
     """
     _validate_session_id(session)
     layout = StoreLayout(synced=synced, local=local)
@@ -199,7 +201,19 @@ def replay_session(
             return _resolve_target_ids(routing, raw_ids)
 
         snapshot = _load_snapshot_unlocked(layout, target_pools, select_wanted=_select)
-        settle_posts(state, state_dir, unsent)
+        missing_pools = [
+            pool
+            for pool in target_pools
+            if pool not in snapshot.routing.pools
+            and any(pool_for_item_id(item_id) is pool for item_id in raw_ids)
+        ]
+        if missing_pools:
+            names = ", ".join(pool.value for pool in missing_pools)
+            raise ValidationError(
+                f"cannot replay session while {names} pool is unavailable"
+            )
+        if unsent:
+            settle_posts(state, state_dir, unsent)
         plan = plan_replay(
             snapshot,
             session_id=session,
@@ -209,8 +223,9 @@ def replay_session(
         )
         state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
         if plan.overflow:
-            if state.delivery is None:
-                log = {"session": session, "event": "PostCompact"}
-                state.delivery = SessionDelivery("", state.round, log, [])
-            state.delivery.posts = pending_posts(plan.overflow)
+            batch = state.delivery.batch if state.delivery is not None else ""
+            log = {"session": session, "event": "PostCompact"}
+            state.delivery = SessionDelivery(
+                batch, state.round, log, pending_posts(plan.overflow)
+            )
         return plan

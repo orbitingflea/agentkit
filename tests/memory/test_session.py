@@ -24,6 +24,7 @@ from agentkit.memory import (
     replay_session,
 )
 from agentkit.memory._cli import main as cli_main
+from agentkit.memory._session_state import _load_session_state, _session_path
 from tests.memory._support import write_item
 from tests.memory.conftest import record_injected
 
@@ -286,6 +287,38 @@ def test_replay_session_clears_read_prunes_deleted_and_returns_live_catalog(
     assert not check_read_freshness(
         synced, local, session="s-compact", state_dir=state
     ).has_changes
+
+
+def test_replay_session_rejects_unavailable_referenced_pool_and_allows_unreferenced_pool(
+    tmp_path: Path,
+) -> None:
+    synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
+    _write(synced, S1, "Synced 1.", "Body 1.")
+    _write(local, L1, "Local 1.", "Local body 1.")
+
+    session = "s-missing-pool"
+    record_injected(state, session, [S1, L1])
+    read_item(synced, local, S1, session=session, state_dir=state)
+    read_item(synced, local, L1, session=session, state_dir=state)
+
+    synced.rename(tmp_path / "synced-away")
+    with pytest.raises(ValidationError, match="synced pool is unavailable"):
+        replay_session(synced, local, session=session, state_dir=state)
+
+    preserved = _load_session_state(_session_path(state, session))
+    assert set(preserved.read) == {S1, L1}
+    assert set(preserved.injected) == {S1, L1}
+
+    local_only_session = "s-local-only"
+    record_injected(state, local_only_session, [L1])
+    local_plan = replay_session(
+        synced, local, session=local_only_session, state_dir=state
+    )
+    assert [m.id for m in local_plan.replayed_items] == [L1]
+
+    (tmp_path / "synced-away").rename(synced)
+    restored = replay_session(synced, local, session=session, state_dir=state)
+    assert {m.id for m in restored.replayed_items} == {S1, L1}
 
 
 def test_corrupted_session_state_recovers_and_rejects_blank_session(
