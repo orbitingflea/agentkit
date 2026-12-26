@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, cast
 
@@ -104,6 +105,28 @@ def test_find_by_id_scans_valid_dirs_handles_edge_cases_and_preserves_ambiguity(
     assert store.find_by_id("missing") == []
     for bad_tid in ("", "..", ".hidden"):
         assert store.find_by_id(bad_tid) == []
+
+
+def test_find_by_id_propagates_permission_error_instead_of_hiding_ambiguity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ThreadStore(tmp_path)
+    for project in ("proj-a", "proj-b"):
+        store.save(
+            project,
+            Thread(id="t1", key=f"k-{project}", title="T", status="open"),
+        )
+    blocked = tmp_path / "proj-b" / "threads"
+    real_stat = os.stat
+
+    def flaky_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(path) == blocked:
+            raise PermissionError(13, "denied", str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr("os.stat", flaky_stat)
+    with pytest.raises(PermissionError):
+        store.find_by_id("t1")
 
 
 def test_append_edit_and_materialize_messages(tmp_path: Path) -> None:

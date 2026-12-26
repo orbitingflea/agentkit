@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import json
 import os
 import secrets
@@ -43,18 +42,6 @@ __all__ = ["ThreadStore", "check_opt_uint"]
 
 def _is_uint(v: object) -> bool:
     return v is None or (type(v) is int and v >= 0)
-
-
-_IGNORED_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)
-
-
-def _is_dir_entry(de: os.DirEntry[str]) -> bool:
-    try:
-        return de.is_dir()
-    except OSError as exc:
-        if exc.errno in _IGNORED_ERRNOS:
-            return False
-        raise
 
 
 def check_opt_uint(value: object, field: str) -> int | None:
@@ -276,17 +263,10 @@ class ThreadStore:
     def find_by_id(self, tid: str) -> list[tuple[str, Thread]]:
         if not is_valid_segment(tid) or tid[0] == ".":
             return []
-        try:
-            with os.scandir(self._root) as it:
-                projects = sorted(
-                    de.name
-                    for de in it
-                    if is_valid_segment(de.name) and _is_dir_entry(de)
-                )
-        except OSError as exc:
-            if exc.errno in _IGNORED_ERRNOS:
-                return []
-            raise
+        if not self._root.is_dir():
+            return []
+        with os.scandir(self._root) as it:
+            projects = sorted(de.name for de in it if is_valid_segment(de.name))
         return [(p, t) for p in projects if (t := self.load_exact(p, tid))]
 
     def append_message(

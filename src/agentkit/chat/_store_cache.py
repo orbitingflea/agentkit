@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import dataclasses
+import errno
 import os
 import stat
 from collections import OrderedDict
@@ -18,6 +19,7 @@ LOG_CACHE_MAX_THREADS = 128
 LOG_CACHE_MAX_ENTRIES = 50_000
 StatSig = tuple[int, int, int, int, int]
 _SCAN_ERRS = (OSError, UnicodeDecodeError, ValueError, TypeError, RecursionError)
+_MISSING_DIR_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
 _ReadThreadFn = Callable[[Path], tuple[StatSig, Thread]]
 
 
@@ -122,9 +124,11 @@ class MetaCache:
     ) -> tuple[ProjectMetaCache | None, bool, dict[str, Exception]]:
         try:
             st = os.stat(d)
-        except OSError:
+        except OSError as exc:
             self._projects.pop(p, None)
-            return None, False, {}
+            if exc.errno in _MISSING_DIR_ERRNOS:
+                return None, False, {}
+            raise
         if not stat.S_ISDIR(st.st_mode):
             self._projects.pop(p, None)
             return None, False, {}
@@ -169,9 +173,11 @@ class MetaCache:
                         continue
                     tid_set.add(tid)
                     entries[tid] = MetaEntry(rsig, thread, de.path)
-        except OSError:
+        except OSError as exc:
             self._projects.pop(p, None)
-            return None, False, {}
+            if exc.errno in _MISSING_DIR_ERRNOS:
+                return None, False, {}
+            raise
         tids = sorted(tid_set)
         by_key: dict[str, list[str]] = {}
         for tid in tids:
