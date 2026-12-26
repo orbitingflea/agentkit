@@ -20,14 +20,7 @@ git diff --stat aac206e4329bef9c3cc72a34520325a7d392ab8f -- \
   memory-verify/ store-core/ delivery-core/ \
   src/agentkit/_slots.py \
   src/agentkit/store/ src/agentkit/_store_access/_core.py \
-  src/agentkit/chat/_log.py src/agentkit/chat/_router.py \
-  src/agentkit/chat/_router_core.py src/agentkit/chat/_router_engine.py \
-  src/agentkit/chat/_router_store.py src/agentkit/chat/_store.py \
-  src/agentkit/chat/_store_cache.py \
-  src/agentkit/memory/_locks.py src/agentkit/memory/_publish_gates.py \
-  src/agentkit/memory/_compactor_ops.py src/agentkit/memory/_compactor_plan.py \
-  src/agentkit/memory/_publish.py src/agentkit/memory/_journal.py \
-  src/agentkit/memory/_conflicts.py src/agentkit/memory/_source.py \
+  src/agentkit/chat/ src/agentkit/memory/ \
   src/agentkit/review/ src/agentkit/task/
 git status --short -- \
   memory-verify/ store-core/ delivery-core/ \
@@ -50,7 +43,7 @@ Move `sync_commit` forward only after confirming that the Rattle models and spec
 
 ### 2. Memory H7 live-revision receipt soundness (`memory-verify/conflicts`)
 
-- **Property:** Whenever a cross-pool conflict edit changes a card's bytes, removes the conflict record, or changes `(rev_a, rev_b)` or `partner_snapshot` while a live `synced` partner exists (metadata-only updates such as `status` or `recheck_after` with unchanged revisions, snapshot, and card bytes are skipped), the H7 gate computes the partner's effective revision from its live bytes (never falling back to a stale `recorded_rev`), binds both presence and legacy-retirement checks to the newest matching receipt (`last_matching_receipt`), and allows the publish only if that receipt matches `(partner.item_id, live_rev)`.
+- **Property:** Whenever a cross-pool conflict is not classified as unchanged (Python treats a conflict as unchanged only when the record stays present with the same `(rev_a, rev_b)`, `partner_snapshot`, and card bytes, so metadata-only updates such as `status` or `recheck_after` skip receipts), and a live `synced` partner exists, the H7 gate computes the partner's effective revision from its live bytes (never falling back to a stale `recorded_rev`), binds both presence and legacy-retirement checks to the newest matching receipt (`last_matching_receipt`), and allows the publish only if that receipt matches `(partner.item_id, live_rev)`.
 - **Harm if broken:** A compactor resolves a conflict using a stale receipt from an older `synced` revision, overwriting or retiring cards against outdated facts.
 - **Python code:** `src/agentkit/memory/_publish_gates.py` (`evaluate_conflict_gate`, `_Side.may_retire_for`, `_require_receipts`), `src/agentkit/memory/_source.py` (`find_valid_receipt`), `src/agentkit/memory/_conflicts.py` (`resolve_redirect`).
 - **Rattle / AnTT proof:** `memory-verify/conflicts/src/lib.rt` (`effective_rev`, `find_valid_receipt`, `may_retire_for`, `lookup_side_receipt`, `h7_cross_pool_gate`), `memory-verify/conflicts/specs/Base.antt` (`effective_rev_of`, `last_matching_receipt`, `side_receipt`, `HasReceipt`, `SideHasReceipt`, `H7Gate`), `memory-verify/conflicts/lemmas/Story.antt` (`h7_live_partner_requires_live_receipt`, `h7_rejects_stale_recorded_rev`).
@@ -134,6 +127,7 @@ env -u AGENT_LAUNCH_HOOK \
   tests/chat/test_store_invariants.py \
   tests/memory/test_v3_cross_pool_cas_h7.py \
   tests/memory/test_v3_publish_and_git.py \
+  tests/memory/test_v3_review_fixes_publish.py \
   tests/memory/test_v3_ids_and_locks.py \
   tests/memory/test_v3_routing_and_lint.py \
   tests/review/test_push_gate.py \
@@ -152,7 +146,7 @@ env -u AGENT_LAUNCH_HOOK \
   - SHA-256 hashes do not collide on distinct file contents.
   - Rattle and AnTT are sound.
 - **Exclusions:**
-  - `h7_cross_pool_gate` models one partner side per check. In Python (`evaluate_conflict_gate`), resolved `synced` redirect targets are checked individually only when every target is live (`all(t.before is not None for t in targets)`); when some targets are missing, Python falls back to checking the original `rec.id_b` partner (or orphaned-partner handling when neither `partner.before` nor any target is live). Redirect chain resolution and cycle detection in `resolve_redirect` are checked by `tests/memory/test_v3_routing_and_lint.py` (`test_redirects_chain_resolution_and_cycle_detection`).
+  - `h7_cross_pool_gate` takes `conflict_unchanged` and `synced_resolved` as Boolean inputs and models one partner side per check. Computing `conflict_unchanged` (including `partner_snapshot` equality) and rejecting snapshot tampering is checked by `tests/memory/test_v3_review_fixes_publish.py`. In Python (`evaluate_conflict_gate`), `is_resolved` is `True` only when the `synced` pool loaded cleanly and `resolve_redirect` succeeded without cycle errors; resolved `synced` redirect targets are checked individually only when every target is live (`all(t.before is not None for t in targets)`), otherwise Python falls back to the original `rec.id_b` partner (or orphaned-partner handling when `is_resolved` holds and neither `partner.before` nor any target is live). Redirect chain resolution and cycle detection in `resolve_redirect` are checked by `tests/memory/test_v3_routing_and_lint.py` (`test_redirects_chain_resolution_and_cycle_detection`).
   - Network/HTTP transport, LLM extractor/selector/compactor prompts, git push mechanics, and `review`/`task` business logic outside the listed boundary tests are not formally proved in Rattle.
   - Rattle targets Linux x86-64 only; macOS is excluded.
 

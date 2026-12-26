@@ -80,11 +80,11 @@ can_retire_for loser winner (Some r) =
 
 abbrev pub H7Gate
   : List Receipt → SideInput → SideInput → Bool → Bool → Bool → Bool → Bool → GateDecision → Type 0
-H7Gate receipts local_card synced_partner conflict_unchanged synced_loaded after_rec_removed any_redirect_target_live local_unchanged_or_deleted decision =
+H7Gate receipts local_card synced_partner conflict_unchanged synced_resolved after_rec_removed any_redirect_target_live local_unchanged_or_deleted decision =
   (decision ≡ Allow →
     (conflict_unchanged ≡ true)
       ⊎ ((conflict_unchanged ≡ false)
-        × (synced_loaded ≡ true)
+        × (synced_resolved ≡ true)
         × (after_rec_removed ≡ true)
         × (synced_partner.live_before_rev ≡ None)
         × (any_redirect_target_live ≡ false)

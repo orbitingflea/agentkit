@@ -10,9 +10,9 @@ Models `OpState._is_live_winner` and `OpState.apply_resolve_conflict` in `src/ag
 
 - Resolving a conflict with `keep_a` or `keep_b` deletes the losing card only if that card belongs to the compactor's pool and the chosen winner is live in its pool (or reachable through a live `synced` redirect target in cross-pool `local` resolution).
 - In a cross-pool `local` conflict where the `synced` partner is absent and has no live redirect target, `keep_b` is rejected and never deletes the `local` card.
-- In H7 conflict gating, when a cross-pool conflict is modified or resolved and a live `synced` partner exists, `effective_rev` selects the partner's live revision over any recorded revision, `find_valid_receipt` selects the newest matching receipt, and the gate allows the write only when a valid receipt exists for `(partner.item_id, live_rev)`.
+- In H7 conflict gating, whenever a cross-pool conflict is not unchanged (metadata-only updates such as `status` or `recheck_after` with unchanged revisions, `partner_snapshot`, and card bytes are allowed without receipts) and a live `synced` partner exists, `effective_rev` selects the partner's live revision over any recorded revision, `find_valid_receipt` selects the newest matching receipt, and the gate allows the write only when that newest receipt matches `(partner.item_id, live_rev)`.
 - A stale receipt matching only `recorded_rev` when `live_rev != recorded_rev` is always blocked.
-- In Python, `evaluate_conflict_gate` checks resolved `synced` redirect targets individually only when every target is live; when some targets are missing, it falls back to checking the original partner (or orphaned-partner handling when neither the partner nor any target is live).
+- In Python, `evaluate_conflict_gate` sets `is_resolved` only when the `synced` pool loaded cleanly and redirect resolution succeeded without errors, and checks resolved `synced` redirect targets individually only when every target is live; when some targets are missing, it falls back to checking the original partner (or orphaned-partner handling when `is_resolved` holds and neither the partner nor any target is live).
 
 ### WAL crash-recovery atomicity and idempotence (`journal/`)
 

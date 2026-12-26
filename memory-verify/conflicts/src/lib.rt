@@ -170,7 +170,7 @@ pub fn h7_cross_pool_gate(
     local_card: SideInput,
     synced_partner: SideInput,
     conflict_unchanged: bool,
-    synced_loaded: bool,
+    synced_resolved: bool,
     after_rec_removed: bool,
     any_redirect_target_live: bool,
     local_unchanged_or_deleted: bool,
@@ -182,7 +182,7 @@ pub fn h7_cross_pool_gate(
             local_card
             synced_partner
             conflict_unchanged
-            synced_loaded
+            synced_resolved
             after_rec_removed
             any_redirect_target_live
             local_unchanged_or_deleted
@@ -193,7 +193,7 @@ pub fn h7_cross_pool_gate(
         return GateDecision::Allow;
     }
     let card_receipt = lookup_side_receipt(receipts, local_card);
-    if synced_loaded
+    if synced_resolved
         && after_rec_removed
         && synced_partner.live_before_rev.is_none()
         && !any_redirect_target_live
