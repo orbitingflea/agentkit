@@ -12,13 +12,16 @@ from unittest.mock import Mock
 import pytest
 
 from agentkit.memory import (
+    ConflictRecord,
     Pool,
     encode_base32,
+    format_conflicts_json,
     format_item,
     init_v3_pool,
     load_session_context,
     replay_session,
 )
+from agentkit.memory._conflicts import partner_snapshot_from_item
 from agentkit.memory._delivery import plan_delivery
 from agentkit.memory._delivery_state import confirm_posts
 from agentkit.memory._session_state import (
@@ -27,6 +30,7 @@ from agentkit.memory._session_state import (
     _locked_session,
     _session_path,
 )
+from agentkit.memory._store import load_item
 from agentkit.memory.helper_plugin import PLUGIN, handle, requests
 from tests.memory._support import BatchResult, write_paths_config
 
@@ -537,3 +541,41 @@ def test_replay_overflow_replaces_stale_completed_delivery_round_and_log(
     assert after.delivery.round == 3
     assert after.delivery.log == {"session": "sess-meta", "event": "PostCompact"}
     assert len(after.delivery.posts) == len(plan.overflow)
+
+
+def test_replay_settles_unsent_synced_conflict_post_when_synced_unavailable(
+    tmp_path: Path,
+) -> None:
+    ctx, reply, ids, state_dir = _large_batch(tmp_path, 1)
+    posts = _handle_root(ctx, reply)
+    assert len(posts) == 1
+    synced_card_id = ids[0]
+
+    synced, local = tmp_path / "synced", tmp_path / "local"
+    synced_item = load_item(
+        synced / "v3" / "items" / f"{synced_card_id}.md", pool=Pool.SYNCED
+    )
+    local_path = _write_item(local, L1, keywords="override", summary="Local correction")
+    local_item = load_item(local_path, pool=Pool.LOCAL)
+    (local / "v3" / "conflicts.json").write_text(
+        format_conflicts_json(
+            [
+                ConflictRecord(
+                    id_a=L1,
+                    id_b=synced_card_id,
+                    rev_a=local_item.revision.sha256,
+                    rev_b=synced_item.revision.sha256,
+                    noted_at=TS,
+                    partner_snapshot=partner_snapshot_from_item(synced_item),
+                )
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    synced.rename(tmp_path / "away")
+    replayed = replay_session(synced, local, session="sess-large", state_dir=state_dir)
+    assert "[CONFLICT" in replayed.text
+    assert L1 in replayed.text
+    assert synced_card_id in replayed.text
+    assert requests(ctx) == ()

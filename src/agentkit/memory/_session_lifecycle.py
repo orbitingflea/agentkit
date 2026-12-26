@@ -22,6 +22,7 @@ from agentkit.memory._replay import ReplayPlan, fits_hook_reply, plan_replay
 from agentkit.memory._routing import RoutingSnapshot, resolve_pool_redirect
 from agentkit.memory._selector_snapshot import (
     _load_snapshot_unlocked,
+    _record_node_ids,
     _resolve_target_ids,
 )
 from agentkit.memory._session_state import (
@@ -155,18 +156,36 @@ def format_read_freshness(
     return "\n".join(lines)
 
 
-def _post_available(post: PendingPost, loaded_pools: Collection[Pool]) -> bool:
-    if post.items:
-        return all(pool_for_item_id(item["id"]) in loaded_pools for item in post.items)
-    for group_key in post.seen_conflicts:
-        if not group_key.startswith("conflict:"):
-            continue
-        for member in group_key.removeprefix("conflict:").split(","):
-            if member.startswith("s-") and Pool.SYNCED not in loaded_pools:
-                return False
-            if member.startswith("l-") and Pool.LOCAL not in loaded_pools:
-                return False
+def _member_available(
+    member: str,
+    loaded_pools: Collection[Pool],
+    conflict_members: Collection[str],
+) -> bool:
+    if member in conflict_members:
+        return True
+    if member.startswith("s-"):
+        return Pool.SYNCED in loaded_pools
+    if member.startswith("l-"):
+        return Pool.LOCAL in loaded_pools
     return True
+
+
+def _post_available(
+    post: PendingPost,
+    loaded_pools: Collection[Pool],
+    conflict_members: Collection[str],
+) -> bool:
+    if post.items:
+        return all(
+            _member_available(item["id"], loaded_pools, conflict_members)
+            for item in post.items
+        )
+    return all(
+        _member_available(member, loaded_pools, conflict_members)
+        for group_key in post.seen_conflicts
+        if group_key.startswith("conflict:")
+        for member in group_key.removeprefix("conflict:").split(",")
+    )
 
 
 def replay_session(
@@ -218,13 +237,30 @@ def replay_session(
 
         snapshot = _load_snapshot_unlocked(layout, target_pools, select_wanted=_select)
         loaded_pools = frozenset(snapshot.routing.pools)
-        settleable = [post for post in unsent if _post_available(post, loaded_pools)]
+        conflict_members = {
+            node for rec in snapshot.routing.conflicts for node in _record_node_ids(rec)
+        }
+        settleable = [
+            post
+            for post in unsent
+            if _post_available(post, loaded_pools, conflict_members)
+        ]
         if settleable:
             settle_posts(state, state_dir, settleable)
+        replay_injected = dict(state.injected)
+        for post in state.delivery.posts if state.delivery is not None else ():
+            for item in post.items:
+                item_id = item["id"]
+                if item_id in conflict_members and item_id not in replay_injected:
+                    replay_injected[item_id] = {
+                        "round": state.round,
+                        "line_hash": item["line_hash"],
+                        "grade": item["grade"],
+                    }
         plan = plan_replay(
             snapshot,
             session_id=session,
-            injected=state.injected,
+            injected=replay_injected,
             read_map=state.read,
             host_config=host_config,
         )
