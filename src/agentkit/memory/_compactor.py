@@ -263,7 +263,7 @@ class _Run:
                 load_pool_snapshot(
                     self.pool_root,
                     self.pool,
-                    synced_root=self.synced_root,
+                    synced_root=None,
                     state_dir=self.state_dir,
                 ),
                 mode=self.mode,

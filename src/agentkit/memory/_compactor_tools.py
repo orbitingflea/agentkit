@@ -89,11 +89,11 @@ class CompactorToolSession:
             else None
         )
 
-    def _snapshot(self) -> PoolSnapshot:
+    def _snapshot(self, *, include_synced: bool = True) -> PoolSnapshot:
         return load_pool_snapshot(
             self.pool_root,
             self.pool,
-            synced_root=self.synced_root,
+            synced_root=self.synced_root if include_synced else None,
             state_dir=self.state_dir,
         )
 
@@ -137,7 +137,7 @@ class CompactorToolSession:
 
     def list_channels(self, args: Mapping[str, Any]) -> McpToolReply:
         _check_keys("list_channels", args, set())
-        snap = self._snapshot()
+        snap = self._snapshot(include_synced=False)
         state = load_compactor_state(self.state_dir, self.pool)
         rows = [
             {
