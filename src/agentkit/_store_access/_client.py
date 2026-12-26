@@ -24,6 +24,8 @@ from agentkit._store_access._tokens import (
     load_client_config,
 )
 from agentkit._store_access._types import (
+    ENCODED_UPLOAD_PREFIX,
+    ENCODED_UPLOADS_HEADER,
     Artifact,
     ClientConfig,
     StoreError,
@@ -65,7 +67,7 @@ class _EarlyHTTPSHandler(urllib.request.HTTPSHandler):
 
 
 class _ExactReader:
-    def __init__(self, source: BinaryIO, remaining: int) -> None:
+    def __init__(self, source: IO[bytes] | gzip.GzipFile, remaining: int) -> None:
         self._source = source
         self._remaining = remaining
 
@@ -82,10 +84,19 @@ class _ExactReader:
         return chunk
 
 
-def _pack(source: IO[bytes], packed: IO[bytes]) -> None:
+def _pack(source: IO[bytes], packed: IO[bytes]) -> int:
+    raw_size = 0
     with gzip.open(packed, "wb", compresslevel=_GZIP_LEVEL) as packer:
-        shutil.copyfileobj(source, packer, _CHUNK_SIZE)
+        while chunk := source.read(_CHUNK_SIZE):
+            raw_size += len(chunk)
+            packer.write(chunk)
     packed.seek(0)
+    return raw_size
+
+
+def _encoded_path(path: str) -> str:
+    assert path.startswith("/v1/")
+    return f"{ENCODED_UPLOAD_PREFIX}{path.removeprefix('/v1/')}"
 
 
 def _artifact_path(artifact_id: str) -> str:
@@ -238,10 +249,12 @@ class StoreClient:
             content_type="application/json",
         )
 
-    def _accepts_gzip(self) -> bool:
+    def _accepts_encoded_uploads(self) -> bool:
         try:
             with self._opener.open(f"{self.url}/healthz", timeout=_TIMEOUT) as resp:
-                return resp.headers.get("Accept-Encoding") == "gzip"
+                return resp.headers.get(
+                    ENCODED_UPLOADS_HEADER
+                ) == ENCODED_UPLOAD_PREFIX.rstrip("/")
         except urllib.error.HTTPError:
             return False
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
@@ -251,7 +264,8 @@ class StoreClient:
         self, path: str, source: BinaryIO, content_type: str
     ) -> Artifact | None:
         """Send only the changes, or return None if the server needs the whole content."""
-        parts = urllib.parse.urlsplit(path)
+        encoded_path = _encoded_path(path)
+        parts = urllib.parse.urlsplit(encoded_path)
         signature_path = parts._replace(path=f"{parts.path}/signature").geturl()
         try:
             signature = self._download_with_content_type(signature_path)[0]
@@ -267,7 +281,7 @@ class StoreClient:
             try:
                 payload = self._request(
                     "PUT",
-                    path,
+                    encoded_path,
                     body=packed,
                     size=os.fstat(packed.fileno()).st_size,
                     content_type=content_type,
@@ -275,7 +289,7 @@ class StoreClient:
                     content_sha256=sha256,
                 )
             except StoreHttpError as exc:
-                if exc.status in (413, 422):
+                if exc.status in (404, 413, 415, 422):
                     return None
                 raise
             return Artifact.from_dict(payload)
@@ -305,20 +319,35 @@ class StoreClient:
             raw_size = (body.seek(0, os.SEEK_END) - start) if seekable else None
             if seekable:
                 body.seek(start)
-            if self._accepts_gzip():
+            if self._accepts_encoded_uploads():
                 with tempfile.TemporaryFile() as packed:
-                    _pack(body, packed)
+                    unpacked_size = _pack(body, packed)
                     packed_size = os.fstat(packed.fileno()).st_size
-                    if raw_size is None or packed_size < raw_size:
-                        payload = self._request(
-                            method,
-                            path,
-                            body=packed,
-                            size=packed_size,
-                            content_type=content_type,
-                            content_encoding="gzip",
-                        )
-                        return Artifact.from_dict(payload)
+                    if packed_size < unpacked_size:
+                        try:
+                            payload = self._request(
+                                method,
+                                _encoded_path(path),
+                                body=packed,
+                                size=packed_size,
+                                content_type=content_type,
+                                content_encoding="gzip",
+                            )
+                            return Artifact.from_dict(payload)
+                        except StoreHttpError as exc:
+                            if exc.status != 404:
+                                raise
+                    if not seekable:
+                        packed.seek(0)
+                        with gzip.GzipFile(fileobj=packed, mode="rb") as unpacked:
+                            payload = self._request(
+                                method,
+                                path,
+                                body=_ExactReader(unpacked, unpacked_size),
+                                size=unpacked_size,
+                                content_type=content_type,
+                            )
+                            return Artifact.from_dict(payload)
                 body.seek(start)
             if raw_size is None:
                 raise StoreError("uncompressed upload requires a seekable source")

@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass
 _ALIAS_NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _MAX_ALIAS_KEY_LEN = 512
 _MAX_ALIASES_PER_CALL = 1024
+ENCODED_UPLOAD_PREFIX = "/v1/encoded/"
+ENCODED_UPLOADS_HEADER = "Store-Encoded-Uploads"
 
 
 class StoreError(Exception):

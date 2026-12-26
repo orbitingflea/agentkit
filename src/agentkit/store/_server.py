@@ -16,6 +16,8 @@ from urllib.parse import parse_qs, urlsplit
 from agentkit._store_access._delta import DELTA_ENCODING, patched, signature
 from agentkit._store_access._http import TokenHTTPServer, TokenRequestHandler
 from agentkit._store_access._types import (
+    ENCODED_UPLOAD_PREFIX,
+    ENCODED_UPLOADS_HEADER,
     AliasConflictError,
     Artifact,
     ArtifactNotFoundError,
@@ -41,6 +43,12 @@ def _validate_artifact_id(artifact_id: str) -> str:
     if not _ARTIFACT_ID_RE.fullmatch(artifact_id):
         raise StoreHttpError(400, "invalid artifact id")
     return artifact_id
+
+
+def _canonical_upload_path(path: str) -> str:
+    if path.startswith(ENCODED_UPLOAD_PREFIX):
+        return "/v1/" + path.removeprefix(ENCODED_UPLOAD_PREFIX)
+    return path
 
 
 def _parse_alias_query(
@@ -133,15 +141,27 @@ class StoreRequestHandler(TokenRequestHandler):
         headers: Sequence[tuple[str, str]] = (),
     ) -> None:
         path = urlsplit(self.path).path
+        upload_path = _canonical_upload_path(path)
         accepts_gzip = (
             (self.command == "GET" and path == "/healthz")
-            or (self.command == "POST" and path == "/v1/artifacts")
+            or (self.command == "POST" and upload_path == "/v1/artifacts")
             or (
                 self.command == "PUT"
-                and (path == "/v1/aliases" or path.startswith(_ARTIFACTS_PREFIX))
+                and (
+                    upload_path == "/v1/aliases"
+                    or upload_path.startswith(_ARTIFACTS_PREFIX)
+                )
             )
         )
-        extra = (*headers, ("Accept-Encoding", "gzip")) if accepts_gzip else headers
+        extra = (
+            (
+                *headers,
+                ("Accept-Encoding", "gzip"),
+                (ENCODED_UPLOADS_HEADER, ENCODED_UPLOAD_PREFIX.rstrip("/")),
+            )
+            if accepts_gzip
+            else headers
+        )
         super().send_json(status, payload, headers=extra)
 
     def _limited(self, read: Callable[[int], bytes]) -> Callable[[int], bytes]:
@@ -272,20 +292,24 @@ class StoreRequestHandler(TokenRequestHandler):
                 raise StoreHttpError(404, "alias not found")
             self._send_blob(*opened)
             return
-        if path == "/v1/aliases/signature":
+        signature_path = _canonical_upload_path(path)
+        if signature_path == "/v1/aliases/signature":
             self.authenticate()
             aliases, _, _ = _parse_alias_query(parsed.query)
             self._send_signature(self._find_by_aliases(aliases))
             return
-        if not path.startswith(_ARTIFACTS_PREFIX):
-            raise StoreHttpError(404, "not found")
-        self.authenticate()
-        if path.endswith(_SIGNATURE_SUFFIX):
+        if signature_path.startswith(_ARTIFACTS_PREFIX) and signature_path.endswith(
+            _SIGNATURE_SUFFIX
+        ):
+            self.authenticate()
             artifact_id = _validate_artifact_id(
-                path[len(_ARTIFACTS_PREFIX) : -len(_SIGNATURE_SUFFIX)]
+                signature_path[len(_ARTIFACTS_PREFIX) : -len(_SIGNATURE_SUFFIX)]
             )
             self._send_signature(self._store_server.store.get_artifact(artifact_id))
             return
+        if not path.startswith(_ARTIFACTS_PREFIX):
+            raise StoreHttpError(404, "not found")
+        self.authenticate()
         artifact_id = _validate_artifact_id(path[len(_ARTIFACTS_PREFIX) :])
         opened = self._store_server.store.open_artifact(artifact_id)
         if opened is None:
@@ -294,7 +318,7 @@ class StoreRequestHandler(TokenRequestHandler):
 
     def _handle_post(self) -> None:
         path = urlsplit(self.path).path
-        if path == "/v1/artifacts":
+        if _canonical_upload_path(path) == "/v1/artifacts":
             owner = self.authenticate()
             with self._stage_request_body() as (content_type, staged):
                 artifact = self._store_server.store.create_artifact(
@@ -317,7 +341,7 @@ class StoreRequestHandler(TokenRequestHandler):
 
     def _handle_put(self) -> None:
         parsed = urlsplit(self.path)
-        path = parsed.path
+        path = _canonical_upload_path(parsed.path)
         if path == "/v1/aliases":
             owner = self.authenticate()
             aliases, moves, expected = _parse_alias_query(parsed.query)
