@@ -127,15 +127,12 @@ def _read_bounded(conn: socket.socket, limit: int) -> bytes:
 
 def _serve_hook_socket(
     sock: socket.socket,
-    stop: threading.Event,
     on_invocation: Callable[[str, bytes], bool],
     err_out: TextIO,
 ) -> None:
-    while not stop.is_set():
+    while True:
         try:
             conn, _ = sock.accept()
-        except TimeoutError:
-            continue
         except OSError:
             break
         with conn:
@@ -368,7 +365,6 @@ def run_git_push_gate(
         srv.bind(str(sock_path))
         os.chmod(sock_path, 0o600)
         srv.listen(4)
-        srv.settimeout(0.1)
 
         hook_calls = 0
         blocked_by_gate = False
@@ -391,10 +387,9 @@ def run_git_push_gate(
                 blocked_by_gate = True
             return allow
 
-        stop = threading.Event()
         listener = threading.Thread(
             target=_serve_hook_socket,
-            args=(srv, stop, _on_invocation, err_out),
+            args=(srv, _on_invocation, err_out),
             daemon=True,
         )
         listener.start()
@@ -417,7 +412,10 @@ def run_git_push_gate(
             print(f"error: failed to run git push: {exc}", file=err_out)
             return 1
         finally:
-            stop.set()
+            try:
+                srv.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                srv.close()
             listener.join(timeout=5.0)
 
     if blocked_by_gate:
