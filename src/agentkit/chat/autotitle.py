@@ -152,7 +152,7 @@ class AutoTitleWatcher:
         # Caller holds self._lock; scheduled threads join `self._in_flight`.
         key = (project, thread.id)
         auto = thread.title_auto
-        if thread.status != "open" or auto is None:
+        if thread.status != "open" or auto is None or auto >= self._milestones[-1]:
             self._forget(key)
             return
         blocks, last_activity = self._observe_blocks(project, thread.id, now)
