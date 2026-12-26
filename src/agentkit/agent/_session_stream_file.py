@@ -151,11 +151,12 @@ class FileSessionTarget:
                 events.append(
                     SessionStreamEvent(
                         seq=event.line,
-                        kind=event.kind,
                         text=render_trace_event(event),
                         as_of=extract_iso_date(event.ts)
                         or extract_record_iso_date(lines[event.line - 1]),
                         cursor_after=cursor_after,
+                        kind=event.kind,
+                        event=event,
                     )
                 )
         return SessionStreamBatch(

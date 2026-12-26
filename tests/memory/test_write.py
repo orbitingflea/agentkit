@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from agentkit.agent import FileSessionTarget
+from agentkit.agent import FileSessionTarget, SessionEvent
 from agentkit.memory import (
     HostConfig,
     OrganizerRequest,
@@ -24,7 +24,9 @@ from agentkit.memory import (
 )
 from agentkit.memory._bookmarks import iter_bookmarks
 from agentkit.memory._cli import main as cli_main
-from agentkit.memory._write import NewItem, write_item
+from agentkit.memory._ops import append_item
+from agentkit.memory._session_state import _locked_session
+from agentkit.memory._write import NewItem, _event_holds_quote, write_item
 from tests.memory._support import git, init_git_pool
 from tests.memory.conftest import record_injected
 
@@ -192,6 +194,142 @@ def test_other_tool_calls_are_evidence(host: _Host) -> None:
     assert code == 0
 
 
+def test_quote_ignores_generated_labels_and_tool_errors(host: _Host) -> None:
+    call = {
+        "type": "tool_use",
+        "id": "t-err",
+        "name": "Bash",
+        "input": {"command": "probe --check"},
+    }
+    host.say("assistant", [call])
+    host.say(
+        "user",
+        [
+            {
+                "type": "tool_result",
+                "tool_use_id": "t-err",
+                "is_error": True,
+                "content": "fatal error: disk full on node-9",
+            }
+        ],
+    )
+    for bad in (
+        "User:",
+        "User: When do we ship?",
+        "Tool:",
+        "Tool: Bash",
+        "command=probe --check",
+        "ToolError:",
+        "disk full on node-9",
+    ):
+        code, _, err = host.write("--quote", bad)
+        assert code == 2 and "quote" in err, bad
+
+    # Inline failed tool_call output (as on T3/Codex) must not match either,
+    # while the tool call's own argument still matches.
+    failed_call = SessionEvent(
+        kind="tool_call",
+        tool_name="Bash",
+        args={"command": "probe --port 70"},
+        is_error=True,
+        output="permission denied on port 70",
+    )
+    assert not _event_holds_quote(failed_call, "permission denied on port 70")
+    assert not _event_holds_quote(failed_call, "ToolError:")
+    assert _event_holds_quote(failed_call, "probe --port 70")
+
+    # A user message that literally contains "User:" is still valid verbatim text.
+    host.say("user", "User: release freeze starts Thursday.")
+    code, _, err = host.write("--quote", "User: release freeze starts Thursday.")
+    assert (code, err) == (0, "")
+
+
+def test_command_filter_only_skips_actual_write_invocations(host: _Host) -> None:
+    calls = [
+        # Mentioning the command in a non-shell tool call is valid evidence.
+        {
+            "type": "tool_use",
+            "id": "t-write-file",
+            "name": "Write",
+            "input": {
+                "file_path": "/tmp/notes.md",
+                "content": "Use agentkit memory write for durable facts about port 71.",
+            },
+        },
+        # Mentioning the command as an argument to another shell command is valid.
+        {
+            "type": "tool_use",
+            "id": "t-echo",
+            "name": "Bash",
+            "input": {"command": "echo 'agentkit memory write records port 72'"},
+        },
+        # Chained invocation of agentkit memory write must be rejected.
+        {
+            "type": "tool_use",
+            "id": "t-chained",
+            "name": "Bash",
+            "input": {
+                "command": "cd /tmp && FOO=1 /usr/local/bin/agentkit memory write --quote 'port 73 fake'"
+            },
+        },
+    ]
+    host.say("assistant", calls)
+
+    code, _, err = host.write(
+        "--quote",
+        "durable facts about port 71",
+        keywords="probe, port 71",
+        summary="Probe listens on port 71",
+        body="The probe endpoint uses port 71.",
+    )
+    assert (code, err) == (0, "")
+
+    code, _, err = host.write(
+        "--quote",
+        "agentkit memory write records port 72",
+        keywords="metrics, port 72",
+        summary="Metrics listen on port 72",
+        body="The metrics endpoint uses port 72.",
+    )
+    assert (code, err) == (0, "")
+
+    code, _, err = host.write("--quote", "port 73 fake")
+    assert code == 2 and "quote" in err
+
+    # Codex shell argv and string shell-wrapper forms of `agentkit memory write`.
+    codex_write = SessionEvent(
+        kind="tool_call",
+        tool_name="local_shell_call",
+        args={
+            "command": ["bash", "-lc", "agentkit memory write --quote 'port 74 fake'"]
+        },
+    )
+    assert not _event_holds_quote(codex_write, "port 74 fake")
+
+    codex_echo = SessionEvent(
+        kind="tool_call",
+        tool_name="local_shell_call",
+        args={"command": ["bash", "-lc", "echo 'agentkit memory write uses port 74'"]},
+    )
+    assert _event_holds_quote(codex_echo, "agentkit memory write uses port 74")
+
+    zsh_write = SessionEvent(
+        kind="tool_call",
+        tool_name="Bash",
+        args={
+            "command": "/bin/zsh -lc \"agentkit memory write --quote 'port 75 fake'\""
+        },
+    )
+    assert not _event_holds_quote(zsh_write, "port 75 fake")
+
+    zsh_echo = SessionEvent(
+        kind="tool_call",
+        tool_name="Bash",
+        args={"command": "/bin/zsh -lc \"echo 'agentkit memory write uses port 75'\""},
+    )
+    assert _event_holds_quote(zsh_echo, "agentkit memory write uses port 75")
+
+
 def test_correction_opens_a_conflict_with_a_known_item(host: _Host) -> None:
     _, old, _ = host.write("--quote", _CHOICE)
     host.say("user", "No, we ship on Monday from now on.")
@@ -207,6 +345,52 @@ def test_correction_opens_a_conflict_with_a_known_item(host: _Host) -> None:
     (conflict,) = routing.conflicts
     assert {conflict.id_a, conflict.id_b} == {old["id"], new["id"]}
     assert conflict.status == "open"
+
+
+def test_correction_allows_item_read_beyond_extractor_catalog_cap(
+    host: _Host,
+) -> None:
+    _, old, _ = host.write("--quote", _CHOICE)
+    old_item = load_item(
+        host.pool / "v3" / "items" / f"{old['id']}.md", pool=Pool.LOCAL
+    )
+    extra_ids: list[str] = []
+    for idx in range(105):
+        item_id, _ = append_item(
+            host.pool,
+            Pool.LOCAL,
+            state_dir=host.state,
+            host_tag="a1",
+            keywords=f"topic-{idx}",
+            summary=f"Fact {idx}",
+            sources=old_item.sources,
+            body=f"Durable detail number {idx}.",
+            as_of=old_item.as_of,
+            allow_legacy_sources=False,
+            auto_commit=False,
+            auto_push=False,
+        )
+        extra_ids.append(item_id)
+
+    # Record old first, followed by >100 later reads so it falls outside the 100-item cap.
+    with _locked_session(host.state, _SESSION) as state:
+        for seq, iid in enumerate([old["id"], *extra_ids], start=1):
+            state.read[iid] = {"sha256": "0" * 64, "read_seq": seq}
+        state.read_seq = len(extra_ids) + 1
+
+    host.say("user", "Update: we ship on Wednesday now.")
+    code, new, err = host.write(
+        "--quote",
+        "we ship on Wednesday now",
+        "--revises",
+        old["id"],
+        summary="Ship on Wednesday",
+        body="Releases go out on Wednesday.",
+    )
+    assert (code, err) == (0, "")
+    routing = load_routing(None, host.pool, state_dir=host.state)
+    (conflict,) = routing.conflicts
+    assert {conflict.id_a, conflict.id_b} == {old["id"], new["id"]}
 
 
 def test_wording_check_needs_a_reason_to_pass(host: _Host) -> None:

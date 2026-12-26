@@ -66,11 +66,12 @@ def _make_batch(
         events_list.append(
             SessionStreamEvent(
                 seq=ev.line,
-                kind=ev.kind,
                 text=text,
                 as_of=extract_iso_date(ev.ts),
                 cursor_after=T3SessionCursor(position=ev.line - 1),
                 item_id=ev.item_id,
+                kind=ev.kind,
+                event=ev,
             )
         )
         source_lines[ev.line] = text

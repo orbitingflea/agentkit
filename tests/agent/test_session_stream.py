@@ -14,6 +14,8 @@ from agentkit.agent import (
     ConfigError,
     FileSessionCursor,
     FileSessionTarget,
+    SessionEvent,
+    SessionStreamEvent,
     SessionViewError,
     T3SessionCursor,
     T3SessionTarget,
@@ -623,3 +625,78 @@ def test_t3_stream_validates_thread_id_and_locators(
     assert bad_batch is not None
     with pytest.raises(ConfigError, match="invalid thread_id"):
         bad_batch.source_locator(1, 1, "User: Hello")
+
+
+def test_session_stream_event_constructor_backward_compat_and_raw_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cur = FileSessionCursor(byte_offset=12)
+
+    four_pos = SessionStreamEvent(1, "User: hi", "2026-12-20", cur)
+    assert (four_pos.seq, four_pos.text, four_pos.as_of, four_pos.cursor_after) == (
+        1,
+        "User: hi",
+        "2026-12-20",
+        cur,
+    )
+    assert (four_pos.item_id, four_pos.kind, four_pos.event) == (None, None, None)
+
+    five_pos = SessionStreamEvent(2, "User: hi", None, cur, "item-2")
+    assert five_pos.item_id == "item-2"
+    assert (five_pos.kind, five_pos.event) == (None, None)
+
+    kw_without_kind = SessionStreamEvent(
+        seq=3, text="User: hi", as_of=None, cursor_after=cur
+    )
+    assert (kw_without_kind.seq, kw_without_kind.kind, kw_without_kind.event) == (
+        3,
+        None,
+        None,
+    )
+
+    raw = SessionEvent(kind="assistant", text="done")
+    from_event = SessionStreamEvent(
+        seq=4, text="Assistant: done", as_of=None, cursor_after=cur, event=raw
+    )
+    assert from_event.kind == "assistant" and from_event.event == raw
+
+    tr = tmp_path / "s.jsonl"
+    tr.write_text(
+        json.dumps({"role": "user", "content": "Hello from file"}) + "\n",
+        encoding="utf-8",
+    )
+    file_batch = FileSessionTarget.from_input(tr).read()
+    assert file_batch is not None and len(file_batch.events) == 1
+    assert file_batch.events[0].kind == "user"
+    assert file_batch.events[0].event is not None
+    assert file_batch.events[0].event.text == "Hello from file"
+
+    serve_t3(
+        monkeypatch,
+        lambda cmd, **_kw: ProcOutcome(
+            0,
+            json.dumps(
+                {
+                    "thread": {"threadId": cmd[-1]},
+                    "items": [
+                        {
+                            "position": 0,
+                            "itemId": "it-1",
+                            "kind": "user",
+                            "text": "Hello from t3",
+                            "status": "completed",
+                            "finalized": True,
+                        }
+                    ],
+                }
+            ).encode("utf-8"),
+            b"",
+            False,
+            False,
+        ),
+    )
+    t3_batch = T3SessionTarget(thread_id="thr-compat").read()
+    assert t3_batch is not None and len(t3_batch.events) == 1
+    assert t3_batch.events[0].kind == "user"
+    assert t3_batch.events[0].event is not None
+    assert t3_batch.events[0].event.text == "Hello from t3"
