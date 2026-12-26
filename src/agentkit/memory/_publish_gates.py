@@ -103,15 +103,17 @@ def select_blocking_lint_issues(
     allow_legacy_sources: bool,
 ) -> list[LintIssue]:
     """Return lint issues on touched files plus any newly introduced pool issues (`after - before`)."""
+    _, after_issues = lint_virtual_pool(
+        pool,
+        after_files,
+        allow_legacy_sources=allow_legacy_sources,
+    )
+    if not after_issues:
+        return []
     touched_labels = {f"{pool.value}/{rel}" for rel in touched_rels}
     _, before_issues = lint_virtual_pool(
         pool,
         before_files,
-        allow_legacy_sources=allow_legacy_sources,
-    )
-    _, after_issues = lint_virtual_pool(
-        pool,
-        after_files,
         allow_legacy_sources=allow_legacy_sources,
     )
     before_counts = Counter(before_issues)

@@ -380,3 +380,128 @@ def test_i12_i13_i19_i45_publish_validation_guards(tmp_path: Path) -> None:
         Pool.SYNCED, synced, state, FileOp(rel_path=f"v3/items/{S2}.md", content=None)
     )
     assert res_retire.status == "applied"
+
+
+def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentkit.memory import _publish_gates
+
+    synced = tmp_path / "synced"
+    state = tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    src = make_src(tmp_path / "code", "clean.txt", "verified line\n")
+
+    seen_snapshots: list[dict[str, bytes]] = []
+    real_lint = _publish_gates.lint_virtual_pool
+
+    def _spy_lint(pool, files, *, allow_legacy_sources=True):
+        seen_snapshots.append(dict(files))
+        return real_lint(pool, files, allow_legacy_sources=allow_legacy_sources)
+
+    monkeypatch.setattr(_publish_gates, "lint_virtual_pool", _spy_lint)
+
+    # Clean pool append: after-pool lint is empty, so before-pool lint is skipped.
+    s_new, res = append_nocommit(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        keywords="clean",
+        summary="Clean item.",
+        sources=[src],
+        body="Clean body.",
+        as_of="2026-12-13",
+    )
+    assert res.status == "applied"
+    assert len(seen_snapshots) == 1
+    assert f"v3/items/{s_new}.md" in seen_snapshots[0]
+
+    # Repairing a pre-existing issue so after-pool is clean also skips before-pool lint.
+    broken_path = synced / "v3" / "items" / f"{S1}.md"
+    broken_path.write_text(
+        format_item(
+            S1,
+            "broken",
+            "Broken link.",
+            [src],
+            "Old [link](./other.md).",
+            as_of="2026-12-10",
+            recorded_at=TS,
+        ),
+        encoding="utf-8",
+    )
+    seen_snapshots.clear()
+    fixed_bytes = format_item(
+        S1,
+        "fixed",
+        "Fixed link.",
+        [src],
+        "No relative link.",
+        as_of="2026-12-13",
+        recorded_at=TS,
+    ).encode("utf-8")
+    res_fix = put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(rel_path=f"v3/items/{S1}.md", content=fixed_bytes),
+    )
+    assert res_fix.status == "applied"
+    assert len(seen_snapshots) == 1
+    assert seen_snapshots[0][f"v3/items/{S1}.md"] == fixed_bytes
+
+    # Pre-existing untouched issue forces fallback to before-pool lint (2 calls) and excuses it.
+    broken_path.write_text(
+        format_item(
+            S1,
+            "broken",
+            "Broken link.",
+            [src],
+            "Old [link](./other.md).",
+            as_of="2026-12-10",
+            recorded_at=TS,
+        ),
+        encoding="utf-8",
+    )
+    seen_snapshots.clear()
+    s_other, res_dirty = append_nocommit(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        keywords="other",
+        summary="Another clean item.",
+        sources=[src],
+        body="Clean body.",
+        as_of="2026-12-13",
+    )
+    assert res_dirty.status == "applied"
+    assert len(seen_snapshots) == 2
+    assert f"v3/items/{s_other}.md" in seen_snapshots[0]
+    assert f"v3/items/{s_other}.md" not in seen_snapshots[1]
+
+    # Synced H5 issue on an untouched file still blocks after falling back to before-pool lint.
+    broken_path.write_text(
+        format_item(
+            S1,
+            "leak",
+            "Home path leak.",
+            [src],
+            "Path /home/alice/secret.txt.",
+            as_of="2026-12-10",
+            recorded_at=TS,
+        ),
+        encoding="utf-8",
+    )
+    seen_snapshots.clear()
+    with pytest.raises(GateError, match="H5 forbidden machine-local home path"):
+        append_nocommit(
+            synced,
+            Pool.SYNCED,
+            state_dir=state,
+            keywords="blocked",
+            summary="Blocked by synced H5.",
+            sources=[src],
+            body="Clean body.",
+            as_of="2026-12-13",
+        )
+    assert len(seen_snapshots) == 2
