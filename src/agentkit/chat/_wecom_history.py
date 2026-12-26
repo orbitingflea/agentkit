@@ -77,13 +77,13 @@ class GroupState:
     cursor_ts: int | None = None
     handled: Mapping[tuple[int, str], int] = field(default_factory=dict)
     unpaired: tuple[Unpaired, ...] = ()
-    callback_ids: frozenset[str] = frozenset()
+    matched_ids: frozenset[str] = frozenset()
 
     def to_json(self) -> dict[str, Any]:
         """Return the state as JSON data for `from_json`."""
         return {
             "cursor_ts": self.cursor_ts,
-            "callback_ids": sorted(self.callback_ids),
+            "matched_ids": sorted(self.matched_ids),
             "handled": [[ts, fp, count] for (ts, fp), count in self.handled.items()],
             "unpaired": [list(entry) for entry in self.unpaired],
         }
@@ -94,7 +94,7 @@ class GroupState:
         cursor = raw["cursor_ts"]
         return cls(
             cursor_ts=None if cursor is None else int(cursor),
-            callback_ids=frozenset(raw.get("callback_ids", ())),
+            matched_ids=frozenset(raw.get("matched_ids", ())),
             handled={
                 (int(ts), str(fp)): int(count)
                 for ts, fp, count in raw.get("handled", ())
@@ -305,6 +305,7 @@ class WeComHistoryTracker:
         *,
         text: str,
         ext_id: str,
+        known: Callable[[str], bool],
         store: Store,
     ) -> str | None:
         """Store missed history up to `ts`, then the callback; return the thread to wake.
@@ -315,19 +316,17 @@ class WeComHistoryTracker:
         key = _pair_key(msg_type, raw_text)
         with self._chat_locks.acquire(chat_id):
             state = self._state(chat_id)
-            if ext_id in state.callback_ids:
+            if ext_id in state.matched_ids or known(ext_id):
                 return None
             unpaired = list(state.unpaired)
             copy = _take(unpaired, ts, key, (_ADDRESSED, _PASSIVE))
             if copy is None and key:
                 unpaired.append(Unpaired(ts, key, _LIVE))
-            state = replace(
-                state,
-                unpaired=tuple(unpaired),
-                callback_ids=state.callback_ids | {ext_id},
-            )
+            state = replace(state, unpaired=tuple(unpaired))
             thread_id: str | None = None
-            if copy is None or copy.source == _PASSIVE:
+            if copy is not None and copy.source == _ADDRESSED:
+                state = replace(state, matched_ids=state.matched_ids | {ext_id})
+            else:
                 try:
                     state, _ = self._sync(chat_id, state, store, until=ts, window=None)
                 except Exception:
@@ -347,7 +346,7 @@ class WeComHistoryTracker:
                 chat_id,
                 self._state(chat_id),
                 store,
-                until=int(self._wall()) + _CLOCK_BUFFER_SECONDS,
+                until=min(window.end, int(self._wall()) + _CLOCK_BUFFER_SECONDS),
                 window=window,
             )
             self._commit(chat_id, state)
@@ -367,7 +366,12 @@ class WeComHistoryTracker:
         )
         with self._cond:
             window = self._windows.get(chat_id)
-            if window is not None and now < window.since + self._total_window:
+            if (
+                window is not None
+                and now < window.since + self._total_window
+                and floor <= window.active.end
+                and window.active.start <= end
+            ):
                 floor = min(floor, window.active.start)
                 end = max(end, window.active.end)
             active = ActiveWindow(floor, end)
@@ -375,12 +379,12 @@ class WeComHistoryTracker:
             self._cond.notify_all()
 
     def notify(self) -> None:
-        """Wake a sleeping poll waiter during adapter shutdown."""
+        """Wake the poller when a callback finishes or the adapter stops."""
         with self._cond:
             self._cond.notify_all()
 
     def wait_for_due_poll(
-        self, stopped: threading.Event
+        self, stopped: threading.Event, *, busy: Callable[[str], bool] | None = None
     ) -> tuple[str, ActiveWindow] | None:
         """Block until a group is due; return it and its active window, or None once `stopped`.
 
@@ -390,7 +394,7 @@ class WeComHistoryTracker:
             while not stopped.is_set():
                 now = self._mono()
                 chat_id = min(
-                    self._windows,
+                    (key for key in self._windows if busy is None or not busy(key)),
                     key=lambda key: self._windows[key].next_poll,
                     default=None,
                 )

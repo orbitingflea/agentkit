@@ -6,7 +6,7 @@
 
 `Group` tracks one group's eligible copies for a single message fingerprint and timestamp. `live` counts unmatched callbacks. `polled` counts addressed history copies waiting for callbacks. `seen` is the number of occurrences covered from the fetched list. `cursor` is the last settled second. A poll considers one new occurrence at a time. `Settle` checks that the bucket is complete before moving the cursor.
 
-`known` represents the checkpointed callback IDs, including those matched to a prior poll. [Core](../src/agentkit/chat/_core_outbox.py) also detects a replay after a live write that preceded a crash. `Stored` means the message has a durable copy, including a match. `Duplicate` on a live store leaves the proposed pairing state unchanged. A repeated history write can complete a prior incomplete poll. `Failed` leaves coverage unchanged.
+`known` combines live IDs from the message log with checkpointed IDs for callbacks matched to a prior poll. [Core](../src/agentkit/chat/_core_outbox.py) also checks for duplicates at insert time. `Stored` means the message has a durable copy, including a match. `Duplicate` on a live store leaves the proposed pairing state unchanged. A repeated history write can complete a prior incomplete poll. `Failed` leaves coverage unchanged.
 
 `pending` represents addressed input that still needs delivery. Multiple messages can share one wake. `BeforeAck` permits arbitrary callbacks, polls, settlements and restarts. Acknowledgement clears the obligation. The progress proof counts successful steps needed to cover a stable history bucket and settle its timestamp.
 
