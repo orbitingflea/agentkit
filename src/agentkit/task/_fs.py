@@ -55,10 +55,7 @@ class PinnedDir:
             raise AgentKitTaskError(f"task root was replaced during scan: {self._root}")
 
     def scan_task_names(self) -> list[str]:
-        try:
-            return self.list_task_names()
-        except FileNotFoundError:
-            return []
+        return self.list_task_names()
 
     def ensure_regular_entry(self, name: str) -> os.stat_result:
         st = os.stat(name, dir_fd=self._dir_fd, follow_symlinks=False)

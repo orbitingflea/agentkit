@@ -6,7 +6,6 @@ import json
 import logging
 import sys
 import time
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -27,13 +26,6 @@ from agentkit.helper import (
 )
 from agentkit.helper._root import Root
 from tests.helper._support import fake_run_once, helper_conf, make_result
-
-
-def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
-    mod: Any = types.ModuleType(name)
-    mod.PLUGIN = plugin
-    monkeypatch.setitem(sys.modules, name, mod)
-    return name
 
 
 def _ev(sid: str = "s-mr", **extra: Any) -> dict[str, Any]:
@@ -58,15 +50,6 @@ def _make_inbox(tmp_path: Path) -> tuple[Path, list[str]]:
     return log, [str(script)]
 
 
-def _read_telemetry(state_root: Path) -> list[dict[str, Any]]:
-    return [
-        json.loads(line)
-        for p in sorted(state_root.glob("concurrency-*.jsonl"))
-        for line in p.read_text("utf-8").splitlines()
-        if line
-    ]
-
-
 class _MoreRequests(NamedTuple):
     requests: tuple[Any, ...]
     agentkit_helper_control: str = "more_requests"
@@ -85,19 +68,36 @@ class _RetryBatch(NamedTuple):
 def test_config_validation_max_rounds_parallelism_and_max_input_tokens(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    assert _config.helper_max_rounds({}) == 1
-    assert _config.helper_max_rounds({"max_rounds": 3}) == 3
-    assert _config.helper_request_parallelism({}) == 1
-    assert _config.helper_request_parallelism({"request_parallelism": 4}) == 4
+    assert _config.positive_int({}, "max_rounds", _config.DEFAULT_MAX_ROUNDS) == 1
+    assert (
+        _config.positive_int(
+            {"max_rounds": 3}, "max_rounds", _config.DEFAULT_MAX_ROUNDS
+        )
+        == 3
+    )
+    assert (
+        _config.positive_int(
+            {}, "request_parallelism", _config.DEFAULT_REQUEST_PARALLELISM
+        )
+        == 1
+    )
+    assert (
+        _config.positive_int(
+            {"request_parallelism": 4},
+            "request_parallelism",
+            _config.DEFAULT_REQUEST_PARALLELISM,
+        )
+        == 4
+    )
 
-    for field, fn in (
-        ("max_rounds", _config.helper_max_rounds),
-        ("request_parallelism", _config.helper_request_parallelism),
+    for field, default in (
+        ("max_rounds", _config.DEFAULT_MAX_ROUNDS),
+        ("request_parallelism", _config.DEFAULT_REQUEST_PARALLELISM),
     ):
         for bad in (True, False, 0, -2, "2", 1.5, 2**63):
             caplog.clear()
             with caplog.at_level(logging.WARNING):
-                assert fn({field: bad}) == 1
+                assert _config.positive_int({field: bad}, field, default) == 1
             assert any(f"invalid {field}" in r.getMessage() for r in caplog.records)
 
     dist_single = _launch.parse_launch_distribution(
@@ -131,7 +131,7 @@ def test_config_validation_max_rounds_parallelism_and_max_input_tokens(
 
 
 def test_multi_round_stateless_batch_two_waves_and_max_input_tokens(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     seen_ctx: list[Ctx] = []
     seen_waves: list[tuple[str, ...]] = []
@@ -156,7 +156,7 @@ def test_multi_round_stateless_batch_two_waves_and_max_input_tokens(
         assert ctx.final_round is True
         return (Post(f"done:{','.join(r.record.reply for r in results)}", "tok1"),)
 
-    mod = _reg(monkeypatch, "mr_two_wave", _DuckPlugin(_requests, _handle))
+    mod = plugin.register(_DuckPlugin(_requests, _handle), name="mr_two_wave")
 
     monkeypatch.setattr(
         _agent,
@@ -167,9 +167,8 @@ def test_multi_round_stateless_batch_two_waves_and_max_input_tokens(
             )
         ),
     )
-    inbox_log, inbox_cmd = _make_inbox(tmp_path)
-    state_root = tmp_path / "state" / "agentkit-helper"
-    root = state_root / "7732" / "batch"
+    inbox_log, inbox_cmd = _make_inbox(tree.tmp)
+    root = tree.state_root / "7732" / "batch"
     _queue(root, "1.json", _ev("s-two-wave"))
     conf = helper_conf(
         {"p": mod},
@@ -188,7 +187,7 @@ def test_multi_round_stateless_batch_two_waves_and_max_input_tokens(
     assert seen_waves == [("w0-root", "w0-global"), ("w1-ch1",)]
     assert inbox_log.read_text("utf-8").splitlines() == ['"done:reply:P_CH1"']
 
-    rows = _read_telemetry(state_root)
+    rows = tree.read_telemetry()
     assert [r["request_key"] for r in rows] == ["w0-root", "w0-global", "w1-ch1"]
     assert rows[1]["slot_wait_ms"] == 0
     assert rows[2]["slot_wait_ms"] == 0
@@ -198,6 +197,7 @@ def test_max_rounds_exceeded_final_round_fallback_and_retain(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    plugin: Any,
 ) -> None:
     monkeypatch.setattr(_agent, "run_once", fake_run_once())
     inbox_log, inbox_cmd = _make_inbox(tmp_path)
@@ -210,15 +210,14 @@ def test_max_rounds_exceeded_final_round_fallback_and_retain(
             return _MoreRequests((BatchRequest("w1", None, "P1"),))
         return (Post("delivered-on-final", "fb1"),)
 
-    mod_deliver = _reg(
-        monkeypatch,
-        "mr_final_deliver",
+    mod_deliver = plugin.register(
         Plugin(
             lambda c: "",
             lambda c: None,
             _deliver_on_final,
             requests=lambda c: (BatchRequest("w0", None, "P0"),),
         ),
+        name="mr_final_deliver",
     )
     state_root = tmp_path / "state" / "agentkit-helper"
     r1 = state_root / "6631" / "batch"
@@ -240,15 +239,14 @@ def test_max_rounds_exceeded_final_round_fallback_and_retain(
         loop_calls.append(ctx.final_round)
         return _MoreRequests((BatchRequest("next", None, "P"),))
 
-    mod_loop = _reg(
-        monkeypatch,
-        "mr_final_loop",
+    mod_loop = plugin.register(
         Plugin(
             lambda c: "",
             lambda c: None,
             _always_more,
             requests=lambda c: (BatchRequest("w0", None, "P0"),),
         ),
+        name="mr_final_loop",
     )
     r2 = state_root / "6632" / "batch"
     _queue(r2, "1.json", _ev("s-f2"))
@@ -266,19 +264,19 @@ def test_retry_batch_control_in_batch_and_single_reply(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    plugin: Any,
 ) -> None:
     monkeypatch.setattr(_agent, "run_once", fake_run_once())
     state_root = tmp_path / "state" / "agentkit-helper"
 
-    mod_b = _reg(
-        monkeypatch,
-        "mr_retry_batch",
+    mod_b = plugin.register(
         Plugin(
             lambda c: "",
             lambda c: None,
             lambda c, r: _RetryBatch("partial_scan"),
             requests=lambda c: (BatchRequest("w0", None, "P0"),),
         ),
+        name="mr_retry_batch",
     )
     rb = state_root / "7262" / "batch"
     _queue(rb, "1.json", _ev("s-rb"))
@@ -289,10 +287,9 @@ def test_retry_batch_control_in_batch_and_single_reply(
     st_b = Root(rb).load()
     assert st_b["retry_at"] > 0 and st_b["crashes"] == {}
 
-    mod_s = _reg(
-        monkeypatch,
-        "mr_retry_single",
+    mod_s = plugin.register(
         Plugin(lambda c: "pre", lambda c: "ask", lambda c, r: _RetryBatch("try_again")),
+        name="mr_retry_single",
     )
     rs = state_root / "7273" / "batch"
     _queue(rs, "1.json", _ev("s-rs"))
@@ -303,14 +300,13 @@ def test_retry_batch_control_in_batch_and_single_reply(
     assert any("try_again" in r.getMessage() for r in caplog.records)
     assert Root(rs).load()["crashes"] == {}
 
-    mod_u = _reg(
-        monkeypatch,
-        "mr_unsup_single",
+    mod_u = plugin.register(
         Plugin(
             lambda c: "pre",
             lambda c: "ask",
             lambda c, r: _MoreRequests((BatchRequest("k", None, "p"),)),
         ),
+        name="mr_unsup_single",
     )
     ru = state_root / "7275" / "batch"
     _queue(ru, "1.json", _ev("s-ru"))
@@ -322,7 +318,7 @@ def test_retry_batch_control_in_batch_and_single_reply(
 
 
 def test_requests_can_send_saved_posts_without_a_model_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     def _no_run(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("no model call is needed to send saved posts")
@@ -341,10 +337,9 @@ def test_requests_can_send_saved_posts_without_a_model_call(
             )
         )
 
-    mod = _reg(
-        monkeypatch,
-        "mr_send_posts",
+    mod = plugin.register(
         Plugin(lambda c: "", lambda c: None, lambda c, r: (), requests=_requests),
+        name="mr_send_posts",
     )
     log, inbox = _make_inbox(tmp_path)
     root = tmp_path / "state" / "agentkit-helper" / "7276" / "batch"
@@ -373,7 +368,7 @@ def test_requests_can_send_saved_posts_without_a_model_call(
 
 
 def test_saved_posts_keep_the_time_of_the_model_run_that_made_them(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     monkeypatch.setattr(
         _agent,
@@ -386,9 +381,7 @@ def test_saved_posts_keep_the_time_of_the_model_run_that_made_them(
         saved.append(Post("post a", key="a"))
         return tuple(saved)
 
-    mod = _reg(
-        monkeypatch,
-        "mr_send_after_run",
+    mod = plugin.register(
         Plugin(
             lambda c: "",
             lambda c: None,
@@ -397,6 +390,7 @@ def test_saved_posts_keep_the_time_of_the_model_run_that_made_them(
                 _SendPosts(tuple(saved)) if saved else (BatchRequest("q", "s", "p"),)
             ),
         ),
+        name="mr_send_after_run",
     )
     log, inbox = _make_inbox(tmp_path)
     root = tmp_path / "state" / "agentkit-helper" / "7276" / "batch"
@@ -415,18 +409,20 @@ def test_saved_posts_keep_the_time_of_the_model_run_that_made_them(
 
 
 def test_send_posts_without_posts_keeps_the_batch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    plugin: Any,
 ) -> None:
     malformed: Any = SimpleNamespace(agentkit_helper_control="send_posts")
-    mod = _reg(
-        monkeypatch,
-        "mr_send_nothing",
+    mod = plugin.register(
         Plugin(
             lambda c: "",
             lambda c: None,
             lambda c, r: (),
             requests=lambda c: malformed,
         ),
+        name="mr_send_nothing",
     )
     root = tmp_path / "state" / "agentkit-helper" / "7277" / "batch"
     _queue(root, "1.json", _ev("s-sn"))

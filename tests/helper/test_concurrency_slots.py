@@ -5,10 +5,9 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-import sys
 import time
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -31,13 +30,6 @@ def _event(
         "launch": launch,
         "transcript_path": transcript_path,
     }
-
-
-def _register_plugin(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Plugin) -> str:
-    mod = ModuleType(name)
-    mod.PLUGIN = plugin  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, name, mod)
-    return name
 
 
 def _empty_conf(
@@ -65,20 +57,10 @@ def _queue_one(
     return root
 
 
-def _read_telemetry(state_root: Path) -> list[dict[str, Any]]:
-    assert not (state_root / "concurrency.jsonl").exists()
-    return [
-        json.loads(line)
-        for p in sorted(state_root.glob("concurrency-*.jsonl"))
-        for line in p.read_text("utf-8").splitlines()
-        if line
-    ]
-
-
 def test_pre_slot_paths_do_not_wait_on_full_slots(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
-    state_root = tmp_path / "state" / "agentkit-helper"
+    state_root = tree.state_root
     lease = _slots.acquire_slot_blocking(state_root / "slots", 1)
     real_acquire = _slots.acquire_slot_blocking
     slot_calls: list[int] = []
@@ -89,10 +71,9 @@ def test_pre_slot_paths_do_not_wait_on_full_slots(
 
     monkeypatch.setattr(_slots, "acquire_slot_blocking", _spy_acquire)
     try:
-        mod = _register_plugin(
-            monkeypatch,
-            "fake_preslot",
+        mod = plugin.register(
             Plugin(lambda ctx: "pre", lambda ctx: "go", lambda ctx, rec: ()),
+            name="fake_preslot",
         )
         conf = _empty_conf(mod, max_concurrency=1)
 
@@ -115,19 +96,18 @@ def test_pre_slot_paths_do_not_wait_on_full_slots(
         Root(r_retry).save(st)
         assert _cli.batch(r_retry, conf, slot_poll_interval=0.5) is False
         assert slot_calls == []
-        assert _read_telemetry(state_root) == []
+        assert tree.read_telemetry() == []
     finally:
         lease.release()
 
 
 def test_no_llm_turn_paths_release_slot_and_write_no_telemetry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, plugin: Any
 ) -> None:
-    state_root = tmp_path / "state" / "agentkit-helper"
-    mod_quiet = _register_plugin(
-        monkeypatch,
-        "fake_quiet",
+    state_root = tree.state_root
+    mod_quiet = plugin.register(
         Plugin(lambda ctx: "pre", lambda ctx: None, lambda ctx, rec: ()),
+        name="fake_quiet",
     )
 
     # Missing helper.
@@ -143,7 +123,7 @@ def test_no_llm_turn_paths_release_slot_and_write_no_telemetry(
         state_root,
         "s-tx",
         payload=json.dumps(
-            _event(session_id="s-tx", transcript_path=str(tmp_path / "missing.jsonl"))
+            _event(session_id="s-tx", transcript_path=str(tree.tmp / "missing.jsonl"))
         ),
     )
     tx_conf = _empty_conf(mod_quiet, max_concurrency=1)
@@ -151,25 +131,23 @@ def test_no_llm_turn_paths_release_slot_and_write_no_telemetry(
     assert _cli.batch(r_tx, tx_conf) is False
 
     # Slot is free and zero telemetry rows were written.
-    assert _read_telemetry(state_root) == []
+    assert tree.read_telemetry() == []
     probe = _slots.acquire_slot_blocking(state_root / "slots", 1)
     assert probe.slot == 0
     probe.release()
 
 
 def test_telemetry_recorded_across_all_turn_outcomes_and_unlimited_mode(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
-    state_root = tmp_path / "state" / "agentkit-helper"
-    mod_ok = _register_plugin(
-        monkeypatch,
-        "fake_tel_a",
+    state_root = tree.state_root
+    mod_ok = plugin.register(
         Plugin(lambda ctx: "pre", lambda ctx: "go", lambda ctx, rec: ()),
+        name="fake_tel_a",
     )
-    mod_b = _register_plugin(
-        monkeypatch,
-        "fake_tel_b",
+    mod_b = plugin.register(
         Plugin(lambda ctx: "pre-b", lambda ctx: "go-b", lambda ctx, rec: ()),
+        name="fake_tel_b",
     )
 
     def _make_open(mode: str) -> Any:
@@ -225,18 +203,20 @@ def test_telemetry_recorded_across_all_turn_outcomes_and_unlimited_mode(
         _cli.batch(r5, _empty_conf(mod_ok, max_concurrency=2))
 
     # 6. unlimited mode (max_concurrency=0)
-    unlim_root = tmp_path / "unlim_state" / "agentkit-helper"
+    unlim_root = tree.tmp / "unlim_state" / "agentkit-helper"
     monkeypatch.setattr(_agent, "open_session", _make_open("ok"))
     r6 = _queue_one(unlim_root, "s-unlim")
     assert _cli.batch(r6, _empty_conf(mod_ok, max_concurrency=0)) is True
     assert not (unlim_root / "slots").exists()
-    unlim_rows = _read_telemetry(unlim_root)
+    assert not (unlim_root / "concurrency.jsonl").exists()
+    unlim_rows = tree.read_telemetry(unlim_root)
     assert len(unlim_rows) == 1
     assert unlim_rows[0]["slot"] == -1
     assert unlim_rows[0]["max_concurrency"] == 0
     assert unlim_rows[0]["slot_wait_ms"] == 0
 
-    rows = _read_telemetry(state_root)
+    assert not (state_root / "concurrency.jsonl").exists()
+    rows = tree.read_telemetry()
     assert [(r["session"], r["status"], r["max_concurrency"]) for r in rows] == [
         ("s-ok", "ok", 2),
         ("s-to", "timeout", 2),
@@ -258,13 +238,12 @@ def test_telemetry_recorded_across_all_turn_outcomes_and_unlimited_mode(
 
 
 def test_slot_released_before_post_release_logging_and_log_lock_does_not_fail_turn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     state_root = tmp_path / "state" / "agentkit-helper"
-    mod = _register_plugin(
-        monkeypatch,
-        "fake_release_order",
+    mod = plugin.register(
         Plugin(lambda ctx: "pre", lambda ctx: "go", lambda ctx, rec: ()),
+        name="fake_release_order",
     )
 
     monkeypatch.setattr(_agent, "open_session", fake_open_session(session_id="llm-rel"))
@@ -300,16 +279,15 @@ def test_slot_released_before_post_release_logging_and_log_lock_does_not_fail_tu
 
 
 def test_post_wait_clock_refresh_rotates_idle_talk(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     state_root = tmp_path / "state" / "agentkit-helper"
     clock = [1_000_000.0]
     monkeypatch.setattr(time, "time", lambda: clock[0])
 
-    mod = _register_plugin(
-        monkeypatch,
-        "fake_idle_wait",
+    mod = plugin.register(
         Plugin(lambda ctx: "pre", lambda ctx: "go", lambda ctx, rec: ()),
+        name="fake_idle_wait",
     )
     conf = _empty_conf(mod, max_concurrency=1)
     seen_old_sids: list[str | None] = []

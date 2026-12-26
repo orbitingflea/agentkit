@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import sys
 import time
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,13 +29,6 @@ from tests.helper._support import (
 )
 
 
-def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
-    mod: Any = types.ModuleType(name)
-    mod.PLUGIN = plugin
-    monkeypatch.setitem(sys.modules, name, mod)
-    return name
-
-
 def _ev(sid: str = "s-dist", **extra: Any) -> dict[str, Any]:
     return {"event": "Stop", "launch": "t3-thread", "session_id": sid, **extra}
 
@@ -47,25 +38,15 @@ def _queue(root: Path, name: str, ev: dict[str, Any]) -> None:
     (root / "queue" / name).write_text(json.dumps(ev), encoding="utf-8")
 
 
-def _telemetry(state_root: Path) -> list[dict[str, Any]]:
-    return [
-        json.loads(line)
-        for p in sorted(state_root.glob("concurrency-*.jsonl"))
-        for line in p.read_text("utf-8").splitlines()
-        if line
-    ]
-
-
 def test_stateful_reuses_launch_on_resume_and_resamples_on_fresh_contexts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     clock = [1_000_000.0]
     monkeypatch.setattr(time, "time", lambda: clock[0])
 
-    mod = _reg(
-        monkeypatch,
-        "dist_stateful_mod",
+    mod = plugin.register(
         Plugin(lambda c: "pre", lambda c: "go", lambda c, r: ()),
+        name="dist_stateful_mod",
     )
     launches = [
         {"runner": "claude", "model": "m-a", "effort": "high", "weight": 1},
@@ -113,8 +94,7 @@ def test_stateful_reuses_launch_on_resume_and_resamples_on_fresh_contexts(
         ),
     )
 
-    state_root = tmp_path / "state" / "agentkit-helper"
-    root = state_root / "7366" / "review"
+    root = tree.state_root / "7366" / "review"
     conf = helper_conf({"p": mod}, helper="review", max_context=50_000, launch=launches)
 
     # Turn 1: fresh -> m-a, persisted without weight.
@@ -202,7 +182,7 @@ def test_stateful_reuses_launch_on_resume_and_resamples_on_fresh_contexts(
     ]
     assert all("weight" not in cfg for _, cfg in opened)
 
-    rows = _telemetry(state_root)
+    rows = tree.read_telemetry()
     assert [(r["runner"], r["model"], r["status"]) for r in rows] == [
         ("claude", "m-a", "ok"),
         ("claude", "m-a", "ok"),
@@ -217,7 +197,7 @@ def test_stateful_reuses_launch_on_resume_and_resamples_on_fresh_contexts(
 
 
 def test_stateless_single_and_batch_sample_per_call_adapt_system_prompt_and_log(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     picks = iter(
         [
@@ -250,12 +230,11 @@ def test_stateless_single_and_batch_sample_per_call_adapt_system_prompt_and_log(
     ]
 
     # Single-call stateless: agy (folds sys), claude (native sys), codex (raises).
-    mod_single = _reg(
-        monkeypatch,
-        "dist_sl_single",
+    mod_single = plugin.register(
         Plugin(lambda c: "SYS", lambda c: "ASK", lambda c, r: ()),
+        name="dist_sl_single",
     )
-    state_root = tmp_path / "state" / "agentkit-helper"
+    state_root = tree.state_root
     r_single = state_root / "7331" / "sl"
     conf_single = helper_conf(
         {"p": mod_single}, helper="sl", stateless=True, launch=launch_list
@@ -269,9 +248,7 @@ def test_stateless_single_and_batch_sample_per_call_adapt_system_prompt_and_log(
     assert _cli.batch(r_single, conf_single) is False
 
     # Multi-request batch: req 1 picks codex (folds sys), req 2 picks claude and raises.
-    mod_batch = _reg(
-        monkeypatch,
-        "dist_sl_batch",
+    mod_batch = plugin.register(
         Plugin(
             preamble=lambda c: "",
             prompt=lambda c: None,
@@ -281,6 +258,7 @@ def test_stateless_single_and_batch_sample_per_call_adapt_system_prompt_and_log(
                 BatchRequest("r2", "BSYS2", "boom"),
             ],
         ),
+        name="dist_sl_batch",
     )
     r_batch = state_root / "7332" / "slb"
     conf_batch = helper_conf(
@@ -296,7 +274,7 @@ def test_stateless_single_and_batch_sample_per_call_adapt_system_prompt_and_log(
         ({"runner": "codex", "model": "m-codex"}, None, "BSYS\n\nP1"),
         ({"runner": "claude", "model": "m-claude"}, "BSYS2", "boom"),
     ]
-    rows = _telemetry(state_root)
+    rows = tree.read_telemetry()
     assert [
         (r["runner"], r["model"], r["status"], r.get("request_key")) for r in rows
     ] == [

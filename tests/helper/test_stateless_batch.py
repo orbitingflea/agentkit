@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
@@ -16,45 +14,12 @@ from agentkit.helper._root import Root
 from tests.helper._support import fake_run_once, helper_conf, make_result
 
 
-def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
-    mod: Any = types.ModuleType(name)
-    mod.PLUGIN = plugin
-    monkeypatch.setitem(sys.modules, name, mod)
-    return name
-
-
 def _ev(**extra: Any) -> dict[str, Any]:
     return {"event": "Stop", "launch": "interactive-cli", "session_id": "s-sl", **extra}
 
 
-def _jsonl(text: str) -> str:
-    return json.dumps({"role": "user", "content": text}) + "\n"
-
-
-def _make_inbox(tmp_path: Path) -> tuple[Path, list[str]]:
-    log = tmp_path / "inbox.jsonl"
-    script = tmp_path / "inbox.py"
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "import json, sys\n"
-        f"open({str(log)!r}, 'a').write(json.dumps(sys.stdin.read()) + '\\n')\n",
-        encoding="utf-8",
-    )
-    script.chmod(0o755)
-    return log, [str(script)]
-
-
-def _read_telemetry(state_root: Path) -> list[dict[str, Any]]:
-    return [
-        json.loads(line)
-        for p in sorted(state_root.glob("concurrency-*.jsonl"))
-        for line in p.read_text("utf-8").splitlines()
-        if line
-    ]
-
-
 def test_stateless_single_call_system_prompt_and_committed_line_delta(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, inbox: Any, plugin: Any
 ) -> None:
     calls: list[dict[str, Any]] = []
     seen_cursors: list[tuple[int, int, str]] = []
@@ -68,10 +33,9 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
         )
         return f"DELTA:\x00{ctx.cursor.delta}" if emit[0] else None
 
-    mod = _reg(
-        monkeypatch,
-        "sl_single",
+    mod = plugin.register(
         Plugin(lambda c: pre_val[0], _prompt, lambda c, r: (Post(r.reply, "k"),)),
+        name="sl_single",
     )
 
     def _fail_open(*_a: Any, **_kw: Any) -> Any:
@@ -87,11 +51,8 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
         ),
     )
 
-    inbox_log, inbox_cmd = _make_inbox(tmp_path)
-    state_root = tmp_path / "state" / "agentkit-helper"
-    root = state_root / "736c" / "batch"
+    root = tree.state_root / "736c" / "batch"
     (root / "queue").mkdir(parents=True)
-    tx = tmp_path / "tx.jsonl"
 
     # Pre-seed a stale stateful Talk to verify stateless mode clears it.
     Root(root).save(
@@ -117,11 +78,11 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
         workspace="transcript",
         read_files=False,
         stateless=True,
-        inbox_cmd=inbox_cmd,
+        inbox_cmd=inbox.cmd,
     )
 
     # Turn 1: lines 1..2 -> system_prompt passed (sanitized), prompt sanitized, talk=None.
-    tx.write_text(_jsonl("L1") + _jsonl("L2"), encoding="utf-8")
+    tx = tree.write_transcript("tx.jsonl", ["L1", "L2"])
     (root / "queue" / "1.json").write_text(
         json.dumps(_ev(transcript_path=str(tx))), encoding="utf-8"
     )
@@ -135,11 +96,11 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
     assert st1["mark"]["committed_line"] == 2
     assert st1["mark"]["line"] == 0
     ran_at_1 = st1["mark"]["ran_at"]
-    assert inbox_log.read_text("utf-8").splitlines() == ['"ok-reply"']
+    assert inbox.texts() == ["ok-reply"]
 
     # Turn 2: lines 3..4 -> advances from committed_line=2 (NOT reset to 0), empty preamble -> system_prompt=None.
     pre_val[0] = ""
-    tx.write_text(tx.read_text("utf-8") + _jsonl("L3") + _jsonl("L4"), encoding="utf-8")
+    tree.append_transcript(tx, ["L3", "L4"])
     (root / "queue" / "2.json").write_text(
         json.dumps(_ev(transcript_path=str(tx))), encoding="utf-8"
     )
@@ -156,7 +117,7 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
     ran_at_2 = Root(root).load()["mark"]["ran_at"]
     assert ran_at_2 >= ran_at_1
     emit[0] = False
-    tx.write_text(tx.read_text("utf-8") + _jsonl("L5"), encoding="utf-8")
+    tree.append_transcript(tx, ["L5"])
     (root / "queue" / "3.json").write_text(
         json.dumps(_ev(transcript_path=str(tx))), encoding="utf-8"
     )
@@ -166,7 +127,7 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
     st3 = Root(root).load()
     assert st3["mark"]["committed_line"] == 5
     assert st3["mark"]["ran_at"] == ran_at_2
-    rows = _read_telemetry(state_root)
+    rows = tree.read_telemetry()
     assert [(r["call_id"], r["ts"]) for r in rows] == [
         ("single-1", ran_at_1),
         ("single-2", ran_at_2),
@@ -174,7 +135,7 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
 
     # Turn 4: crash recovery preserves committed_line=5 (no reset to line 0).
     emit[0] = True
-    tx.write_text(tx.read_text("utf-8") + _jsonl("L6"), encoding="utf-8")
+    tree.append_transcript(tx, ["L6"])
     st_crash = Root(root).load()
     st_crash["crashes"] = {"4.json": 1}
     Root(root).save(st_crash)
@@ -186,7 +147,7 @@ def test_stateless_single_call_system_prompt_and_committed_line_delta(
 
 
 def test_stateless_multi_request_batching_duck_typed_slot_and_telemetry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, inbox: Any, plugin: Any
 ) -> None:
     """Single bound duck-typed plugin with requests(ctx) runs sequentially in one slot."""
     import fcntl
@@ -211,9 +172,7 @@ def test_stateless_multi_request_batching_duck_typed_slot_and_telemetry(
         _DuckReq("k3", None, "P3\x00"),
     ]
 
-    mod = _reg(
-        monkeypatch,
-        "sl_duck_batch",
+    mod = plugin.register(
         _DuckPlugin(
             requests=lambda ctx: list(req_items),
             handle=lambda ctx, results: (
@@ -221,12 +180,12 @@ def test_stateless_multi_request_batching_duck_typed_slot_and_telemetry(
                 (Post(f"got:{len(results)}", "batch"),),
             )[1],
         ),
+        name="sl_duck_batch",
     )
 
-    state_root = tmp_path / "state" / "agentkit-helper"
+    state_root = tree.state_root
     root = state_root / "6475636b" / "batch"
     (root / "queue").mkdir(parents=True)
-    inbox_log, inbox_cmd = _make_inbox(tmp_path)
 
     seen_calls: list[tuple[str | None, str, bool]] = []
 
@@ -259,7 +218,7 @@ def test_stateless_multi_request_batching_duck_typed_slot_and_telemetry(
         helper="batch",
         stateless=True,
         max_concurrency=1,
-        inbox_cmd=inbox_cmd,
+        inbox_cmd=inbox.cmd,
     )
 
     (root / "queue" / "1.json").write_text(json.dumps(_ev()), encoding="utf-8")
@@ -279,9 +238,9 @@ def test_stateless_multi_request_batching_duck_typed_slot_and_telemetry(
         ("k2", "r:P2"),
         ("k3", "r:P3\ufffd"),
     ]
-    assert inbox_log.read_text("utf-8").splitlines() == ['"got:3"']
+    assert inbox.texts() == ["got:3"]
 
-    rows = _read_telemetry(state_root)
+    rows = tree.read_telemetry()
     assert [r["call_id"] for r in rows] == ["batch-1", "batch-2", "batch-3"]
     assert [(r["request_key"], r["status"]) for r in rows] == [
         ("k1", "ok"),
@@ -298,7 +257,7 @@ def test_stateless_multi_request_batching_duck_typed_slot_and_telemetry(
     assert _cli.batch(root, conf) is True
     assert len(seen_calls) == 3
     assert len(handled) == 1
-    assert len(_read_telemetry(state_root)) == 3
+    assert len(tree.read_telemetry()) == 3
     assert Root(root).load()["mark"]["ran_at"] == ran_at_prev
 
 
@@ -350,14 +309,13 @@ def test_stateless_multi_request_batching_duck_typed_slot_and_telemetry(
 def test_stateless_batch_commit_vs_retain_rules(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    plugin: Any,
     outcomes: list[tuple[str, str | None]],
     expect_commit: bool,
     expect_handle: bool,
 ) -> None:
     handled: list[tuple[BatchResult, ...]] = []
-    mod = _reg(
-        monkeypatch,
-        f"sl_rules_{len(outcomes)}_{expect_commit}",
+    mod = plugin.register(
         Plugin(
             preamble=lambda ctx: "",
             prompt=lambda ctx: None,
@@ -366,6 +324,7 @@ def test_stateless_batch_commit_vs_retain_rules(
                 BatchRequest(f"item-{i}", "sys", f"p-{i}") for i in range(len(outcomes))
             ],
         ),
+        name=f"sl_rules_{len(outcomes)}_{expect_commit}",
     )
 
     it = iter(outcomes)

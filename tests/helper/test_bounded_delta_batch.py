@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sys
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,13 +14,6 @@ import pytest
 from agentkit.helper import Plugin, State, _agent, _batch, _cli, _config
 from agentkit.helper._root import Root
 from tests.helper._support import helper_conf
-
-
-def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Plugin) -> str:
-    mod: Any = types.ModuleType(name)
-    mod.PLUGIN = plugin
-    monkeypatch.setitem(sys.modules, name, mod)
-    return name
 
 
 def _ev(**extra: Any) -> dict[str, Any]:
@@ -70,7 +61,7 @@ def _make_fake_open(
 
 
 def test_read_files_false_uses_empty_cwd_rotates_on_toggle_and_keeps_readiness(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     calls: list[dict[str, Any]] = []
     pre_deltas: list[str] = []
@@ -85,7 +76,7 @@ def test_read_files_false_uses_empty_cwd_rotates_on_toggle_and_keeps_readiness(
         prompt_deltas.append(ctx.cursor.delta)
         return f"delta={ctx.cursor.delta}"
 
-    mod = _reg(monkeypatch, "bd_read_files", Plugin(_pre, _prompt, lambda c, r: ()))
+    mod = plugin.register(Plugin(_pre, _prompt, lambda c, r: ()), name="bd_read_files")
     monkeypatch.setattr(_agent, "open_session", _make_fake_open(calls))
 
     root = tmp_path / "state" / "sess" / "light"
@@ -146,7 +137,10 @@ def test_read_files_false_uses_empty_cwd_rotates_on_toggle_and_keeps_readiness(
 
 @pytest.mark.parametrize("work_cadence", [False, True])
 def test_watermarks_skipped_commits_shrink_and_no_loaded_plugins(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, work_cadence: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plugin: Any,
+    work_cadence: bool,
 ) -> None:
     calls: list[dict[str, Any]] = []
     seen: list[tuple[int, int, str]] = []
@@ -159,7 +153,9 @@ def test_watermarks_skipped_commits_shrink_and_no_loaded_plugins(
         )
         return "go" if emit[0] else None
 
-    mod = _reg(monkeypatch, "bd_wm", Plugin(lambda c: "pre", _prompt, lambda c, r: ()))
+    mod = plugin.register(
+        Plugin(lambda c: "pre", _prompt, lambda c, r: ()), name="bd_wm"
+    )
     monkeypatch.setattr(_agent, "open_session", _make_fake_open(calls))
     conf = helper_conf({"p": mod}, workspace="transcript", read_files=False)
 
@@ -230,7 +226,10 @@ def test_watermarks_skipped_commits_shrink_and_no_loaded_plugins(
 
 
 def test_fail_open_delta_prompt_sanitization_empty_workspace_and_nonregular_fds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    plugin: Any,
 ) -> None:
     calls: list[dict[str, Any]] = []
     seen_deltas: list[str] = []
@@ -239,8 +238,8 @@ def test_fail_open_delta_prompt_sanitization_empty_workspace_and_nonregular_fds(
         seen_deltas.append("" if ctx.cursor is None else ctx.cursor.delta)
         return "raw \x00 \ud800 end"
 
-    mod = _reg(
-        monkeypatch, "bd_safe", Plugin(lambda c: "pre\x00", _prompt, lambda c, r: ())
+    mod = plugin.register(
+        Plugin(lambda c: "pre\x00", _prompt, lambda c, r: ()), name="bd_safe"
     )
     monkeypatch.setattr(_agent, "open_session", _make_fake_open(calls))
     conf_empty = helper_conf({"p": mod})

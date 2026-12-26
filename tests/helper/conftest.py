@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agentkit.helper import Plugin, _cli
+from agentkit.helper import _cli
 from tests.helper._support import helper_conf
 
 _UNSET: Any = object()
@@ -153,16 +153,17 @@ class FakeTree:
     def dead_files(self, root: Path) -> list[str]:
         return self._q_glob(root, "*.dead")
 
-    def read_telemetry(self) -> list[dict[str, Any]]:
+    def read_telemetry(self, state_root: Path | None = None) -> list[dict[str, Any]]:
+        root = self.state_root if state_root is None else state_root
         return [
             json.loads(line)
-            for p in sorted(self.state_root.glob("concurrency*.jsonl"))
+            for p in sorted(root.glob("concurrency*.jsonl"))
             for line in p.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
 
-    def make_script(self, name: str, body: str) -> Path:
-        path = self.tmp / name
+    def make_script(self, name: str | Path, body: str) -> Path:
+        path = name if isinstance(name, Path) else self.tmp / name
         path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
         path.chmod(0o755)
         return path
@@ -422,7 +423,7 @@ class PluginRegistry:
         self._mp = monkeypatch
         self._seq = 0
 
-    def register(self, plugin_obj: Plugin, *, name: str | None = None) -> str:
+    def register(self, plugin_obj: Any, *, name: str | None = None) -> str:
         self._seq += 1
         mod_name = name or f"_agentkit_helper_test_plugin_{self._seq}"
         mod: Any = types.ModuleType(mod_name)

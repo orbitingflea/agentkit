@@ -27,7 +27,7 @@ def _next_talk(
     raw_ctx = rec.usage.context_tokens
     true_ctx = raw_ctx if raw_ctx and raw_ctx > 0 else 0
     used = raw_ctx or rec.usage.cache_read_tokens or 0
-    max_ctx = _config.helper_max_context(b.helper)
+    max_ctx = _config.positive_int(b.helper, "max_context", _config.MAX_CONTEXT)
     prev_ctx = tk.get("context_tokens", 0) if (tk and sid == old_sid) else 0
     ctx_tokens = true_ctx if true_ctx > 0 else prev_ctx
     if sid and turns < _config.MAX_TURNS and max(used, ctx_tokens) < max_ctx:

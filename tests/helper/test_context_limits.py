@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
 import time
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +12,6 @@ from typing import Any
 import pytest
 
 from agentkit.helper import Plugin, _agent, _cli, _config
-from agentkit.helper._config import helper_max_context
 from agentkit.helper._root import Root
 from tests.helper._support import (
     fake_run_once,
@@ -22,13 +19,6 @@ from tests.helper._support import (
     make_result,
     scripted_open_session,
 )
-
-
-def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
-    mod: Any = types.ModuleType(name)
-    mod.PLUGIN = plugin
-    monkeypatch.setitem(sys.modules, name, mod)
-    return name
 
 
 def _ev(**extra: Any) -> dict[str, Any]:
@@ -40,20 +30,18 @@ def _ev(**extra: Any) -> dict[str, Any]:
     }
 
 
-def _jsonl(text: str) -> str:
-    return json.dumps({"role": "user", "content": text}) + "\n"
-
-
 def test_configurable_max_context_talk_context_tokens_and_input_too_large_reset(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tree: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    plugin: Any,
 ) -> None:
     clock = [1_000_000.0]
     monkeypatch.setattr(time, "time", lambda: clock[0])
 
-    mod = _reg(
-        monkeypatch,
-        "sf_ctx_mod",
+    mod = plugin.register(
         Plugin(lambda c: "pre", lambda c: "go", lambda c, r: ()),
+        name="sf_ctx_mod",
     )
     opened: list[tuple[str | None, int]] = []
     script: list[dict[str, Any]] = [
@@ -87,10 +75,9 @@ def test_configurable_max_context_talk_context_tokens_and_input_too_large_reset(
         ),
     )
 
-    root = tmp_path / "state" / "agentkit-helper" / "637478" / "light"
+    root = tree.state_root / "637478" / "light"
     (root / "queue").mkdir(parents=True)
-    tx = tmp_path / "tx.jsonl"
-    tx.write_text(_jsonl("L1") + _jsonl("L2"), encoding="utf-8")
+    tx = tree.write_transcript("tx.jsonl", ["L1", "L2"])
 
     conf = helper_conf(
         {"p": mod}, workspace="transcript", read_files=False, max_context=50_000
@@ -159,9 +146,21 @@ def test_configurable_max_context_talk_context_tokens_and_input_too_large_reset(
     # Invalid max_context warns and falls back to MAX_CONTEXT.
     with caplog.at_level(logging.WARNING):
         for bad in (0, -100, True, "50000", 10**5000):
-            assert helper_max_context({"max_context": bad}) == _config.MAX_CONTEXT
-    assert helper_max_context({}) == _config.MAX_CONTEXT
-    assert helper_max_context({"max_context": 42_000}) == 42_000
+            assert (
+                _config.positive_int(
+                    {"max_context": bad}, "max_context", _config.MAX_CONTEXT
+                )
+                == _config.MAX_CONTEXT
+            )
+    assert _config.positive_int({}, "max_context", _config.MAX_CONTEXT) == (
+        _config.MAX_CONTEXT
+    )
+    assert (
+        _config.positive_int(
+            {"max_context": 42_000}, "max_context", _config.MAX_CONTEXT
+        )
+        == 42_000
+    )
 
 
 def test_load_state_validates_talk_context_tokens(tmp_path: Path) -> None:
@@ -188,7 +187,7 @@ def test_load_state_validates_talk_context_tokens(tmp_path: Path) -> None:
 
 
 def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     from typing import NamedTuple
 
@@ -208,9 +207,7 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
         _agent, "run_once", fake_run_once(_codex_reply, calls=codex_calls)
     )
     handled_ok_flags: list[list[bool]] = []
-    mod_codex = _reg(
-        monkeypatch,
-        "sl_codex_fb",
+    mod_codex = plugin.register(
         Plugin(
             preamble=lambda c: "SYS_PRE",
             prompt=lambda c: "USR_PROMPT",
@@ -227,6 +224,7 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
                 BatchRequest("b", "", "boom"),
             ],
         ),
+        name="sl_codex_fb",
     )
     root = tmp_path / "state" / "agentkit-helper" / "636f64" / "batch"
     (root / "queue").mkdir(parents=True)
@@ -252,17 +250,15 @@ def test_stateless_codex_fallback_dropped_plugin_tools_and_error_record_ok(
 
     tool_calls: list[dict[str, Any]] = []
     monkeypatch.setattr(_agent, "run_once", fake_run_once(calls=tool_calls, ok=True))
-    mod_bad = _reg(
-        monkeypatch,
-        "sl_bad_req_only",
+    mod_bad = plugin.register(
         _ReqOnly(
             requests=lambda c: [], handle=lambda c, r: (), mcp_tools=("s/secret",)
         ),
+        name="sl_bad_req_only",
     )
-    mod_good = _reg(
-        monkeypatch,
-        "sl_good_sib",
+    mod_good = plugin.register(
         Plugin(lambda c: "PRE_G", lambda c: "ASK_G", lambda c, r: ()),
+        name="sl_good_sib",
     )
     root2 = tmp_path / "state" / "agentkit-helper" / "636f65" / "batch"
     (root2 / "queue").mkdir(parents=True)

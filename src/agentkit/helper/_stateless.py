@@ -223,8 +223,12 @@ def _run_batch_requests(
         return b.finish_idle(talk=None)
 
     tools, _ = b.tools_and_preamble([item])
-    max_rounds = _config.helper_max_rounds(b.helper)
-    parallelism = _config.helper_request_parallelism(b.helper)
+    max_rounds = _config.positive_int(
+        b.helper, "max_rounds", _config.DEFAULT_MAX_ROUNDS
+    )
+    parallelism = _config.positive_int(
+        b.helper, "request_parallelism", _config.DEFAULT_REQUEST_PARALLELISM
+    )
 
     for round_index in range(1, max_rounds + 1):
         batch_results, done_at = _execute_wave(
