@@ -8,7 +8,6 @@ import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
-from agentkit._markdown import render
 from agentkit.memory import (
     CHANNELS_DIRNAME,
     CONFLICTS_FILENAME,
@@ -27,9 +26,7 @@ from agentkit.memory import (
     StoreLayout,
     ValidationError,
 )
-from agentkit.memory._git_commit import ensure_local_pool_git_repo
 from agentkit.memory._ids import item_sort_key, validate_item_id
-from agentkit.memory._journal import check_pool_owned
 from agentkit.memory._locks import (
     atomic_write_bytes,
     ensure_safe_dir,
@@ -152,6 +149,8 @@ def parse_store_toml_bytes(raw: bytes, *, label: str = "store.toml") -> None:
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ValidationError(f"invalid {label}: {exc}") from exc
     if set(data) != {"version"}:
+        from agentkit._markdown import render
+
         raise ValidationError(
             render("memory/feedback#version", label=label, version=STORE_VERSION)
         )
@@ -200,6 +199,15 @@ def initialized_pools(layout: StoreLayout) -> tuple[Pool, ...]:
     return tuple(out)
 
 
+def ensure_local_pool_git_repo(pool_root: Path) -> bool:
+    """Ensure a local pool has a git repo, importing `_git_commit` lazily."""
+    from agentkit.memory._git_commit import (
+        ensure_local_pool_git_repo as _ensure_local_pool_git_repo,
+    )
+
+    return _ensure_local_pool_git_repo(pool_root)
+
+
 def init_v3_pool(
     pool_root: Path,
     pool: Pool,
@@ -207,6 +215,8 @@ def init_v3_pool(
     checked_date: str = "1970-01-01",
 ) -> None:
     """Initialize an empty v3 pool layout (`v3/store.toml`, `items/`, `channels/global.md`)."""
+    from agentkit.memory._journal import check_pool_owned
+
     validate_iso_date(checked_date, field="checked")
     check_pool_owned(pool_root)
     ensure_safe_dir(pool_root)
@@ -436,6 +446,8 @@ def format_item(
     recorded_at: str | None = None,
 ) -> str:
     """Serialize a validated v3 atomic item to canonical Markdown + YAML frontmatter."""
+    from agentkit._markdown import render
+
     validate_item_id(item_id)
     clean_body = _validate_card(keywords, summary, as_of, sources, body)
     stamped_at = (
@@ -461,6 +473,8 @@ def format_item(
 
 
 def format_channel_header(slug: str, label: str, scan: str, checked: str) -> str:
+    from agentkit._markdown import render
+
     return (
         render(
             "memory/documents#channel",

@@ -7,6 +7,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from agentkit.memory import (
     ITEM_ID_RE,
@@ -16,10 +17,6 @@ from agentkit.memory import (
     Pool,
     StoreLayout,
     ValidationError,
-)
-from agentkit.memory._conflicts import (
-    ConflictRecord,
-    parse_conflicts_json,
 )
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._journal import read_locked_pools
@@ -33,12 +30,6 @@ from agentkit.memory._session_state import (
     _validate_session_id,
     default_state_dir,
 )
-from agentkit.memory._source import (
-    RECEIPT_LOG_ENV_VAR,
-    ResolvedSource,
-    append_receipt,
-    resolve_source,
-)
 from agentkit.memory._store import (
     load_item,
     pool_conflicts_path,
@@ -48,6 +39,10 @@ from agentkit.memory._store import (
     validate_pool_roots,
     verify_v3_store,
 )
+
+if TYPE_CHECKING:
+    from agentkit.memory._conflicts import ConflictRecord
+    from agentkit.memory._source import ResolvedSource
 
 
 class _ItemMissingError(ValidationError):
@@ -245,6 +240,8 @@ def _find_partner_cards(
         raw = read_regular_bytes(path) if path.exists() else None
     if raw is None:
         return []
+    from agentkit.memory._conflicts import parse_conflicts_json
+
     snaps = [
         rec.partner_snapshot
         for rec in parse_conflicts_json(raw.decode("utf-8"), pool=Pool.LOCAL)
@@ -265,6 +262,12 @@ def show_source(
     state_dir: Path | None = None,
 ) -> tuple[ResolvedSource, ...]:
     """Resolve an item's anchored sources (issuing Compactor receipts when configured) or one locator."""
+    from agentkit.memory._source import (
+        RECEIPT_LOG_ENV_VAR,
+        append_receipt,
+        resolve_source,
+    )
+
     receipts = receipt_log or (
         Path(raw) if (raw := os.environ.get(RECEIPT_LOG_ENV_VAR, "").strip()) else None
     )

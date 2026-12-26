@@ -11,7 +11,6 @@ from types import MappingProxyType
 from typing import Any
 
 from agentkit._numbers import finite_number
-from agentkit.agent import default_transcript_roots
 from agentkit.memory import _types as _t
 from agentkit.memory._session_state import default_state_dir
 from agentkit.memory._types import (
@@ -113,6 +112,22 @@ def default_host_config_path() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
     base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
     return base / "agentkit-memory" / "host.toml"
+
+
+def default_transcript_roots() -> tuple[Path, ...]:
+    """Return expanded default transcript root directories."""
+    from agentkit.agent import default_transcript_roots as _default_transcript_roots
+
+    return _default_transcript_roots()
+
+
+def resolve_synced_url(
+    effective: Path | None, configured: Path | None, url: str | None
+) -> str | None:
+    """Keep `url` only when `effective` resolves to `configured`."""
+    if effective is None or configured is None or not url:
+        return None
+    return url if os.path.realpath(effective) == os.path.realpath(configured) else None
 
 
 def _resolve_path(

@@ -18,7 +18,6 @@ from typing import Any
 
 from agentkit._slots import last_line_end, open_private_file
 from agentkit._source_hash import open_regular
-from agentkit.agent import parse_session_target
 from agentkit.memory import (
     ITEM_ID_RE,
     AgentKitMemoryError,
@@ -28,7 +27,6 @@ from agentkit.memory import (
     SessionContext,
     ValidationError,
 )
-from agentkit.memory._ids import item_sort_key
 from agentkit.memory._locks import (
     atomic_write_bytes,
     encode_json,
@@ -36,7 +34,6 @@ from agentkit.memory._locks import (
     file_lock,
     nonneg_int,
 )
-from agentkit.memory._store import load_item
 
 _TELEMETRY_FILENAME = "telemetry.jsonl"
 _EVENTS_FILENAME = "events.jsonl"
@@ -417,7 +414,12 @@ def load_session_context(session: str, *, state_dir: Path) -> SessionContext:
     """Return injected/read item IDs and session target saved for `session`, if any."""
     _validate_session_id(session)
     state = _load_session_state(_session_path(state_dir, session))
-    target = parse_session_target(state.target) if state.target is not None else None
+    if state.target is not None:
+        from agentkit.agent import parse_session_target
+
+        target = parse_session_target(state.target)
+    else:
+        target = None
     return SessionContext(
         injected=_ordered_seq_ids(state.injected, "seq"),
         target=target,
@@ -426,6 +428,8 @@ def load_session_context(session: str, *, state_dir: Path) -> SessionContext:
 
 
 def _load_entry(path: Path, pool: Pool, warnings: list[str]) -> CatalogEntry | None:
+    from agentkit.memory._store import load_item
+
     try:
         item = load_item(path, pool=pool)
     except ValidationError as exc:
@@ -446,6 +450,8 @@ def _scan_pool_safe(
 ) -> tuple[dict[str, CatalogEntry], list[str]]:
     if not directory.is_dir():
         return {}, []
+    from agentkit.memory._ids import item_sort_key
+
     valid: dict[str, CatalogEntry] = {}
     warnings: list[str] = []
     md_paths = sorted(
