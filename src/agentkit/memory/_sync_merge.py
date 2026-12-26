@@ -128,7 +128,6 @@ def merge_v3_snapshots(
             id_x, id_y = (forked.get(iid, iid) for iid in pair)
             links.append((id_x, id_y, rec))
     for id_x, id_y, rec in links:
-        noted = {rec.id_a: rec.rev_a, rec.id_b: rec.rev_b}
         live_x, live_y = _live(id_x), _live(id_y)
         if live_x == live_y:
             continue  # The remote merged these two cards into the same cards.
@@ -136,8 +135,7 @@ def merge_v3_snapshots(
             if x == y or (pair := canonical_conflict_pair(x, y)) in conflicts:
                 continue
             rev_a, rev_b = (
-                noted.get(iid) or sha256_bytes(merged[item_rel_path(iid)]) or ""
-                for iid in pair
+                sha256_bytes(merged[item_rel_path(iid)]) or "" for iid in pair
             )
             conflicts[pair] = replace(
                 rec, id_a=pair[0], id_b=pair[1], rev_a=rev_a, rev_b=rev_b

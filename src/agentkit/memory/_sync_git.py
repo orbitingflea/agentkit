@@ -228,35 +228,34 @@ def _merge_commit(
             _run_git(repo, ["worktree", "remove", "--force", tree], env)
 
 
-def _move_to_merge(
+def _fast_forward_to_commit(
     pool_root: Path,
     repo: str,
     *,
     state_dir: Path,
-    local_files: Mapping[str, bytes],
-    merged_files: Mapping[str, bytes],
-    merge_sha: str,
+    target_files: Mapping[str, bytes],
+    target_sha: str,
     env: Mapping[str, str],
 ) -> None:
-    """Write the merged `v3/` through the journal, then fast-forward to its commit."""
+    """Write target `v3/` through the journal, then fast-forward to `target_sha`."""
     _run_git(repo, ["update-index", "-q", "--refresh"], env)
-    _git(repo, ["read-tree", "--dry-run", "-m", "-u", "HEAD", merge_sha], env)
+    _git(repo, ["read-tree", "--dry-run", "-m", "-u", "HEAD", target_sha], env)
     before = _read_disk_files(pool_root)
     ops = [
         build_journal_op(
             rel,
             old_sha256=sha256_bytes(before.get(rel)),
-            content=merged_files.get(rel),
+            content=target_files.get(rel),
         )
-        for rel in sorted(local_files.keys() | merged_files.keys())
-        if before.get(rel) != merged_files.get(rel)
+        for rel in sorted(before.keys() | target_files.keys())
+        if before.get(rel) != target_files.get(rel)
     ]
     if ops:
         commit_and_apply_journal_locked(
             state_dir=state_dir, pool=Pool.SYNCED, pool_root=pool_root, ops=ops
         )
     _git(repo, ["add", "-A", "--", V3_DIRNAME], env)
-    _git(repo, ["merge", "--ff-only", merge_sha], env)
+    _git(repo, ["merge", "--ff-only", target_sha], env)
 
 
 def sync_synced_pool(
@@ -303,8 +302,16 @@ def sync_synced_pool(
                 return SyncMergeResult(status="up_to_date")
             base_sha = _git(repo, ["merge-base", local_sha, remote_sha], env).strip()
             if base_sha == local_sha:
-                _check_files(read_git_v3_snapshot(repo, remote_sha, env))
-                _git(repo, ["merge", "--ff-only", remote_sha], env)
+                remote_files = read_git_v3_snapshot(repo, remote_sha, env)
+                _check_files(remote_files)
+                _fast_forward_to_commit(
+                    pool_root,
+                    repo,
+                    state_dir=real_state,
+                    target_files=remote_files,
+                    target_sha=remote_sha,
+                    env=env,
+                )
                 return SyncMergeResult(status="fast_forwarded")
             if base_sha != remote_sha:
                 local_files = read_git_v3_snapshot(repo, local_sha, env)
@@ -321,13 +328,12 @@ def sync_synced_pool(
                     remote_sha=remote_sha,
                     env=env,
                 )
-                _move_to_merge(
+                _fast_forward_to_commit(
                     pool_root,
                     repo,
                     state_dir=real_state,
-                    local_files=local_files,
-                    merged_files=merged.merged_files,
-                    merge_sha=merge_sha,
+                    target_files=merged.merged_files,
+                    target_sha=merge_sha,
                     env=env,
                 )
     except GIT_ERRORS as exc:

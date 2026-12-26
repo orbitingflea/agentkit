@@ -282,8 +282,8 @@ def test_merge_boundary_cut_handles_opposite_redirects_conflicts_and_redirected_
     kept = ConflictRecord(
         id_a=id_a,
         id_b=id_b,
-        rev_a="1" * 64,
-        rev_b="2" * 64,
+        rev_a=rev_a,
+        rev_b=hashlib.sha256(base_b).hexdigest(),
         noted_at="2026-12-15T01:05:00Z",
         recheck_after="2026-12-20T00:00:00Z",
     )
