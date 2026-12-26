@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import os
 import sys
 from collections.abc import Sequence
@@ -256,8 +257,10 @@ def _build_payload(a: argparse.Namespace) -> dict[str, Any]:
         )
     elif c == "list":
         pay.update(_fields(a, *_LIST_F))
-    elif c == "read":
+    elif c in ("read", "feed"):
         pay.update(_fields(a, "thread", "channel", "limit"))
+        if c == "feed" and a.role is not None:
+            pay["role"] = a.role
     elif c == "delete":
         pay["msg_id"] = a.msg_id
     elif c == "update-thread":
@@ -295,7 +298,9 @@ def run_cli(
     finally:
         close_fds(fds)
     c = args.cmd
-    if c in ("list", "read"):
+    if c == "feed":
+        print(json.dumps(res, ensure_ascii=False))
+    elif c in ("list", "read"):
         if res["text"]:
             print(res["text"])
         for note in res.get("notes", ()) if c == "list" else ():
