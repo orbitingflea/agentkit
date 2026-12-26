@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import re
 import tomllib
-import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -168,9 +167,11 @@ def _parse_ignore(raw: Any, field: str) -> tuple[str, ...]:
 def _parse_remote(entry: dict[str, Any], section: str) -> str | None:
     if "remote" not in entry:
         return None
+    from urllib.parse import urlsplit
+
     remote = _req_str(entry, "remote", section)
     try:
-        parts = urllib.parse.urlsplit(remote)
+        parts = urlsplit(remote)
     except ValueError as exc:
         raise ConfigError(f"{section}.remote is not a valid URL: {exc}") from exc
     if parts.password or (parts.scheme in ("http", "https") and parts.username):

@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 import subprocess
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass
-from http.client import HTTPException
 from pathlib import Path
 from typing import Literal
 
@@ -39,7 +35,9 @@ def _anonymous_url(remote: str) -> str | None:
     if scheme in ("http", "https"):
         return remote.rstrip("/")
     if scheme == "ssh":
-        parts = urllib.parse.urlsplit(remote)
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(remote)
         if not parts.hostname:
             raise DocError(f"remote must include a host: {remote}")
         return f"https://{parts.hostname}{parts.path.rstrip('/')}"
@@ -51,6 +49,10 @@ def ensure_private_remote(remote: str) -> None:
     url = _anonymous_url(remote)
     if url is None:
         return
+    import urllib.error
+    import urllib.request
+    from http.client import HTTPException
+
     request = urllib.request.Request(
         f"{url}/info/refs?service=git-upload-pack", headers={"User-Agent": "git/2"}
     )
