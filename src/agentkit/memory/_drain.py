@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from agentkit._slots import acquire_slot_blocking
 from agentkit.agent import AgentKitAgentError
@@ -64,6 +63,42 @@ def _due_batch(
     return capture_batch(bm_file, bm, threshold=max(1, threshold))
 
 
+def _claim_bookmark_locked(
+    bm_file: Path, clock: Callable[[], float]
+) -> tuple[TranscriptBookmark | None, int | None, bool]:
+    """Reload and claim the bookmark while holding its run lock.
+
+    Returns `(bm, last_request_id, removed)`. `bm` is `None` when there is no
+    actionable work to run for `last_request_id`.
+    """
+    while True:
+        now = clock()
+        bm = load_bookmark(bm_file)
+        if bm is None:
+            return None, None, False
+        if bm.is_quiet():
+            return None, bm.request_id, False
+        status = bm.claim(bm_file, now)
+        if status == "removed":
+            return None, None, True
+        if status == "pending":
+            return bm, bm.request_id, False
+        current = load_bookmark(bm_file)
+        if current is not None and current != bm:
+            continue
+        return None, bm.request_id, False
+
+
+def _has_newer_trigger(bm_file: Path, last_request_id: int | None) -> bool:
+    """Return True when an unacknowledged, non-quiet trigger supersedes `last_request_id`."""
+    after = load_bookmark(bm_file)
+    return (
+        after is not None
+        and not after.is_quiet()
+        and after.request_id != last_request_id
+    )
+
+
 def _drain_transcript(
     key: str,
     *,
@@ -88,127 +123,267 @@ def _drain_transcript(
         return ExtractOutcome(status="busy", duration_ms=elapsed_ms())
 
     clock = now_fn or time.time
+    bm_file = bookmark_path(real_state, key)
+    created_ids: list[str] = []
+    changed_files: set[str] = set()
+    windows_processed = 0
+    review_needed_count = 0
     warnings: list[str] = []
+    last_session: str | None = None
+    had_applied = False
 
-    try:
-        now = clock()
-        bm_file = bookmark_path(real_state, key)
-        bm = load_bookmark(bm_file)
-        if bm is None or bm.is_quiet() or bm.claim(bm_file, now) != "pending":
-            return ExtractOutcome(status="noop", duration_ms=elapsed_ms())
-
-        eff_hc = bm.host_config_path or host_config
-        try:
-            cfg = config if config is not None else load_host_config(eff_hc)
-            layout = validate_layout(bm.layout)
-            if not initialized_pools(layout):
-                raise ValidationError("no initialized v3 memory pools found")
-        except (ConfigError, ValidationError) as exc:
-            return ExtractOutcome(
-                status="runner_failed",
-                session=bm.session,
-                error_message=str(exc),
-                duration_ms=elapsed_ms(),
-            )
-
-        extractor = cfg.extractor
-        profile_name = extractor.profile.name
-        slot_cap = extractor.max_concurrency
-
-        def log_run(ext: ExtractOutcome, slot: int = -1, wait_ms: int = 0) -> None:
-            _log_organizer_run_safe(
-                real_state,
-                status=ext.status,
-                seat=extractor.profile,
-                duration_ms=ext.duration_ms,
-                session=bm.session,
-                reason=bm.reason,
-                changed=ext.changed_files,
-                error=ext.error_message,
-                slot_wait_ms=wait_ms,
-                slot=slot,
-                max_concurrency=slot_cap,
-            )
-
-        try:
-            lease = acquire_slot_blocking(
-                real_state / "slots",
-                slot_cap,
-                poll_interval=slot_poll_interval,
-            )
-        except Exception as exc:  # noqa: BLE001
-            ext = ExtractOutcome(
-                status="runner_failed",
-                session=bm.session,
-                error_message=f"concurrency slot error: {exc}",
-                duration_ms=elapsed_ms(),
-            )
-            log_run(ext)
-            return ext
-
-        try:
-            if (
-                load_profile_quota_not_before(real_state, profile_name, now=clock())
-                is not None
-            ):
-                return ExtractOutcome(
-                    status="noop", session=bm.session, duration_ms=elapsed_ms()
-                )
-            try:
-                batch = _due_batch(
-                    bm,
-                    bm_file,
-                    extractor.delta_tokens_threshold,
-                    extractor.idle_fallback_seconds,
-                    clock(),
-                )
-                if batch is None:
-                    return ExtractOutcome(
-                        status="noop", session=bm.session, duration_ms=elapsed_ms()
-                    )
-                ext = extract_batches(
-                    layout,
-                    real_state,
-                    (batch,),
-                    session=bm.session,
-                    config=cfg,
-                    reason=bm.reason,
-                    runner_override=runner_override,
-                )
-            except Exception as exc:  # noqa: BLE001
-                ext = ExtractOutcome(
-                    status="runner_failed",
-                    session=bm.session,
-                    error_kind="runner_error",
-                    error_message=str(exc) or "extractor failed",
-                )
-            run_now = clock()
-            if ext.status == "runner_failed" and is_outage_error_kind(ext.error_kind):
-                effective_nb = record_profile_quota_backoff(
-                    real_state,
-                    profile_name,
-                    error_kind=ext.error_kind or "quota_exhausted",
-                    retry_after_s=ext.retry_after_s,
-                    detail=ext.error_message,
-                    now=run_now,
-                )
-                warnings.append(
-                    f"pass deferred ({ext.error_kind}) for profile {profile_name}; "
-                    f"retrying after {max(0.0, effective_nb - run_now):.0f}s"
-                )
-            elif ext.status != "runner_failed":
-                clear_profile_quota_backoff(real_state, profile_name, now=run_now)
-        finally:
-            lease.release()
-
-        log_run(ext, lease.slot, lease.wait_ms)
-        return replace(
-            ext,
-            duration_ms=elapsed_ms(),
-            warnings=(*warnings, *ext.warnings),
+    def build_outcome(
+        *,
+        status: Literal["applied", "noop", "runner_failed"] | None = None,
+        session: str | None = None,
+        error_kind: str | None = None,
+        error_message: str = "",
+        retry_after_s: float | None = None,
+    ) -> ExtractOutcome:
+        eff_status: Literal["applied", "noop", "runner_failed"] = status or (
+            "applied" if (had_applied or created_ids) else "noop"
         )
-    finally:
-        _unlock_and_unlink(lock_path, run_fd)
+        return ExtractOutcome(
+            status=eff_status,
+            session=session if session is not None else last_session,
+            created_ids=tuple(created_ids),
+            changed_files=tuple(sorted(changed_files)),
+            windows_processed=windows_processed,
+            review_needed_count=review_needed_count,
+            error_kind=error_kind,
+            error_message=error_message,
+            retry_after_s=retry_after_s,
+            duration_ms=elapsed_ms(),
+            warnings=tuple(warnings),
+        )
+
+    while True:
+        last_req_id: int | None = None
+        should_recheck = True
+        try:
+            while True:
+                bm, last_req_id, _ = _claim_bookmark_locked(bm_file, clock)
+                if bm is None:
+                    break
+                last_session = bm.session
+
+                eff_hc = bm.host_config_path or host_config
+                try:
+                    cfg = config if config is not None else load_host_config(eff_hc)
+                    layout = validate_layout(bm.layout)
+                    if not initialized_pools(layout):
+                        raise ValidationError("no initialized v3 memory pools found")
+                except (ConfigError, ValidationError) as exc:
+                    should_recheck = False
+                    return build_outcome(
+                        status="runner_failed",
+                        session=bm.session,
+                        error_message=str(exc),
+                    )
+
+                extractor = cfg.extractor
+                profile_name = extractor.profile.name
+                slot_cap = extractor.max_concurrency
+
+                try:
+                    lease = acquire_slot_blocking(
+                        real_state / "slots",
+                        slot_cap,
+                        poll_interval=slot_poll_interval,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    ext = ExtractOutcome(
+                        status="runner_failed",
+                        session=bm.session,
+                        error_message=f"concurrency slot error: {exc}",
+                        duration_ms=elapsed_ms(),
+                    )
+                    _log_organizer_run_safe(
+                        real_state,
+                        status=ext.status,
+                        seat=extractor.profile,
+                        duration_ms=ext.duration_ms,
+                        session=bm.session,
+                        reason=bm.reason,
+                        changed=ext.changed_files,
+                        error=ext.error_message,
+                        slot_wait_ms=0,
+                        slot=-1,
+                        max_concurrency=slot_cap,
+                    )
+                    should_recheck = False
+                    return build_outcome(
+                        status="runner_failed",
+                        session=bm.session,
+                        error_message=ext.error_message,
+                    )
+
+                retry_outer = False
+                done_locked = False
+                ext: ExtractOutcome | None = None
+                try:
+                    if (
+                        load_profile_quota_not_before(
+                            real_state, profile_name, now=clock()
+                        )
+                        is not None
+                    ):
+                        should_recheck = False
+                        return build_outcome(session=bm.session)
+
+                    batch: TranscriptBatch | None = None
+                    while True:
+                        fresh = load_bookmark(bm_file)
+                        if fresh is None:
+                            last_req_id = None
+                            break
+                        if fresh.request_id != bm.request_id:
+                            if (
+                                fresh.host_config_path != bm.host_config_path
+                                or fresh.layout != bm.layout
+                            ):
+                                retry_outer = True
+                                break
+                            claimed, last_req_id, _ = _claim_bookmark_locked(
+                                bm_file, clock
+                            )
+                            if claimed is None:
+                                break
+                            if (
+                                claimed.host_config_path != bm.host_config_path
+                                or claimed.layout != bm.layout
+                            ):
+                                retry_outer = True
+                                break
+                            bm = claimed
+                            last_session = bm.session
+
+                        try:
+                            batch = _due_batch(
+                                bm,
+                                bm_file,
+                                extractor.delta_tokens_threshold,
+                                extractor.idle_fallback_seconds,
+                                clock(),
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            ext = ExtractOutcome(
+                                status="runner_failed",
+                                session=bm.session,
+                                error_kind="runner_error",
+                                error_message=str(exc) or "extractor failed",
+                            )
+                            break
+                        if batch is not None:
+                            break
+                        after_capture = load_bookmark(bm_file)
+                        if after_capture is None:
+                            last_req_id = None
+                            break
+                        if after_capture.request_id != bm.request_id:
+                            continue
+                        break
+
+                    if retry_outer:
+                        pass
+                    elif batch is None and ext is None:
+                        done_locked = True
+                    else:
+                        if batch is not None:
+                            try:
+                                ext = extract_batches(
+                                    layout,
+                                    real_state,
+                                    (batch,),
+                                    session=bm.session,
+                                    config=cfg,
+                                    reason=bm.reason,
+                                    runner_override=runner_override,
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                ext = ExtractOutcome(
+                                    status="runner_failed",
+                                    session=bm.session,
+                                    error_kind="runner_error",
+                                    error_message=str(exc) or "extractor failed",
+                                )
+                        assert ext is not None
+                        run_now = clock()
+                        if ext.status == "runner_failed" and is_outage_error_kind(
+                            ext.error_kind
+                        ):
+                            effective_nb = record_profile_quota_backoff(
+                                real_state,
+                                profile_name,
+                                error_kind=ext.error_kind or "quota_exhausted",
+                                retry_after_s=ext.retry_after_s,
+                                detail=ext.error_message,
+                                now=run_now,
+                            )
+                            warnings.append(
+                                f"pass deferred ({ext.error_kind}) for profile {profile_name}; "
+                                f"retrying after {max(0.0, effective_nb - run_now):.0f}s"
+                            )
+                        elif ext.status != "runner_failed":
+                            clear_profile_quota_backoff(
+                                real_state, profile_name, now=run_now
+                            )
+                finally:
+                    lease.release()
+
+                if retry_outer:
+                    continue
+                if done_locked:
+                    break
+
+                assert ext is not None
+                _log_organizer_run_safe(
+                    real_state,
+                    status=ext.status,
+                    seat=extractor.profile,
+                    duration_ms=ext.duration_ms,
+                    session=bm.session,
+                    reason=bm.reason,
+                    changed=ext.changed_files,
+                    error=ext.error_message,
+                    slot_wait_ms=lease.wait_ms,
+                    slot=lease.slot,
+                    max_concurrency=slot_cap,
+                )
+                created_ids.extend(ext.created_ids)
+                changed_files.update(ext.changed_files)
+                windows_processed += ext.windows_processed
+                review_needed_count += ext.review_needed_count
+                warnings.extend(ext.warnings)
+                if ext.status == "applied":
+                    had_applied = True
+                if ext.status == "runner_failed":
+                    should_recheck = False
+                    return build_outcome(
+                        status="runner_failed",
+                        session=bm.session,
+                        error_kind=ext.error_kind,
+                        error_message=ext.error_message,
+                        retry_after_s=ext.retry_after_s,
+                    )
+
+                after_extract = load_bookmark(bm_file)
+                if (
+                    after_extract is not None
+                    and after_extract.request_id != bm.request_id
+                ):
+                    continue
+                break
+        finally:
+            _unlock_and_unlink(lock_path, run_fd)
+
+        if not should_recheck or not _has_newer_trigger(bm_file, last_req_id):
+            break
+        run_fd = _trylock_run(lock_path)
+        if run_fd is None:
+            break
+
+    return build_outcome()
 
 
 def drain_all(
@@ -242,29 +417,58 @@ def drain_all(
         if bm.is_quiet():
             continue
         lock_path = _run_lock_path(real_state, key)
-        fd = _trylock_run(lock_path)
-        if fd is None:
-            continue
-        try:
-            status = bm.claim(bm_file, cur_now)
-            if status != "pending":
-                cleaned_bookmarks += status == "removed"
-                continue
-            eff_hc = bm.host_config_path or host_config
-            idle_s, delta_thresh, prof = _resolve_extractor_policy(eff_hc)
+        should_spawn = False
+        eff_hc: Path | None = None
+        while True:
+            fd = _trylock_run(lock_path)
+            if fd is None:
+                break
+            last_req_id: int | None = None
+            stop_recheck = False
+            try:
+                while True:
+                    cur_bm, last_req_id, removed = _claim_bookmark_locked(
+                        bm_file, lambda: cur_now
+                    )
+                    if removed:
+                        cleaned_bookmarks += 1
+                    if cur_bm is None:
+                        break
+                    eff_hc = cur_bm.host_config_path or host_config
+                    idle_s, delta_thresh, prof = _resolve_extractor_policy(eff_hc)
+                    if (
+                        prof is not None
+                        and load_profile_quota_not_before(real_state, prof, now=cur_now)
+                        is not None
+                    ):
+                        stop_recheck = True
+                        break
+                    if (
+                        _due_batch(cur_bm, bm_file, delta_thresh, idle_s, cur_now)
+                        is not None
+                    ):
+                        should_spawn = True
+                        break
+                    after_due = load_bookmark(bm_file)
+                    if after_due is None:
+                        last_req_id = None
+                        break
+                    if after_due.request_id != cur_bm.request_id:
+                        continue
+                    break
+            except (OSError, AgentKitMemoryError, AgentKitAgentError) as exc:
+                warnings.append(f"stream read failed for {key}: {exc}")
+                stop_recheck = True
+            finally:
+                _unlock_and_unlink(lock_path, fd)
             if (
-                prof is not None
-                and load_profile_quota_not_before(real_state, prof, now=cur_now)
-                is not None
+                should_spawn
+                or stop_recheck
+                or not _has_newer_trigger(bm_file, last_req_id)
             ):
-                continue
-            if _due_batch(bm, bm_file, delta_thresh, idle_s, cur_now) is None:
-                continue
-        except (OSError, AgentKitMemoryError, AgentKitAgentError) as exc:
-            warnings.append(f"stream read failed for {key}: {exc}")
+                break
+        if not should_spawn:
             continue
-        finally:
-            _unlock_and_unlink(lock_path, fd)
         if spawn:
             _spawn_drainer(key, real_state, host_config=eff_hc)
         spawned.append(key)

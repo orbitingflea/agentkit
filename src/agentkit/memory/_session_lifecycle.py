@@ -44,6 +44,7 @@ def check_read_freshness(
     session: str,
     state_dir: Path,
     target: SessionTarget | None = None,
+    host_config: Path | None = None,
 ) -> ReadFreshness:
     """Check previously read items for updates, redirects, or deletions.
 
@@ -102,7 +103,9 @@ def check_read_freshness(
             warnings=tuple(warnings),
             redirected_read=tuple(redirected_read),
         )
-        while not fits_hook_reply(format_read_freshness(freshness)):
+        while not fits_hook_reply(
+            format_read_freshness(freshness, host_config=host_config)
+        ):
             freshness = replace(
                 freshness,
                 updated_read=freshness.updated_read[: len(freshness.updated_read) // 2],
@@ -190,6 +193,8 @@ def replay_session(
             *(item["id"] for post in unsent for item in post.items),
         ]
         if not raw_ids:
+            if unsent:
+                settle_posts(state, state_dir, unsent)
             state.reset_after_replay()
             return ReplayPlan(
                 text="",

@@ -1,0 +1,256 @@
+from RattleGenerated.Prelude use Bool, cond, false, true, ℕ, ◌+◌, ◌||◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.drain.specs.Base use
+    AfterExtractSpec, AfterUnlockSpec, CaptureSpec, PublishSpec, TriggerSpawnSpec
+from Rattle.drain.types use
+    AcknowledgeQuiet, AfterExtractAction, AfterUnlockAction, CaptureAction,
+    DeferBelowThreshold, DeferUnreadable, Done, ExitFailed, LoopNextRequest,
+    PublishResult, ReleaseLock, RetryNewRequest, RunExtract, SkipLockHeld, SkipQuota,
+    SpawnAction, SpawnWorker, TryReacquireLock
+
+pub data WorkerPhase : Type 0 where
+  Idle : WorkerPhase
+  LockedClaimed : ℕ → Bool → Bool → WorkerPhase
+  WaitingSlot : ℕ → Bool → Bool → WorkerPhase
+  HoldingSlot : ℕ → Bool → Bool → WorkerPhase
+  Extracting : ℕ → WorkerPhase
+  AfterExtract : ℕ → Bool → WorkerPhase
+  Releasing : ℕ → WorkerPhase
+  Unlocking : ℕ → WorkerPhase
+
+abbrev pub lock_held : WorkerPhase → Bool
+lock_held Idle = false
+lock_held (LockedClaimed _ _ _) = true
+lock_held (WaitingSlot _ _ _) = true
+lock_held (HoldingSlot _ _ _) = true
+lock_held (Extracting _) = true
+lock_held (AfterExtract _ _) = true
+lock_held (Releasing _) = true
+lock_held (Unlocking _) = false
+
+pub record World : Type 0 where
+  pub disk_req_id : ℕ
+  pub disk_stop_armed : Bool
+  pub disk_force : Bool
+  pub disk_quiet : Bool
+  pub acked_req_id : ℕ
+  pub deferred_req_id : ℕ
+  pub phase : WorkerPhase
+  pub spawned_pending : Bool
+
+abbrev pub initial_world : World
+initial_world = record {
+  disk_req_id = 0;
+  disk_stop_armed = false;
+  disk_force = false;
+  disk_quiet = true;
+  acked_req_id = 0;
+  deferred_req_id = 0;
+  phase = Idle;
+  spawned_pending = false;
+}
+
+abbrev pub Handled : World → Type 0
+Handled w =
+  (w.disk_req_id ≡ 0)
+    ⊎ (w.acked_req_id ≡ w.disk_req_id)
+    ⊎ (w.deferred_req_id ≡ w.disk_req_id)
+
+pub data Step (world after : World) : Type 0 where
+  trigger_arrive :
+    (trig_stop trig_force quota_blocked : Bool) (action : SpawnAction)
+    → TriggerSpawnSpec (lock_held world.phase) quota_blocked action
+    → after ≡ record world {
+        disk_req_id = world.disk_req_id + 1;
+        disk_stop_armed = world.disk_stop_armed || trig_stop;
+        disk_force = world.disk_force || trig_force;
+        disk_quiet = false;
+        deferred_req_id = elim action [
+          | SkipQuota ↦ world.disk_req_id + 1
+          | SkipLockHeld ↦ world.deferred_req_id
+          | SpawnWorker ↦ world.deferred_req_id
+        ];
+        spawned_pending = elim action [
+          | SpawnWorker ↦ true
+          | SkipLockHeld ↦ world.spawned_pending
+          | SkipQuota ↦ world.spawned_pending
+        ];
+      }
+    → Step world after
+
+  spawned_acquire_lock :
+    lock_held world.phase ≡ false
+    → world.spawned_pending ≡ true
+    → after ≡ record world {
+        phase = LockedClaimed world.disk_req_id world.disk_force world.disk_stop_armed;
+        spawned_pending = false;
+      }
+    → Step world after
+
+  claim_exit_quiet_or_untriggered :
+    (bm_req : ℕ) (bm_force bm_stop : Bool)
+    → world.phase ≡ LockedClaimed bm_req bm_force bm_stop
+    → bm_req ≡ world.disk_req_id
+    → ((world.disk_quiet ≡ true) ⊎ (world.disk_req_id ≡ 0))
+    → after ≡ record world { phase = Releasing bm_req }
+    → Step world after
+
+  claim_retry_changed :
+    (bm_req : ℕ) (bm_force bm_stop : Bool)
+    → world.phase ≡ LockedClaimed bm_req bm_force bm_stop
+    → world.disk_req_id ≢ bm_req
+    → after ≡ record world {
+        phase = LockedClaimed world.disk_req_id world.disk_force world.disk_stop_armed;
+      }
+    → Step world after
+
+  claim_fail_bounded :
+    (bm_req : ℕ) (bm_force bm_stop : Bool)
+    → world.phase ≡ LockedClaimed bm_req bm_force bm_stop
+    → after ≡ record world {
+        phase = Idle;
+        deferred_req_id = world.disk_req_id;
+      }
+    → Step world after
+
+  enter_slot_wait :
+    (bm_req : ℕ) (bm_force bm_stop : Bool)
+    → world.phase ≡ LockedClaimed bm_req bm_force bm_stop
+    → after ≡ record world { phase = WaitingSlot bm_req bm_force bm_stop }
+    → Step world after
+
+  acquire_slot :
+    (bm_req : ℕ) (bm_force bm_stop : Bool)
+    → world.phase ≡ WaitingSlot bm_req bm_force bm_stop
+    → after ≡ record world { phase = HoldingSlot bm_req bm_force bm_stop }
+    → Step world after
+
+  slot_quota_defer :
+    (bm_req : ℕ) (bm_force bm_stop : Bool)
+    → world.phase ≡ HoldingSlot bm_req bm_force bm_stop
+    → after ≡ record world {
+        phase = Idle;
+        deferred_req_id = world.disk_req_id;
+      }
+    → Step world after
+
+  capture_retry_new_request :
+    (bm_req : ℕ) (bm_force bm_stop stream_readable idle_ready has_unread meets_thresh : Bool)
+    → world.phase ≡ HoldingSlot bm_req bm_force bm_stop
+    → CaptureSpec bm_req world.disk_req_id stream_readable bm_force idle_ready has_unread meets_thresh RetryNewRequest
+    → after ≡ record world {
+        phase = LockedClaimed world.disk_req_id world.disk_force world.disk_stop_armed;
+      }
+    → Step world after
+
+  capture_run_extract :
+    (bm_req : ℕ) (bm_force bm_stop stream_readable idle_ready has_unread meets_thresh : Bool)
+    → world.phase ≡ HoldingSlot bm_req bm_force bm_stop
+    → CaptureSpec bm_req world.disk_req_id stream_readable bm_force idle_ready has_unread meets_thresh RunExtract
+    → after ≡ record world { phase = Extracting bm_req }
+    → Step world after
+
+  capture_ack_quiet :
+    (bm_req : ℕ) (bm_force bm_stop stream_readable idle_ready has_unread meets_thresh has_pending : Bool)
+    (eff : PublishResult)
+    → world.phase ≡ HoldingSlot bm_req bm_force bm_stop
+    → CaptureSpec bm_req world.disk_req_id stream_readable bm_force idle_ready has_unread meets_thresh AcknowledgeQuiet
+    → PublishSpec bm_req world.disk_req_id world.disk_stop_armed world.disk_force true has_pending eff
+    → after ≡ record world {
+        disk_quiet = eff.next_quiet;
+        disk_stop_armed = eff.next_stop_armed;
+        disk_force = eff.next_force_extract;
+        acked_req_id = cond eff.acknowledged bm_req world.acked_req_id;
+        phase = Releasing bm_req;
+      }
+    → Step world after
+
+  capture_defer_unreadable :
+    (bm_req : ℕ) (bm_force bm_stop stream_readable idle_ready has_unread meets_thresh : Bool)
+    → world.phase ≡ HoldingSlot bm_req bm_force bm_stop
+    → CaptureSpec bm_req world.disk_req_id stream_readable bm_force idle_ready has_unread meets_thresh DeferUnreadable
+    → after ≡ record world {
+        deferred_req_id = bm_req;
+        phase = Releasing bm_req;
+      }
+    → Step world after
+
+  capture_defer_below_threshold :
+    (bm_req : ℕ) (bm_force bm_stop stream_readable idle_ready has_unread meets_thresh : Bool)
+    → world.phase ≡ HoldingSlot bm_req bm_force bm_stop
+    → CaptureSpec bm_req world.disk_req_id stream_readable bm_force idle_ready has_unread meets_thresh DeferBelowThreshold
+    → after ≡ record world {
+        deferred_req_id = bm_req;
+        phase = Releasing bm_req;
+      }
+    → Step world after
+
+  finish_extract_ok :
+    (bm_req : ℕ) (has_pending : Bool) (eff : PublishResult)
+    → world.phase ≡ Extracting bm_req
+    → PublishSpec bm_req world.disk_req_id world.disk_stop_armed world.disk_force true has_pending eff
+    → after ≡ record world {
+        disk_quiet = eff.next_quiet;
+        disk_stop_armed = eff.next_stop_armed;
+        disk_force = eff.next_force_extract;
+        acked_req_id = cond eff.acknowledged bm_req world.acked_req_id;
+        phase = AfterExtract bm_req false;
+      }
+    → Step world after
+
+  finish_extract_fail :
+    (bm_req : ℕ)
+    → world.phase ≡ Extracting bm_req
+    → after ≡ record world { phase = AfterExtract bm_req true }
+    → Step world after
+
+  after_extract_loop :
+    (bm_req : ℕ) (failed : Bool)
+    → world.phase ≡ AfterExtract bm_req failed
+    → AfterExtractSpec bm_req world.disk_req_id failed LoopNextRequest
+    → after ≡ record world {
+        phase = LockedClaimed world.disk_req_id world.disk_force world.disk_stop_armed;
+      }
+    → Step world after
+
+  after_extract_release :
+    (bm_req : ℕ) (failed : Bool)
+    → world.phase ≡ AfterExtract bm_req failed
+    → AfterExtractSpec bm_req world.disk_req_id failed ReleaseLock
+    → after ≡ record world { phase = Releasing bm_req }
+    → Step world after
+
+  after_extract_exit_failed :
+    (bm_req : ℕ) (failed : Bool)
+    → world.phase ≡ AfterExtract bm_req failed
+    → AfterExtractSpec bm_req world.disk_req_id failed ExitFailed
+    → after ≡ record world {
+        phase = Idle;
+        deferred_req_id = world.disk_req_id;
+      }
+    → Step world after
+
+  release_lock :
+    (last_req : ℕ)
+    → world.phase ≡ Releasing last_req
+    → after ≡ record world { phase = Unlocking last_req }
+    → Step world after
+
+  after_unlock_reacquire :
+    (last_req : ℕ)
+    → world.phase ≡ Unlocking last_req
+    → AfterUnlockSpec last_req world.disk_req_id world.disk_quiet true TryReacquireLock
+    → after ≡ record world {
+        phase = LockedClaimed world.disk_req_id world.disk_force world.disk_stop_armed;
+      }
+    → Step world after
+
+  after_unlock_done :
+    (last_req : ℕ)
+    → world.phase ≡ Unlocking last_req
+    → AfterUnlockSpec last_req world.disk_req_id world.disk_quiet true Done
+    → after ≡ record world { phase = Idle }
+    → Step world after
+
+pub data Run (first : World) : World → Type 0 where
+  start : Run first first
+  next : {world after : World} → Run first world → Step world after → Run first after

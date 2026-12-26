@@ -206,19 +206,23 @@ def test_late_append_during_extraction(
     chat = _Conversation(tmp_path, _message("claude", "first"))
 
     run = chat._run
+    appended = False
 
     def append_during_run(req: OrganizerRequest) -> OrganizerResult:
-        chat.append(_message("claude", "second"))
-        if notify:
-            record_target_trigger(
-                chat.state,
-                chat.cfg.paths.layout,
-                chat.target,
-                session="new",
-                host_config=tmp_path / "new.toml",
-                force_extract=True,
-                now=99,
-            )
+        nonlocal appended
+        if not appended:
+            appended = True
+            chat.append(_message("claude", "second"))
+            if notify:
+                record_target_trigger(
+                    chat.state,
+                    chat.cfg.paths.layout,
+                    chat.target,
+                    session="new",
+                    host_config=tmp_path / "new.toml",
+                    force_extract=True,
+                    now=99,
+                )
         assert (
             _drain_transcript(chat.key, state_dir=chat.state, config=chat.cfg).status
             == "busy"
@@ -228,18 +232,17 @@ def test_late_append_during_extraction(
     with monkeypatch.context() as patch:
         patch.setattr(chat, "_run", append_during_run)
         chat.check()
-    assert chat.sessions == ["old"]
     assert "first" in chat.prompts[0] and "second" not in chat.prompts[0]
     bm = load_bookmark(bookmark_path(chat.state, chat.key))
-    assert (
-        bm
-        and isinstance(bm.cursor, FileSessionCursor)
-        and bm.cursor.byte_offset == len(_message("claude", "first"))
-    )
+    assert bm and isinstance(bm.cursor, FileSessionCursor)
     if notify:
-        assert bm.host_config_path == tmp_path / "new.toml" and bm.force_extract
-        chat.check(101)
+        assert bm.host_config_path == tmp_path / "new.toml" and not bm.force_extract
+        assert bm.cursor.byte_offset == len(
+            _message("claude", "first") + _message("claude", "second")
+        )
     else:
+        assert chat.sessions == ["old"]
+        assert bm.cursor.byte_offset == len(_message("claude", "first"))
         assert not chat.due(101)
         chat.check(700)
         assert len(chat.prompts) == 1
@@ -399,12 +402,10 @@ def test_waiting_drainer_opens_the_transcript_only_after_getting_a_slot(
         patch.setattr("agentkit.memory._drain.acquire_slot_blocking", acquire)
         chat.check()
     assert opened
-    if notify:
-        assert not chat.prompts and chat.due(101)
-        chat.check(101)
     assert chat.sessions == ["new" if notify else "old"]
+    assert len(chat.prompts) == 1
     assert "first" in chat.prompts[0] and "second" in chat.prompts[0]
-    assert not chat.due(102)
+    assert not chat.due(101)
 
 
 def test_concurrent_write_summary_survives_in_progress_extraction(

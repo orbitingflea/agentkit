@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use Bool, cond, false, true, ℕ, ◌||◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.drain.types use
+    AcknowledgeQuiet, AfterExtractAction, AfterUnlockAction, CaptureAction,
+    DeferBelowThreshold, DeferUnreadable, Done, ExitFailed, LoopNextRequest,
+    PublishResult, ReleaseLock, RetryNewRequest, RunExtract, SkipLockHeld, SkipQuota,
+    SpawnAction, SpawnWorker, TryReacquireLock
+
+abbrev pub CaptureSpec
+  : ℕ → ℕ → Bool → Bool → Bool → Bool → Bool → CaptureAction → Type 0
+CaptureSpec bm_req_id disk_req_id stream_readable force_extract idle_ready has_unread unread_meets_threshold action =
+  ((disk_req_id ≢ bm_req_id) × (action ≡ RetryNewRequest))
+    ⊎ ((disk_req_id ≡ bm_req_id)
+      × (stream_readable ≡ false)
+      × (action ≡ DeferUnreadable))
+    ⊎ ((disk_req_id ≡ bm_req_id)
+      × (stream_readable ≡ true)
+      × (has_unread ≡ false)
+      × (action ≡ AcknowledgeQuiet))
+    ⊎ ((disk_req_id ≡ bm_req_id)
+      × (stream_readable ≡ true)
+      × (has_unread ≡ true)
+      × ((force_extract || idle_ready || unread_meets_threshold) ≡ true)
+      × (action ≡ RunExtract))
+    ⊎ ((disk_req_id ≡ bm_req_id)
+      × (stream_readable ≡ true)
+      × (has_unread ≡ true)
+      × ((force_extract || idle_ready || unread_meets_threshold) ≡ false)
+      × (action ≡ DeferBelowThreshold))
+
+abbrev pub PublishSpec
+  : ℕ → ℕ → Bool → Bool → Bool → Bool → PublishResult → Type 0
+PublishSpec bm_req_id disk_req_id disk_stop_armed disk_force_extract settled has_pending out =
+  ((settled ≡ true)
+    × (disk_req_id ≡ bm_req_id)
+    × (out.acknowledged ≡ true)
+    × (out.next_quiet ≡ true)
+    × (out.next_stop_armed ≡ cond has_pending disk_stop_armed false)
+    × (out.next_force_extract ≡ cond has_pending disk_force_extract false))
+    ⊎ (((settled ≡ false) ⊎ (disk_req_id ≢ bm_req_id))
+      × (out.acknowledged ≡ false)
+      × (out.next_quiet ≡ false)
+      × (out.next_stop_armed ≡ disk_stop_armed)
+      × (out.next_force_extract ≡ disk_force_extract))
+
+abbrev pub AfterExtractSpec : ℕ → ℕ → Bool → AfterExtractAction → Type 0
+AfterExtractSpec handled_req_id disk_req_id failed action =
+  ((failed ≡ true) × (action ≡ ExitFailed))
+    ⊎ ((failed ≡ false) × (disk_req_id ≢ handled_req_id) × (action ≡ LoopNextRequest))
+    ⊎ ((failed ≡ false) × (disk_req_id ≡ handled_req_id) × (action ≡ ReleaseLock))
+
+abbrev pub AfterUnlockSpec : ℕ → ℕ → Bool → Bool → AfterUnlockAction → Type 0
+AfterUnlockSpec last_seen_req_id disk_req_id disk_quiet recheck_allowed action =
+  ((recheck_allowed ≡ true)
+    × (disk_quiet ≡ false)
+    × (disk_req_id ≢ last_seen_req_id)
+    × (action ≡ TryReacquireLock))
+    ⊎ (((recheck_allowed ≡ false) ⊎ (disk_quiet ≡ true) ⊎ (disk_req_id ≡ last_seen_req_id))
+      × (action ≡ Done))
+
+abbrev pub TriggerSpawnSpec : Bool → Bool → SpawnAction → Type 0
+TriggerSpawnSpec lock_held quota_blocked action =
+  ((quota_blocked ≡ true) × (action ≡ SkipQuota))
+    ⊎ ((quota_blocked ≡ false) × (lock_held ≡ true) × (action ≡ SkipLockHeld))
+    ⊎ ((quota_blocked ≡ false) × (lock_held ≡ false) × (action ≡ SpawnWorker))
