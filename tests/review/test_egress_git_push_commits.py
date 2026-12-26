@@ -89,3 +89,22 @@ def test_push_gate_omits_base85_binary_payload_and_keeps_text_diff(
     assert "Binary files a/blob.bin and b/blob.bin differ" in prompts[0]
     assert "GIT binary patch" not in prompts[0]
     assert "+SECRET_LEAK" in prompts[0]
+
+
+def test_push_scans_all_annotated_tags_even_on_a_published_commit(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    _, work = init_pair(tmp_path)
+    commit(work, "app", "content", "base")
+    git(work, "push", "origin", "main")
+    git(work, "tag", "-a", "inner", "-m", "inner notes")
+    git(work, "tag", "-a", "middle", "inner", "-m", "middle SECRET_LEAK")
+    git(work, "tag", "-a", "outer", "middle", "-m", "outer notes")
+    host = host_config_writer.privacy(extra_toml=GATE_ALL_REMOTES)
+    prompts: list[str] = []
+    rc, err = check_push(host, leak_runner(prompts), work, "origin", "outer")
+    assert rc == 1 and "SECRET_LEAK" in err
+    assert all(
+        note in prompts[0]
+        for note in ("inner notes", "middle SECRET_LEAK", "outer notes")
+    )
