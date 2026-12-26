@@ -39,6 +39,7 @@ pub record World : Type 0 where
   pub handled_plugins : PluginSet
   pub handled_gen : Option ℕ
   pub delivered : PluginSet
+  pub pending_receipts : PluginSet
   pub crashes : ℕ
   pub truly_seen_line : ℕ
   pub phase : Phase
@@ -73,6 +74,10 @@ abbrev pub admit_covers_of : World → Bool → Bool
 admit_covers_of world continued =
   cond continued (opt_eq_nat world.handled_gen world.batch_gen) false
 
+abbrev pub ground_keep_receipt : Bool → Bool → Bool → Bool
+ground_keep_receipt overlap covers was_handled =
+  cond overlap (cond covers true (cond was_handled false true)) false
+
 abbrev pub admit_world : World → Bool → ℕ → Bool → World
 admit_world world overlap_files snap_end continued =
   let read_from : ℕ = admit_read_from_of world continued in
@@ -94,6 +99,7 @@ admit_world world overlap_files snap_end continued =
     handled_plugins = λ p. bool_and (world.handled_plugins p) keep_h;
     handled_gen = cond keep_h world.handled_gen None;
     delivered = λ p. bool_and (world.delivered p) (admit_keep_receipt_spec overlap_files covers (world.handled_plugins p));
+    pending_receipts = λ p. bool_and (world.pending_receipts p) (ground_keep_receipt overlap_files covers (world.handled_plugins p));
     crashes = admit_crash_count_spec world.crashes;
     phase = Admitted;
     admitted_gen = world.batch_gen;
@@ -163,32 +169,34 @@ settle_commit_world world next_has_talk has_delivered clears_queue =
       world.admitted_end
       world.admitted_mark_seen
   in
-  elim (two_phase_finish_spec has_delivered clears_queue) [
-    | SaveKeepReceiptsThenUnlink ↦
-      record world {
-        committed_line = world.admitted_end;
-        mark_line = next_line;
-        has_talk = next_has_talk;
-        partial_seen = None;
-        handled_plugins = empty_set;
-        handled_gen = None;
-        crashes = 0;
-        phase = CommittedAwaitingUnlink;
-      }
-    | SaveAndClearReceipts ↦
-      record world {
-        committed_line = world.admitted_end;
-        mark_line = next_line;
-        has_talk = next_has_talk;
-        partial_seen = None;
-        handled_plugins = empty_set;
-        handled_gen = None;
-        delivered = empty_set;
-        crashes = 0;
-        queue_live = cond clears_queue false world.queue_live;
-        phase = Idle;
-      }
-  ]
+  cond clears_queue
+    (record world {
+      committed_line = world.admitted_end;
+      mark_line = next_line;
+      has_talk = next_has_talk;
+      partial_seen = None;
+      handled_plugins = empty_set;
+      handled_gen = None;
+      delivered =
+        elim (two_phase_finish_spec has_delivered true) [
+          | SaveKeepReceiptsThenUnlink ↦ world.delivered
+          | SaveAndClearReceipts ↦ empty_set
+        ];
+      crashes = 0;
+      phase = CommittedAwaitingUnlink;
+    })
+    (record world {
+      committed_line = world.admitted_end;
+      mark_line = next_line;
+      has_talk = next_has_talk;
+      partial_seen = None;
+      handled_plugins = empty_set;
+      handled_gen = None;
+      delivered = empty_set;
+      pending_receipts = empty_set;
+      crashes = 0;
+      phase = Idle;
+    })
 
 pub data Step (world after : World) : Type 0 where
   append_or_coalesce :
@@ -210,6 +218,7 @@ pub data Step (world after : World) : Type 0 where
         queue_live = false;
         crashes = 0;
         delivered = empty_set;
+        pending_receipts = empty_set;
         handled_plugins = empty_set;
         handled_gen = None;
         partial_seen = None;
@@ -250,6 +259,7 @@ pub data Step (world after : World) : Type 0 where
     → deliver_decision_spec (world.delivered plugin) ≡ SendAndRecord
     → after ≡ record world {
         delivered = add_plugin world.delivered plugin;
+        pending_receipts = add_plugin world.pending_receipts plugin;
       }
     → Step world after
 
@@ -275,6 +285,7 @@ pub data Step (world after : World) : Type 0 where
   settle_commit_phase1 :
     (next_has_talk : Bool) (has_delivered : Bool) (clears_queue : Bool)
     → world.phase ≡ Admitted
+    → (has_delivered ≡ false → (p : ℕ) → world.pending_receipts p ≡ false)
     → after ≡ settle_commit_world world next_has_talk has_delivered clears_queue
     → Step world after
 
@@ -290,6 +301,7 @@ pub data Step (world after : World) : Type 0 where
     → after ≡ record world {
         queue_live = false;
         delivered = empty_set;
+        pending_receipts = empty_set;
         phase = Idle;
       }
     → Step world after

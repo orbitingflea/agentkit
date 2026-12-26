@@ -17,11 +17,12 @@ Models the coupled per-root `State` transition machine across `admit`, `deliver_
   - On the next active turn (whether resumed or rotated to a fresh session), `stateful_cursor_seen` never skips unseen lines between `mark.line` and `committed_line`, and `transcript_context_after` requests backfill from `mark.line` whenever `mark.line < committed_line` (including when `mark.line == 0`).
 - **Bounded crash quarantine and two-phase commit safety**:
   - Each `admit()` increments and persists the crash counter before plugin/model execution; `crashes <= max_tries` holds across all reachable executions, and reaching `max_tries` transitions `scan_action` to `QuarantineDead`.
-  - Phase 1 of `_finish_files()` commits the bookmark, resets `crashes`, and clears partial-retry state while keeping `delivered` receipts across a crash before queue unlink; Phase 2 unlinks queue files and clears receipts.
+  - Phase 1 of `_finish_files()` commits the bookmark, resets `crashes`, and clears partial-retry state while preserving every pending `delivered` receipt across `CommittedAwaitingUnlink` and `crash_before_unlink` so re-admission on the un-unlinked queue deduplicates (`SkipDuplicate`); Phase 2 unlinks queue files and clears receipts.
 
 ## What is assumed
 
 - Python callers translate persisted JSON state, queue files, and `session-reader` answers faithfully into these decision rules.
+- `session-reader` buffers at most `DEFAULT_TAIL_MAX_ITEMS` (500) shown entries / 2 MiB per read window (silent records such as progress entries do not consume shown-entry capacity); if more than 500 shown entries accumulate across skipped rounds, `session-reader` truncates older shown entries and prepends an omitted-entries notice.
 - `Root.lock()` serializes workers and `Root.prune()` on the same per-root directory, and `atomic_write_json` performs atomic file replacement.
 - Rattle and AnTT are sound.
 

@@ -452,6 +452,66 @@ def test_work_tokens_first_round_skipped_is_not_lost_on_second_round(
     assert "second-line" in seen_deltas[-1]
 
 
+@pytest.mark.parametrize("skip_first_round", [False, True])
+def test_work_tokens_skipped_user_msg_plus_500_progress_records_not_dropped(
+    tree: Any,
+    fake_agent: Any,
+    clock: Any,
+    plugin: Any,
+    skip_first_round: bool,
+) -> None:
+    clock.set(1_000_000.0)
+    skip_next = [skip_first_round]
+    seen_deltas: list[str] = []
+
+    def _prompt(ctx: Any) -> str | None:
+        assert ctx.cursor is not None
+        seen_deltas.append(ctx.cursor.delta)
+        if skip_next[0]:
+            skip_next[0] = False
+            return None
+        return "go " + ctx.cursor.delta
+
+    mod = plugin.register(Plugin(lambda _c: "PRE", _prompt, lambda *_: ()))
+    conf = tree.conf({"p": mod}, workspace="transcript")
+    conf["helper"]["light"]["work_tokens"] = 100
+    conf["helper"]["light"]["idle_s"] = 60
+
+    sid = f"s-wt-500-prog-{skip_first_round}"
+    tx = tree.write_transcript(f"wt_500_prog_{skip_first_round}.jsonl", [])
+    root = tree.root_for(sid, "light")
+
+    def enqueue_and_run(name: str) -> bool:
+        queued = _enq(tree, sid, name, tx)
+        os.utime(tx, (clock.now, clock.now))
+        os.utime(queued, (clock.now, clock.now))
+        clock.advance(65.0)
+        return _cli.batch(root, conf)
+
+    if not skip_first_round:
+        tree.append_transcript(tx, ["round1-anchor"])
+        fake_agent.add_turn("ok1", next_sid="sid-1")
+        assert enqueue_and_run("1.json") is True
+        skip_next[0] = True
+
+    # Skipped round: 1 user message followed by 500 silent progress records.
+    progress = {"type": "progress", "data": {"type": "hook_progress"}}
+    tree.append_transcript(
+        tx, ["skipped-user-before-500-progress", *([progress] * 500)]
+    )
+    assert enqueue_and_run("2.json") is True
+
+    # Next active round (both seen==0 and seen==1 cases) must see BOTH the skipped
+    # user message and the new user message.
+    tree.append_transcript(tx, ["next-user-after-500-progress"])
+    fake_agent.add_turn("ok-final", next_sid="sid-2")
+    assert enqueue_and_run("3.json") is True
+    assert "skipped-user-before-500-progress" in seen_deltas[-1]
+    assert "next-user-after-500-progress" in seen_deltas[-1]
+    if not skip_first_round:
+        assert "round1-anchor" not in seen_deltas[-1]
+
+
 def test_keyed_hash_digit_post_key_does_not_collide_with_keyless_ordinal(
     tree: Any, fake_agent: Any, clock: Any, inbox: Any, plugin: Any
 ) -> None:
