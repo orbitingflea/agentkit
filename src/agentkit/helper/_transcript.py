@@ -92,7 +92,7 @@ def read_snapshot(
             context_after = max(
                 0, mark.get("committed_line", 0) - DEFAULT_TAIL_MAX_ITEMS
             )
-        elif seen:
+        elif cursor is not None and seen < mark.get("committed_line", 0):
             context_after = seen
     path = event.get("transcript_path")
     try:

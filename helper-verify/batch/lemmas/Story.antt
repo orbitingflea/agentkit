@@ -1,0 +1,750 @@
+from RattleGenerated.Prelude use
+    Bool, None, Option, Some, cond, eqb, false, refl, true, ℕ, ⊤, ◌+◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.batch.specs.Base use
+    admit_crash_count_spec, admit_keep_handled_spec, admit_keep_receipt_spec,
+    decode_receipt_spec, deliver_decision_spec, drop_talk_line_spec, encode_receipt_spec,
+    next_partial_seen_spec, save_bookmark_line_spec, scan_action_spec,
+    snapshot_mark_seen_spec, stateful_cursor_seen_spec, transcript_context_after_spec,
+    two_phase_finish_spec
+from Rattle.batch.specs.World use
+    Admitted, CommittedAwaitingUnlink, Idle, Phase, Quarantined, Run, Step, World,
+    admit, admit_covers_of, admit_mark1_of, admit_prior_crash_of, admit_read_from_of,
+    admit_wait, admit_world, append_or_coalesce, crash_before_unlink, crash_during_batch,
+    deliver_post, empty_set, finish_unlink_phase2, ground_keep_receipt, next, opt_eq_nat,
+    retain, retain_world, run_active_turn, run_turn_world, scan_quarantine,
+    settle_commit_phase1, settle_commit_world, settle_partial, settle_partial_world, start
+from Rattle.batch.types use
+    Admit, DecodedReceipt, DeliverAction, EncodedReceipt, FinishPlan, Keyed, KeylessOrdinal,
+    QuarantineDead, SaveKeepReceiptsThenUnlink, SendAndRecord, SkipDuplicate
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ============================================================================
+-- (A1) Keyed `#<digits>` receipt keys never collide with keyless ordinal keys
+-- ============================================================================
+
+pub encode_receipt_keyed_never_collides_keyless
+  : (h1 b1 h2 b2 : ℕ)
+    → encode_receipt_spec true h1 b1 ≢ encode_receipt_spec false h2 b2
+encode_receipt_keyed_never_collides_keyless h1 b1 h2 b2 eq =
+  let depth_eq : (encode_receipt_spec true h1 b1).hash_depth ≡ (encode_receipt_spec false h2 b2).hash_depth =
+    ap (λ r. r.hash_depth) eq
+  in
+  grind only (depth_eq)
+
+pub encode_receipt_keyed_injective
+  : (h1 b1 h2 b2 : ℕ)
+    → encode_receipt_spec true h1 b1 ≡ encode_receipt_spec true h2 b2
+    → (h1 ≡ h2) × (b1 ≡ b2)
+encode_receipt_keyed_injective h1 b1 h2 b2 eq =
+  let depth_eq : (encode_receipt_spec true h1 b1).hash_depth ≡ (encode_receipt_spec true h2 b2).hash_depth =
+    ap (λ r. r.hash_depth) eq
+  in
+  let body_eq : (encode_receipt_spec true h1 b1).body ≡ (encode_receipt_spec true h2 b2).body =
+    ap (λ r. r.body) eq
+  in
+  (grind only (depth_eq), grind only (body_eq))
+
+pub decode_encode_keyed_roundtrip
+  : (h b : ℕ)
+    → decode_receipt_spec (encode_receipt_spec true h b) ≡ Keyed h b
+decode_encode_keyed_roundtrip h b = grind
+
+pub decode_encode_keyless_filtered
+  : (h b : ℕ)
+    → decode_receipt_spec (encode_receipt_spec false h b) ≡ KeylessOrdinal
+decode_encode_keyless_filtered h b = grind
+
+-- ============================================================================
+-- Coupled multi-step state invariant over World / Run
+-- ============================================================================
+
+abbrev pub PartialSeenBound : Option ℕ → ℕ → Type 0
+PartialSeenBound pt bound =
+  elim pt [
+    | None ↦ ⊤
+    | Some n ↦ n ≤ bound
+  ]
+
+abbrev pub PhaseInvariant : World → Type 0
+PhaseInvariant w =
+  elim w.phase [
+    | Idle ↦ ⊤
+    | Admitted ↦
+      (w.queue_live ≡ true)
+        × (w.admitted_read_from ≤ w.admitted_end)
+        × (w.admitted_end ≤ w.transcript_end)
+        × (w.admitted_mark_seen ≤ w.admitted_read_from)
+        × (w.admitted_old_crashes < w.max_tries)
+        × (w.scheduled_stateful ≡ true → w.admitted_mark_seen ≤ w.truly_seen_line)
+        × (w.scheduled_stateful ≡ true → w.admitted_ran_turn ≡ true → w.admitted_end ≤ w.truly_seen_line)
+    | CommittedAwaitingUnlink ↦
+      (w.crashes ≡ 0)
+        × (w.handled_gen ≡ None)
+        × (w.partial_seen ≡ None)
+        × (w.queue_live ≡ true)
+        × ((p : ℕ) → w.handled_plugins p ≡ false)
+    | Quarantined ↦
+      (w.queue_live ≡ false)
+        × (w.crashes ≡ 0)
+        × (w.handled_gen ≡ None)
+        × (w.partial_seen ≡ None)
+        × ((p : ℕ) → w.delivered p ≡ false)
+        × ((p : ℕ) → w.handled_plugins p ≡ false)
+  ]
+
+abbrev pub ValidWorld : World → Type 0
+ValidWorld w =
+  (w.committed_line ≤ w.transcript_end)
+    × (w.mark_line ≤ w.committed_line)
+    × (w.crashes ≤ w.max_tries)
+    × (w.scheduled_stateful ≡ true → w.mark_line ≤ w.truly_seen_line)
+    × (w.scheduled_stateful ≡ true → PartialSeenBound w.partial_seen w.truly_seen_line)
+    × ((p : ℕ) → w.pending_receipts p ≡ true → w.delivered p ≡ true)
+    × PhaseInvariant w
+
+min_le_left : (a b : ℕ) → snapshot_mark_seen_spec a b ≤ a
+min_le_left a b = grind
+
+min_le_right : (a b : ℕ) → snapshot_mark_seen_spec a b ≤ b
+min_le_right a b = grind
+
+le_trans : {a b c : ℕ} → a ≤ b → b ≤ c → a ≤ c
+le_trans h1 h2 = grind only (h1, h2)
+
+save_bookmark_le_end
+  : (sched talk ran : Bool) (pt : Option ℕ) (end_seq mark_seen : ℕ)
+    → mark_seen ≤ end_seq
+    → save_bookmark_line_spec sched talk ran pt end_seq mark_seen ≤ end_seq
+save_bookmark_le_end false false _ _ _ _ _ = grind
+save_bookmark_le_end false true true _ _ _ _ = grind
+save_bookmark_le_end false true false None _ _ h = h
+save_bookmark_le_end false true false (Some _) _ _ h = grind only (h)
+save_bookmark_le_end true _ true _ _ _ _ = grind
+save_bookmark_le_end true _ false None _ _ h = h
+save_bookmark_le_end true _ false (Some _) _ _ h = grind only (h)
+
+cond_partial_bound
+  : (keep : Bool) (pt : Option ℕ) (bound : ℕ)
+    → PartialSeenBound pt bound
+    → PartialSeenBound (cond keep pt None) bound
+cond_partial_bound false _ _ _ = tt
+cond_partial_bound true _ _ h = h
+
+drop_partial_bound
+  : (drop sched : Bool) (pt : Option ℕ) (bound : ℕ)
+    → sched ≡ true
+    → PartialSeenBound pt bound
+    → PartialSeenBound (cond drop (cond sched pt None) pt) bound
+drop_partial_bound false _ _ _ _ h = h
+drop_partial_bound true true _ _ _ h = h
+drop_partial_bound true false _ _ hs _ = absurd (grind only (hs))
+
+next_partial_bound
+  : (sched next_tk : Bool) (end_seq bound : ℕ)
+    → sched ≡ true
+    → end_seq ≤ bound
+    → PartialSeenBound (next_partial_seen_spec sched next_tk end_seq) bound
+next_partial_bound true true _ _ _ h = h
+next_partial_bound true false _ _ _ h = h
+next_partial_bound false _ _ _ hs _ = absurd (grind only (hs))
+
+admit_receipt_preserved
+  : (overlap covers was_h pend deliv : Bool)
+    → (pend ≡ true → deliv ≡ true)
+    → cond pend (ground_keep_receipt overlap covers was_h) false ≡ true
+    → cond deliv (admit_keep_receipt_spec overlap covers was_h) false ≡ true
+admit_receipt_preserved overlap covers was_h true true _ h =
+  grind only (h)
+admit_receipt_preserved _ _ _ true false hpd _ =
+  absurd (grind only (hpd refl))
+admit_receipt_preserved _ _ _ false _ _ h =
+  absurd (grind only (h))
+
+settle_commit_valid
+  : (world : World) (next_tk has_deliv clears_q : Bool)
+    → world.queue_live ≡ true
+    → world.admitted_end ≤ world.transcript_end
+    → save_bookmark_line_spec world.scheduled_stateful next_tk world.admitted_ran_turn world.partial_seen world.admitted_end world.admitted_mark_seen ≤ world.admitted_end
+    → (world.scheduled_stateful ≡ true → save_bookmark_line_spec world.scheduled_stateful next_tk world.admitted_ran_turn world.partial_seen world.admitted_end world.admitted_mark_seen ≤ world.truly_seen_line)
+    → ((p : ℕ) → world.pending_receipts p ≡ true → world.delivered p ≡ true)
+    → (has_deliv ≡ false → (p : ℕ) → world.pending_receipts p ≡ false)
+    → ValidWorld (settle_commit_world world next_tk has_deliv clears_q)
+settle_commit_valid _ _ _ false _ h_et h_le h_seen _ _ =
+  (h_et, h_le, grind, h_seen, λ _. tt, λ _ bad. absurd (grind only (bad)), tt)
+settle_commit_valid _ _ false true h_live h_et h_le h_seen _ h_none =
+  ( h_et
+  , h_le
+  , grind
+  , h_seen
+  , λ _. tt
+  , λ p hp. absurd (grind only (h_none refl p, hp))
+  , (refl, refl, refl, h_live, λ _. refl)
+  )
+settle_commit_valid _ _ true true h_live h_et h_le h_seen h_rec _ =
+  ( h_et
+  , h_le
+  , grind
+  , h_seen
+  , λ _. tt
+  , h_rec
+  , (refl, refl, refl, h_live, λ _. refl)
+  )
+
+settle_commit_sched
+  : (world : World) (next_tk has_deliv clears_q : Bool)
+    → (settle_commit_world world next_tk has_deliv clears_q).scheduled_stateful ≡ world.scheduled_stateful
+settle_commit_sched _ _ _ false = refl
+settle_commit_sched _ _ _ true = refl
+
+settle_commit_max
+  : (world : World) (next_tk has_deliv clears_q : Bool)
+    → (settle_commit_world world next_tk has_deliv clears_q).max_tries ≡ world.max_tries
+settle_commit_max _ _ _ false = refl
+settle_commit_max _ _ _ true = refl
+
+save_bookmark_scheduled_le_seen
+  : (talk ran : Bool) (pt : Option ℕ) (end_seq mark_seen truly_seen : ℕ)
+    → mark_seen ≤ truly_seen
+    → (ran ≡ true → end_seq ≤ truly_seen)
+    → PartialSeenBound pt truly_seen
+    → save_bookmark_line_spec true talk ran pt end_seq mark_seen ≤ truly_seen
+save_bookmark_scheduled_le_seen talk ran pt end_seq mark_seen truly_seen hm hran hpt =
+  elim ran as (λ r. (r ≡ true → end_seq ≤ truly_seen) → save_bookmark_line_spec true talk r pt end_seq mark_seen ≤ truly_seen) [
+    | true ↦ λ hr. hr refl
+    | false ↦ λ _.
+      elim pt as (λ o. PartialSeenBound o truly_seen → save_bookmark_line_spec true talk false o end_seq mark_seen ≤ truly_seen) [
+        | None ↦ λ _. hm
+        | Some pt_end ↦ λ hp. grind only (hp, hm)
+      ] hpt
+  ] hran
+
+valid_step
+  : {world after : World}
+    → ValidWorld world
+    → Step world after
+    → ValidWorld after × (after.scheduled_stateful ≡ world.scheduled_stateful) × (after.max_tries ≡ world.max_tries)
+valid_step {world} {after} (h_ct, h_mc, h_cr, h_ms, h_ps, h_rec, _) (append_or_coalesce new_end new_gen is_idle h_le eq) =
+  let v : ValidWorld (record world { transcript_end = new_end; queue_live = true; batch_gen = new_gen }) =
+    ( le_trans h_ct h_le
+    , h_mc
+    , h_cr
+    , h_ms
+    , h_ps
+    , h_rec
+    , subst (λ p. PhaseInvariant (record world { transcript_end = new_end; queue_live = true; batch_gen = new_gen; phase = p }))
+        (sym is_idle)
+        tt
+    )
+  in
+  (subst ValidWorld (sym eq) v, ap (λ w. w.scheduled_stateful) eq, ap (λ w. w.max_tries) eq)
+
+valid_step {world} {after} (h_ct, h_mc, _, h_ms, _, _, _) (scan_quarantine _ _ _ eq) =
+  let v : ValidWorld (record world { queue_live = false; crashes = 0; delivered = empty_set; pending_receipts = empty_set; handled_plugins = empty_set; handled_gen = None; partial_seen = None; phase = Quarantined }) =
+    ( h_ct
+    , h_mc
+    , grind
+    , h_ms
+    , λ _. tt
+    , λ _ bad. absurd (grind only (bad))
+    , (refl, refl, refl, refl, λ _. refl, λ _. refl)
+    )
+  in
+  (subst ValidWorld (sym eq) v, ap (λ w. w.scheduled_stateful) eq, ap (λ w. w.max_tries) eq)
+
+valid_step {world} {after} (h_ct, h_mc, _, h_ms, h_ps, h_rec, _) (admit overlap snap_end continued _ is_live _ h_lt h_rle h_et eq) =
+  let prior_crash : Bool = admit_prior_crash_of world in
+  let mark1 : ℕ = admit_mark1_of world in
+  let read_from : ℕ = admit_read_from_of world continued in
+  let m1_le_m : mark1 ≤ world.mark_line = grind in
+  let m1_le_c : mark1 ≤ world.committed_line = le_trans m1_le_m h_mc in
+  let m1_le_seen : world.scheduled_stateful ≡ true → mark1 ≤ world.truly_seen_line =
+    λ hs. le_trans m1_le_m (h_ms hs)
+  in
+  let mseen : ℕ = snapshot_mark_seen_spec mark1 read_from in
+  let mseen_le_seen : world.scheduled_stateful ≡ true → mseen ≤ world.truly_seen_line =
+    λ hs. le_trans (min_le_left mark1 read_from) (m1_le_seen hs)
+  in
+  let pt1 : Option ℕ =
+    cond prior_crash
+      (cond world.scheduled_stateful world.partial_seen None)
+      world.partial_seen
+  in
+  let covers : Bool = admit_covers_of world continued in
+  let keep_h : Bool = admit_keep_handled_spec overlap covers in
+  let pt_ok : world.scheduled_stateful ≡ true → PartialSeenBound (cond keep_h pt1 None) world.truly_seen_line =
+    λ hs.
+      cond_partial_bound keep_h pt1 world.truly_seen_line
+        (drop_partial_bound prior_crash world.scheduled_stateful world.partial_seen world.truly_seen_line hs (h_ps hs))
+  in
+  let v : ValidWorld (admit_world world overlap snap_end continued) =
+    ( h_ct
+    , m1_le_c
+    , grind only (h_lt)
+    , m1_le_seen
+    , pt_ok
+    , λ p hp. admit_receipt_preserved overlap covers (world.handled_plugins p) (world.pending_receipts p) (world.delivered p) (h_rec p) hp
+    , ( is_live
+      , h_rle
+      , h_et
+      , min_le_right mark1 read_from
+      , h_lt
+      , mseen_le_seen
+      , λ _ bad. absurd (grind only (bad))
+      )
+    )
+  in
+  (subst ValidWorld (sym eq) v, ap (λ w. w.scheduled_stateful) eq, ap (λ w. w.max_tries) eq)
+
+valid_step {world} {after} (h_ct, h_mc, _, h_ms, h_ps, h_rec, h_ph) (admit_wait is_adm _ eq) =
+  let ph : (world.queue_live ≡ true)
+           × (world.admitted_read_from ≤ world.admitted_end)
+           × (world.admitted_end ≤ world.transcript_end)
+           × (world.admitted_mark_seen ≤ world.admitted_read_from)
+           × (world.admitted_old_crashes < world.max_tries)
+           × (world.scheduled_stateful ≡ true → world.admitted_mark_seen ≤ world.truly_seen_line)
+           × (world.scheduled_stateful ≡ true → world.admitted_ran_turn ≡ true → world.admitted_end ≤ world.truly_seen_line) =
+    subst (λ p. PhaseInvariant (record world { phase = p })) is_adm h_ph
+  in
+  let v : ValidWorld (record world { crashes = world.admitted_old_crashes; phase = Idle }) =
+    ( h_ct
+    , h_mc
+    , grind only (ph.4)
+    , h_ms
+    , h_ps
+    , h_rec
+    , tt
+    )
+  in
+  (subst ValidWorld (sym eq) v, ap (λ w. w.scheduled_stateful) eq, ap (λ w. w.max_tries) eq)
+
+valid_step {world} {after} (h_ct, h_mc, h_cr, h_ms, h_ps, h_rec, h_ph) (run_active_turn resume_talk is_adm h_se eq) =
+  let ph : (world.queue_live ≡ true)
+           × (world.admitted_read_from ≤ world.admitted_end)
+           × (world.admitted_end ≤ world.transcript_end)
+           × (world.admitted_mark_seen ≤ world.admitted_read_from)
+           × (world.admitted_old_crashes < world.max_tries)
+           × (world.scheduled_stateful ≡ true → world.admitted_mark_seen ≤ world.truly_seen_line)
+           × (world.scheduled_stateful ≡ true → world.admitted_ran_turn ≡ true → world.admitted_end ≤ world.truly_seen_line) =
+    subst (λ p. PhaseInvariant (record world { phase = p })) is_adm h_ph
+  in
+  let next_ts : ℕ = cond world.scheduled_stateful world.admitted_end world.truly_seen_line in
+  let ts_mono : world.scheduled_stateful ≡ true → world.truly_seen_line ≤ next_ts =
+    λ hs. subst (λ s. world.truly_seen_line ≤ cond s world.admitted_end world.truly_seen_line) (sym hs) h_se
+  in
+  let end_le_ts : world.scheduled_stateful ≡ true → world.admitted_end ≤ next_ts =
+    λ hs. subst (λ s. world.admitted_end ≤ cond s world.admitted_end world.truly_seen_line) (sym hs) (grind)
+  in
+  let pt_mono : (o : Option ℕ) → PartialSeenBound o world.truly_seen_line → world.truly_seen_line ≤ next_ts → PartialSeenBound o next_ts =
+    λ o ho hm.
+      elim o as (λ opt. PartialSeenBound opt world.truly_seen_line → PartialSeenBound opt next_ts) [
+        | None ↦ λ _. tt
+        | Some n ↦ λ hn. le_trans hn hm
+      ] ho
+  in
+  let v : ValidWorld (run_turn_world world resume_talk) =
+    ( h_ct
+    , h_mc
+    , h_cr
+    , λ hs. le_trans (h_ms hs) (ts_mono hs)
+    , λ hs. pt_mono world.partial_seen (h_ps hs) (ts_mono hs)
+    , h_rec
+    , subst (λ p. PhaseInvariant (record (run_turn_world world resume_talk) { phase = p }))
+        (sym is_adm)
+        ( ph.0
+        , ph.1
+        , ph.2
+        , ph.3
+        , ph.4
+        , λ hs. le_trans (ph.5 hs) (ts_mono hs)
+        , λ hs _. end_le_ts hs
+        )
+    )
+  in
+  (subst ValidWorld (sym eq) v, ap (λ w. w.scheduled_stateful) eq, ap (λ w. w.max_tries) eq)
+
+valid_step {world} {after} (h_ct, h_mc, h_cr, h_ms, h_ps, h_rec, h_ph) (deliver_post plugin is_adm _ eq) =
+  let ph : (world.queue_live ≡ true)
+           × (world.admitted_read_from ≤ world.admitted_end)
+           × (world.admitted_end ≤ world.transcript_end)
+           × (world.admitted_mark_seen ≤ world.admitted_read_from)
+           × (world.admitted_old_crashes < world.max_tries)
+           × (world.scheduled_stateful ≡ true → world.admitted_mark_seen ≤ world.truly_seen_line)
+           × (world.scheduled_stateful ≡ true → world.admitted_ran_turn ≡ true → world.admitted_end ≤ world.truly_seen_line) =
+    subst (λ p. PhaseInvariant (record world { phase = p })) is_adm h_ph
+  in
+  let v : ValidWorld (record world { delivered = λ q. cond (eqb q plugin) true (world.delivered q); pending_receipts = λ q. cond (eqb q plugin) true (world.pending_receipts q) }) =
+    ( h_ct
+    , h_mc
+    , h_cr
+    , h_ms
+    , h_ps
+    , λ q hq.
+        elim (eqb q plugin) as (λ b. cond b true (world.pending_receipts q) ≡ true → cond b true (world.delivered q) ≡ true) [
+          | true ↦ λ _. refl
+          | false ↦ λ h. h_rec q h
+        ] hq
+    , subst (λ p. PhaseInvariant (record world { delivered = λ q. cond (eqb q plugin) true (world.delivered q); pending_receipts = λ q. cond (eqb q plugin) true (world.pending_receipts q); phase = p }))
+        (sym is_adm)
+        ph
+    )
+  in
+  (subst ValidWorld (sym eq) v, ap (λ w. w.scheduled_stateful) eq, ap (λ w. w.max_tries) eq)
+
+valid_step {world} {after} (h_ct, h_mc, h_cr, h_ms, h_ps, h_rec, _) (crash_during_batch _ eq) =
+  let v : ValidWorld (record world { phase = Idle }) =
+    (h_ct, h_mc, h_cr, h_ms, h_ps, h_rec, tt)
+  in
+  (subst ValidWorld (sym eq) v, ap (λ w. w.scheduled_stateful) eq, ap (λ w. w.max_tries) eq)
+
+valid_step {world} {after} (h_ct, h_mc, _, h_ms, h_ps, h_rec, h_ph) (retain clear_cr drop_tk is_adm eq) =
+  let ph : (world.queue_live ≡ true)
+           × (world.admitted_read_from ≤ world.admitted_end)
+           × (world.admitted_end ≤ world.transcript_end)
+           × (world.admitted_mark_seen ≤ world.admitted_read_from)
+           × (world.admitted_old_crashes < world.max_tries)
+           × (world.scheduled_stateful ≡ true → world.admitted_mark_seen ≤ world.truly_seen_line)
+           × (world.scheduled_stateful ≡ true → world.admitted_ran_turn ≡ true → world.admitted_end ≤ world.truly_seen_line) =
+    subst (λ p. PhaseInvariant (record world { phase = p })) is_adm h_ph
+  in
+  let next_line : ℕ = cond drop_tk (drop_talk_line_spec world.scheduled_stateful world.mark_line) world.mark_line in
+  let nl_le_m : next_line ≤ world.mark_line = grind in
+  let next_pt : Option ℕ = cond drop_tk (cond world.scheduled_stateful world.partial_seen None) world.partial_seen in
+  let pt_ok : world.scheduled_stateful ≡ true → PartialSeenBound next_pt world.truly_seen_line =
+    λ hs. drop_partial_bound drop_tk world.scheduled_stateful world.partial_seen world.truly_seen_line hs (h_ps hs)
+  in
+  let v : ValidWorld (retain_world world clear_cr drop_tk) =
+    ( h_ct
+    , le_trans nl_le_m h_mc
+    , grind only (ph.4)
+    , λ hs. le_trans nl_le_m (h_ms hs)
+    , pt_ok
+    , h_rec
+    , tt
+    )
+  in
+  (subst ValidWorld (sym eq) v, ap (λ w. w.scheduled_stateful) eq, ap (λ w. w.max_tries) eq)
+
+valid_step {world} {after} (h_ct, h_mc, _, h_ms, h_ps, h_rec, h_ph) (settle_partial handled_now next_tk clear_cr is_adm eq) =
+  let ph : (world.queue_live ≡ true)
+           × (world.admitted_read_from ≤ world.admitted_end)
+           × (world.admitted_end ≤ world.transcript_end)
+           × (world.admitted_mark_seen ≤ world.admitted_read_from)
+           × (world.admitted_old_crashes < world.max_tries)
+           × (world.scheduled_stateful ≡ true → world.admitted_mark_seen ≤ world.truly_seen_line)
+           × (world.scheduled_stateful ≡ true → world.admitted_ran_turn ≡ true → world.admitted_end ≤ world.truly_seen_line) =
+    subst (λ p. PhaseInvariant (record world { phase = p })) is_adm h_ph
+  in
+  let next_pt : Option ℕ =
+    cond world.admitted_ran_turn
+      (next_partial_seen_spec world.scheduled_stateful next_tk world.admitted_end)
+      world.partial_seen
+  in
+  let pt_ok : world.scheduled_stateful ≡ true → PartialSeenBound next_pt world.truly_seen_line =
+    λ hs.
+      elim world.admitted_ran_turn as (λ r. (world.scheduled_stateful ≡ true → r ≡ true → world.admitted_end ≤ world.truly_seen_line) → PartialSeenBound (cond r (next_partial_seen_spec world.scheduled_stateful next_tk world.admitted_end) world.partial_seen) world.truly_seen_line) [
+        | false ↦ λ _. h_ps hs
+        | true ↦ λ hr.
+          next_partial_bound world.scheduled_stateful next_tk world.admitted_end world.truly_seen_line hs (hr hs refl)
+      ] ph.6
+  in
+  let v : ValidWorld (settle_partial_world world handled_now next_tk clear_cr) =
+    ( h_ct
+    , h_mc
+    , grind only (ph.4)
+    , h_ms
+    , pt_ok
+    , h_rec
+    , tt
+    )
+  in
+  (subst ValidWorld (sym eq) v, ap (λ w. w.scheduled_stateful) eq, ap (λ w. w.max_tries) eq)
+
+valid_step {world} {after} (h_ct, h_mc, _, h_ms, h_ps, h_rec, h_ph) (settle_commit_phase1 next_tk has_deliv clears_q is_adm h_none eq) =
+  let ph : (world.queue_live ≡ true)
+           × (world.admitted_read_from ≤ world.admitted_end)
+           × (world.admitted_end ≤ world.transcript_end)
+           × (world.admitted_mark_seen ≤ world.admitted_read_from)
+           × (world.admitted_old_crashes < world.max_tries)
+           × (world.scheduled_stateful ≡ true → world.admitted_mark_seen ≤ world.truly_seen_line)
+           × (world.scheduled_stateful ≡ true → world.admitted_ran_turn ≡ true → world.admitted_end ≤ world.truly_seen_line) =
+    subst (λ p. PhaseInvariant (record world { phase = p })) is_adm h_ph
+  in
+  let next_line : ℕ =
+    save_bookmark_line_spec
+      world.scheduled_stateful
+      next_tk
+      world.admitted_ran_turn
+      world.partial_seen
+      world.admitted_end
+      world.admitted_mark_seen
+  in
+  let nl_le_end : next_line ≤ world.admitted_end =
+    save_bookmark_le_end
+      world.scheduled_stateful
+      next_tk
+      world.admitted_ran_turn
+      world.partial_seen
+      world.admitted_end
+      world.admitted_mark_seen
+      (le_trans ph.3 ph.1)
+  in
+  let nl_le_seen : world.scheduled_stateful ≡ true → next_line ≤ world.truly_seen_line =
+    λ hs.
+      subst (λ s. save_bookmark_line_spec s next_tk world.admitted_ran_turn world.partial_seen world.admitted_end world.admitted_mark_seen ≤ world.truly_seen_line)
+        (sym hs)
+        (save_bookmark_scheduled_le_seen
+          next_tk
+          world.admitted_ran_turn
+          world.partial_seen
+          world.admitted_end
+          world.admitted_mark_seen
+          world.truly_seen_line
+          (ph.5 hs)
+          (ph.6 hs)
+          (h_ps hs))
+  in
+  let v : ValidWorld (settle_commit_world world next_tk has_deliv clears_q) =
+    settle_commit_valid world next_tk has_deliv clears_q ph.0 ph.2 nl_le_end nl_le_seen h_rec h_none
+  in
+  ( subst ValidWorld (sym eq) v
+  , ap (λ w. w.scheduled_stateful) eq ∙ settle_commit_sched world next_tk has_deliv clears_q
+  , ap (λ w. w.max_tries) eq ∙ settle_commit_max world next_tk has_deliv clears_q
+  )
+
+valid_step {world} {after} (h_ct, h_mc, h_cr, h_ms, h_ps, h_rec, _) (crash_before_unlink _ eq) =
+  let v : ValidWorld (record world { phase = Idle }) =
+    (h_ct, h_mc, h_cr, h_ms, h_ps, h_rec, tt)
+  in
+  (subst ValidWorld (sym eq) v, ap (λ w. w.scheduled_stateful) eq, ap (λ w. w.max_tries) eq)
+
+valid_step {world} {after} (h_ct, h_mc, h_cr, h_ms, h_ps, _, _) (finish_unlink_phase2 _ eq) =
+  let v : ValidWorld (record world { queue_live = false; delivered = empty_set; pending_receipts = empty_set; phase = Idle }) =
+    (h_ct, h_mc, h_cr, h_ms, h_ps, λ _ bad. absurd (grind only (bad)), tt)
+  in
+  (subst ValidWorld (sym eq) v, ap (λ w. w.scheduled_stateful) eq, ap (λ w. w.max_tries) eq)
+
+pub always_valid
+  : {first world : World}
+    → ValidWorld first
+    → Run first world
+    → ValidWorld world × (world.scheduled_stateful ≡ first.scheduled_stateful) × (world.max_tries ≡ first.max_tries)
+always_valid valid start = (valid, refl, refl)
+always_valid valid (next run step) =
+  let (vm, eq_s, eq_m) = always_valid valid run in
+  let (va, eq_s2, eq_m2) = valid_step vm step in
+  (va, eq_s2 ∙ eq_s, eq_m2 ∙ eq_m)
+
+-- ============================================================================
+-- (A2) Receipt vs. partial-retry `round_covers` coupling
+-- ============================================================================
+
+pub invalidated_plugin_fresh_post_never_suppressed
+  : {first world after : World} (overlap : Bool) (snap_end : ℕ) (continued : Bool) (p : ℕ)
+    → ValidWorld first
+    → Run first world
+    → admit_covers_of world continued ≡ false
+    → world.handled_plugins p ≡ true
+    → after ≡ admit_world world overlap snap_end continued
+    → (after.delivered p ≡ false)
+      × (deliver_decision_spec (after.delivered p) ≡ SendAndRecord)
+      × (after.handled_plugins p ≡ false)
+      × (after.handled_gen ≡ None)
+      × (after.partial_seen ≡ None)
+invalidated_plugin_fresh_post_never_suppressed
+  {first} {world} {after} overlap snap_end continued p _ _ covers_false was_handled eq =
+  let d_false : after.delivered p ≡ false =
+    ap (λ w. w.delivered p) eq ∙ grind only (covers_false, was_handled)
+  in
+  let h_false : after.handled_plugins p ≡ false =
+    ap (λ w. w.handled_plugins p) eq ∙ grind only (covers_false)
+  in
+  let hg_none : after.handled_gen ≡ None =
+    ap (λ w. w.handled_gen) eq ∙ grind only (covers_false)
+  in
+  let pt_none : after.partial_seen ≡ None =
+    ap (λ w. w.partial_seen) eq ∙ grind only (covers_false)
+  in
+  ( d_false
+  , rw d_false refl
+  , h_false
+  , hg_none
+  , pt_none
+  )
+
+pub invalidated_plugin_retain_keeps_cleared_metadata
+  : {first world mid after : World} (overlap : Bool) (snap_end : ℕ) (continued clear_cr drop_tk : Bool) (p : ℕ)
+    → ValidWorld first
+    → Run first world
+    → admit_covers_of world continued ≡ false
+    → mid ≡ admit_world world overlap snap_end continued
+    → after ≡ retain_world mid clear_cr drop_tk
+    → (after.handled_plugins p ≡ false)
+      × (after.handled_gen ≡ None)
+      × (after.partial_seen ≡ None)
+invalidated_plugin_retain_keeps_cleared_metadata
+  {first} {world} {mid} {after} overlap snap_end continued clear_cr drop_tk p _ _ covers_false eq_mid eq_after =
+  let h_mid : mid.handled_plugins p ≡ false =
+    ap (λ w. w.handled_plugins p) eq_mid ∙ grind only (covers_false)
+  in
+  let hg_mid : mid.handled_gen ≡ None =
+    ap (λ w. w.handled_gen) eq_mid ∙ grind only (covers_false)
+  in
+  let pt_mid : mid.partial_seen ≡ None =
+    ap (λ w. w.partial_seen) eq_mid ∙ grind only (covers_false)
+  in
+  ( ap (λ w. w.handled_plugins p) eq_after ∙ h_mid
+  , ap (λ w. w.handled_gen) eq_after ∙ hg_mid
+  , ap (λ w. w.partial_seen) eq_after ∙ grind only (pt_mid)
+  )
+
+pub unfinished_delivery_retry_deduplicates_across_coalesce
+  : {first world after : World} (snap_end : ℕ) (continued : Bool) (p : ℕ)
+    → ValidWorld first
+    → Run first world
+    → world.delivered p ≡ true
+    → world.handled_plugins p ≡ false
+    → admit_covers_of world continued ≡ false
+    → after ≡ admit_world world true snap_end continued
+    → (after.delivered p ≡ true)
+      × (deliver_decision_spec (after.delivered p) ≡ SkipDuplicate)
+unfinished_delivery_retry_deduplicates_across_coalesce
+  {first} {world} {after} snap_end continued p _ _ was_delivered not_handled covers_false eq =
+  let d_true : after.delivered p ≡ true =
+    ap (λ w. w.delivered p) eq ∙ grind only (was_delivered, not_handled, covers_false)
+  in
+  (d_true, rw d_true refl)
+
+-- ============================================================================
+-- (B) Watermark & talk/partial_turn coupling: no transcript blind spot
+-- ============================================================================
+
+pub scheduled_stateful_no_blind_spot
+  : {first world : World} (resume_talk : Bool)
+    → first.scheduled_stateful ≡ true
+    → ValidWorld first
+    → Run first world
+    → world.phase ≡ Admitted
+    → let cur_seen : ℕ =
+        stateful_cursor_seen_spec
+          world.scheduled_stateful
+          resume_talk
+          world.admitted_mark_seen
+          world.admitted_read_from
+      in
+      (cur_seen ≤ world.truly_seen_line)
+        × (cur_seen ≤ world.admitted_read_from)
+        × (world.mark_line < world.committed_line
+            → transcript_context_after_spec world.scheduled_stateful true world.mark_line world.committed_line
+                ≡ Some world.mark_line)
+scheduled_stateful_no_blind_spot {first} {world} resume_talk is_sched valid run is_adm =
+  let (vw, eq_s, _) = always_valid valid run in
+  let ws : world.scheduled_stateful ≡ true = eq_s ∙ is_sched in
+  let ph : (world.queue_live ≡ true)
+           × (world.admitted_read_from ≤ world.admitted_end)
+           × (world.admitted_end ≤ world.transcript_end)
+           × (world.admitted_mark_seen ≤ world.admitted_read_from)
+           × (world.admitted_old_crashes < world.max_tries)
+           × (world.scheduled_stateful ≡ true → world.admitted_mark_seen ≤ world.truly_seen_line)
+           × (world.scheduled_stateful ≡ true → world.admitted_ran_turn ≡ true → world.admitted_end ≤ world.truly_seen_line) =
+    subst (λ p. PhaseInvariant (record world { phase = p })) is_adm vw.6
+  in
+  let cur_eq : stateful_cursor_seen_spec world.scheduled_stateful resume_talk world.admitted_mark_seen world.admitted_read_from ≡ world.admitted_mark_seen =
+    subst (λ s. stateful_cursor_seen_spec s resume_talk world.admitted_mark_seen world.admitted_read_from ≡ world.admitted_mark_seen)
+      (sym ws)
+      (elim resume_talk as (λ b. stateful_cursor_seen_spec true b world.admitted_mark_seen world.admitted_read_from ≡ world.admitted_mark_seen) [ false ↦ refl | true ↦ refl ])
+  in
+  let le_seen : stateful_cursor_seen_spec world.scheduled_stateful resume_talk world.admitted_mark_seen world.admitted_read_from ≤ world.truly_seen_line =
+    subst (λ x. x ≤ world.truly_seen_line) (sym cur_eq) (ph.5 ws)
+  in
+  let le_rf : stateful_cursor_seen_spec world.scheduled_stateful resume_talk world.admitted_mark_seen world.admitted_read_from ≤ world.admitted_read_from =
+    subst (λ x. x ≤ world.admitted_read_from) (sym cur_eq) ph.3
+  in
+  let ctx_ok
+    : world.mark_line < world.committed_line
+      → transcript_context_after_spec world.scheduled_stateful true world.mark_line world.committed_line
+          ≡ Some world.mark_line
+    = λ hlt.
+      subst (λ s. transcript_context_after_spec s true world.mark_line world.committed_line ≡ Some world.mark_line)
+        (sym ws)
+        (grind only (hlt))
+  in
+  (le_seen, le_rf, ctx_ok)
+
+pub rotation_after_skip_preserves_unseen_watermark
+  : (seen_after_t1 skipped_end : ℕ)
+    → seen_after_t1 < skipped_end
+    → let m1 : ℕ = save_bookmark_line_spec true false true None seen_after_t1 0 in
+      let m_skip : ℕ = snapshot_mark_seen_spec m1 seen_after_t1 in
+      let m2 : ℕ = save_bookmark_line_spec true false false None skipped_end m_skip in
+      let m3 : ℕ = snapshot_mark_seen_spec m2 skipped_end in
+      let cur3 : ℕ = stateful_cursor_seen_spec true false m3 skipped_end in
+      (cur3 ≡ seen_after_t1)
+        × (transcript_context_after_spec true true m2 skipped_end ≡ Some seen_after_t1)
+rotation_after_skip_preserves_unseen_watermark seen_after_t1 skipped_end hlt =
+  (grind only (hlt), grind only (hlt))
+
+-- ============================================================================
+-- (C) Bounded crash quarantine and two-phase commit safety
+-- ============================================================================
+
+pub bounded_crash_quarantine
+  : {first world : World}
+    → ValidWorld first
+    → Run first world
+    → (world.crashes ≤ first.max_tries)
+      × (world.crashes ≡ first.max_tries → scan_action_spec world.crashes world.max_tries ≡ QuarantineDead)
+bounded_crash_quarantine {first} {world} valid run =
+  let (vw, _, eq_m) = always_valid valid run in
+  let cr_le : world.crashes ≤ first.max_tries =
+    subst (λ m. world.crashes ≤ m) eq_m vw.2
+  in
+  let at_max : world.crashes ≡ first.max_tries → scan_action_spec world.crashes world.max_tries ≡ QuarantineDead =
+    λ eq_c.
+      let eq_wm : world.crashes ≡ world.max_tries = eq_c ∙ sym eq_m in
+      grind only (eq_wm)
+  in
+  (cr_le, at_max)
+
+pub two_phase_commit_preserves_receipts_until_unlink
+  : {first world : World}
+    → ValidWorld first
+    → Run first world
+    → world.phase ≡ CommittedAwaitingUnlink
+    → (world.crashes ≡ 0)
+      × (world.handled_gen ≡ None)
+      × (world.partial_seen ≡ None)
+      × (world.queue_live ≡ true)
+      × ((p : ℕ) → world.handled_plugins p ≡ false)
+      × ((p : ℕ) → world.pending_receipts p ≡ true → world.delivered p ≡ true)
+two_phase_commit_preserves_receipts_until_unlink {first} {world} valid run is_comm =
+  let (vw, _, _) = always_valid valid run in
+  let ph : (world.crashes ≡ 0)
+           × (world.handled_gen ≡ None)
+           × (world.partial_seen ≡ None)
+           × (world.queue_live ≡ true)
+           × ((p : ℕ) → world.handled_plugins p ≡ false) =
+    subst (λ p. PhaseInvariant (record world { phase = p })) is_comm vw.6
+  in
+  (ph.0, ph.1, ph.2, ph.3, ph.4, vw.5)
+
+pub crash_before_unlink_prevents_duplicate_delivery
+  : {first world crashed restarted : World} (snap_end : ℕ) (continued : Bool) (p : ℕ)
+    → ValidWorld first
+    → Run first world
+    → world.phase ≡ CommittedAwaitingUnlink
+    → world.pending_receipts p ≡ true
+    → crashed ≡ record world { phase = Idle }
+    → restarted ≡ admit_world crashed true snap_end continued
+    → (crashed.delivered p ≡ true)
+      × (restarted.delivered p ≡ true)
+      × (deliver_decision_spec (restarted.delivered p) ≡ SkipDuplicate)
+crash_before_unlink_prevents_duplicate_delivery
+  {first} {world} {crashed} {restarted} snap_end continued p valid run is_comm has_pend eq_cr eq_re =
+  let (_, _, _, _, h_none, h_rec) = two_phase_commit_preserves_receipts_until_unlink valid run is_comm in
+  let d_world : world.delivered p ≡ true = h_rec p has_pend in
+  let d_cr : crashed.delivered p ≡ true = ap (λ w. w.delivered p) eq_cr ∙ d_world in
+  let h_cr : crashed.handled_plugins p ≡ false = ap (λ w. w.handled_plugins p) eq_cr ∙ h_none p in
+  let d_re : restarted.delivered p ≡ true =
+    ap (λ w. w.delivered p) eq_re ∙ grind only (d_cr, h_cr)
+  in
+  (d_cr, d_re, rw d_re refl)

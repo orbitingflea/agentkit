@@ -1,0 +1,311 @@
+from RattleGenerated.Prelude use
+    Bool, None, Option, Some, cond, eqb, false, true, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.batch.specs.Base use
+    admit_crash_count_spec, admit_keep_handled_spec, admit_keep_receipt_spec,
+    deliver_decision_spec, drop_talk_line_spec, next_partial_seen_spec,
+    save_bookmark_line_spec, scan_action_spec, snapshot_mark_seen_spec,
+    stateful_cursor_seen_spec, two_phase_finish_spec
+from Rattle.batch.types use
+    Admit, QuarantineDead, SaveAndClearReceipts, SaveKeepReceiptsThenUnlink, SendAndRecord
+
+pub data Phase : Type 0 where
+  Idle : Phase
+  Admitted : Phase
+  CommittedAwaitingUnlink : Phase
+  Quarantined : Phase
+
+abbrev pub PluginSet : Type 0
+PluginSet = ℕ → Bool
+
+abbrev pub empty_set : PluginSet
+empty_set _ = false
+
+abbrev pub add_plugin : PluginSet → ℕ → PluginSet
+add_plugin s p q = cond (eqb q p) true (s q)
+
+abbrev pub bool_and : Bool → Bool → Bool
+bool_and a b = cond a b false
+
+pub record World : Type 0 where
+  pub scheduled_stateful : Bool
+  pub max_tries : ℕ
+  pub transcript_end : ℕ
+  pub queue_live : Bool
+  pub batch_gen : ℕ
+  pub committed_line : ℕ
+  pub mark_line : ℕ
+  pub has_talk : Bool
+  pub partial_seen : Option ℕ
+  pub handled_plugins : PluginSet
+  pub handled_gen : Option ℕ
+  pub delivered : PluginSet
+  pub pending_receipts : PluginSet
+  pub crashes : ℕ
+  pub truly_seen_line : ℕ
+  pub phase : Phase
+  pub admitted_gen : ℕ
+  pub admitted_end : ℕ
+  pub admitted_read_from : ℕ
+  pub admitted_mark_seen : ℕ
+  pub admitted_old_crashes : ℕ
+  pub admitted_ran_turn : Bool
+  pub admitted_cursor_seen : ℕ
+
+abbrev pub opt_eq_nat : Option ℕ → ℕ → Bool
+opt_eq_nat opt g =
+  elim opt [
+    | None ↦ false
+    | Some h ↦ eqb h g
+  ]
+
+abbrev pub admit_read_from_of : World → Bool → ℕ
+admit_read_from_of world continued = cond continued world.committed_line 0
+
+abbrev pub admit_prior_crash_of : World → Bool
+admit_prior_crash_of world = cond (eqb world.crashes 0) false true
+
+abbrev pub admit_mark1_of : World → ℕ
+admit_mark1_of world =
+  cond (admit_prior_crash_of world)
+    (drop_talk_line_spec world.scheduled_stateful world.mark_line)
+    world.mark_line
+
+abbrev pub admit_covers_of : World → Bool → Bool
+admit_covers_of world continued =
+  cond continued (opt_eq_nat world.handled_gen world.batch_gen) false
+
+abbrev pub ground_keep_receipt : Bool → Bool → Bool → Bool
+ground_keep_receipt overlap covers was_handled =
+  cond overlap (cond covers true (cond was_handled false true)) false
+
+abbrev pub admit_world : World → Bool → ℕ → Bool → World
+admit_world world overlap_files snap_end continued =
+  let read_from : ℕ = admit_read_from_of world continued in
+  let prior_crash : Bool = admit_prior_crash_of world in
+  let mark1 : ℕ = admit_mark1_of world in
+  let talk1 : Bool = cond prior_crash false (cond continued world.has_talk false) in
+  let pt1 : Option ℕ =
+    cond prior_crash
+      (cond world.scheduled_stateful world.partial_seen None)
+      world.partial_seen
+  in
+  let covers : Bool = admit_covers_of world continued in
+  let keep_h : Bool = admit_keep_handled_spec overlap_files covers in
+  let mseen : ℕ = snapshot_mark_seen_spec mark1 read_from in
+  record world {
+    mark_line = mark1;
+    has_talk = talk1;
+    partial_seen = cond keep_h pt1 None;
+    handled_plugins = λ p. bool_and (world.handled_plugins p) keep_h;
+    handled_gen = cond keep_h world.handled_gen None;
+    delivered = λ p. bool_and (world.delivered p) (admit_keep_receipt_spec overlap_files covers (world.handled_plugins p));
+    pending_receipts = λ p. bool_and (world.pending_receipts p) (ground_keep_receipt overlap_files covers (world.handled_plugins p));
+    crashes = admit_crash_count_spec world.crashes;
+    phase = Admitted;
+    admitted_gen = world.batch_gen;
+    admitted_end = snap_end;
+    admitted_read_from = read_from;
+    admitted_mark_seen = mseen;
+    admitted_old_crashes = world.crashes;
+    admitted_ran_turn = false;
+    admitted_cursor_seen = mseen;
+  }
+
+abbrev pub run_turn_world : World → Bool → World
+run_turn_world world resume_talk =
+  let cur_seen : ℕ =
+    stateful_cursor_seen_spec
+      world.scheduled_stateful
+      resume_talk
+      world.admitted_mark_seen
+      world.admitted_read_from
+  in
+  record world {
+    admitted_ran_turn = true;
+    admitted_cursor_seen = cur_seen;
+    truly_seen_line =
+      cond world.scheduled_stateful
+        world.admitted_end
+        world.truly_seen_line;
+  }
+
+abbrev pub retain_world : World → Bool → Bool → World
+retain_world world clear_crashes drop_talk =
+  record world {
+    crashes = cond clear_crashes 0 world.admitted_old_crashes;
+    has_talk = cond drop_talk false world.has_talk;
+    mark_line =
+      cond drop_talk
+        (drop_talk_line_spec world.scheduled_stateful world.mark_line)
+        world.mark_line;
+    partial_seen =
+      cond drop_talk
+        (cond world.scheduled_stateful world.partial_seen None)
+        world.partial_seen;
+    phase = Idle;
+  }
+
+abbrev pub settle_partial_world : World → PluginSet → Bool → Bool → World
+settle_partial_world world handled_now next_has_talk clear_crashes =
+  record world {
+    handled_plugins = handled_now;
+    handled_gen = Some world.admitted_gen;
+    partial_seen =
+      cond world.admitted_ran_turn
+        (next_partial_seen_spec world.scheduled_stateful next_has_talk world.admitted_end)
+        world.partial_seen;
+    crashes = cond clear_crashes 0 world.admitted_old_crashes;
+    phase = Idle;
+  }
+
+abbrev pub settle_commit_world : World → Bool → Bool → Bool → World
+settle_commit_world world next_has_talk has_delivered clears_queue =
+  let next_line : ℕ =
+    save_bookmark_line_spec
+      world.scheduled_stateful
+      next_has_talk
+      world.admitted_ran_turn
+      world.partial_seen
+      world.admitted_end
+      world.admitted_mark_seen
+  in
+  cond clears_queue
+    (record world {
+      committed_line = world.admitted_end;
+      mark_line = next_line;
+      has_talk = next_has_talk;
+      partial_seen = None;
+      handled_plugins = empty_set;
+      handled_gen = None;
+      delivered =
+        elim (two_phase_finish_spec has_delivered true) [
+          | SaveKeepReceiptsThenUnlink ↦ world.delivered
+          | SaveAndClearReceipts ↦ empty_set
+        ];
+      crashes = 0;
+      phase = CommittedAwaitingUnlink;
+    })
+    (record world {
+      committed_line = world.admitted_end;
+      mark_line = next_line;
+      has_talk = next_has_talk;
+      partial_seen = None;
+      handled_plugins = empty_set;
+      handled_gen = None;
+      delivered = empty_set;
+      pending_receipts = empty_set;
+      crashes = 0;
+      phase = Idle;
+    })
+
+pub data Step (world after : World) : Type 0 where
+  append_or_coalesce :
+    (new_end : ℕ) (new_gen : ℕ)
+    → world.phase ≡ Idle
+    → world.transcript_end ≤ new_end
+    → after ≡ record world {
+        transcript_end = new_end;
+        queue_live = true;
+        batch_gen = new_gen;
+      }
+    → Step world after
+
+  scan_quarantine :
+    world.phase ≡ Idle
+    → world.queue_live ≡ true
+    → scan_action_spec world.crashes world.max_tries ≡ QuarantineDead
+    → after ≡ record world {
+        queue_live = false;
+        crashes = 0;
+        delivered = empty_set;
+        pending_receipts = empty_set;
+        handled_plugins = empty_set;
+        handled_gen = None;
+        partial_seen = None;
+        phase = Quarantined;
+      }
+    → Step world after
+
+  admit :
+    (overlap_files : Bool) (snap_end : ℕ) (continued : Bool)
+    → world.phase ≡ Idle
+    → world.queue_live ≡ true
+    → scan_action_spec world.crashes world.max_tries ≡ Admit
+    → world.crashes < world.max_tries
+    → admit_read_from_of world continued ≤ snap_end
+    → snap_end ≤ world.transcript_end
+    → after ≡ admit_world world overlap_files snap_end continued
+    → Step world after
+
+  admit_wait :
+    world.phase ≡ Admitted
+    → world.admitted_ran_turn ≡ false
+    → after ≡ record world {
+        crashes = world.admitted_old_crashes;
+        phase = Idle;
+      }
+    → Step world after
+
+  run_active_turn :
+    (resume_talk : Bool)
+    → world.phase ≡ Admitted
+    → world.truly_seen_line ≤ world.admitted_end
+    → after ≡ run_turn_world world resume_talk
+    → Step world after
+
+  deliver_post :
+    (plugin : ℕ)
+    → world.phase ≡ Admitted
+    → deliver_decision_spec (world.delivered plugin) ≡ SendAndRecord
+    → after ≡ record world {
+        delivered = add_plugin world.delivered plugin;
+        pending_receipts = add_plugin world.pending_receipts plugin;
+      }
+    → Step world after
+
+  crash_during_batch :
+    world.phase ≡ Admitted
+    → after ≡ record world {
+        phase = Idle;
+      }
+    → Step world after
+
+  retain :
+    (clear_crashes : Bool) (drop_talk : Bool)
+    → world.phase ≡ Admitted
+    → after ≡ retain_world world clear_crashes drop_talk
+    → Step world after
+
+  settle_partial :
+    (handled_now : PluginSet) (next_has_talk : Bool) (clear_crashes : Bool)
+    → world.phase ≡ Admitted
+    → after ≡ settle_partial_world world handled_now next_has_talk clear_crashes
+    → Step world after
+
+  settle_commit_phase1 :
+    (next_has_talk : Bool) (has_delivered : Bool) (clears_queue : Bool)
+    → world.phase ≡ Admitted
+    → (has_delivered ≡ false → (p : ℕ) → world.pending_receipts p ≡ false)
+    → after ≡ settle_commit_world world next_has_talk has_delivered clears_queue
+    → Step world after
+
+  crash_before_unlink :
+    world.phase ≡ CommittedAwaitingUnlink
+    → after ≡ record world {
+        phase = Idle;
+      }
+    → Step world after
+
+  finish_unlink_phase2 :
+    world.phase ≡ CommittedAwaitingUnlink
+    → after ≡ record world {
+        queue_live = false;
+        delivered = empty_set;
+        pending_receipts = empty_set;
+        phase = Idle;
+      }
+    → Step world after
+
+pub data Run (first : World) : World → Type 0 where
+  start : Run first first
+  next : {world after : World} → Run first world → Step world after → Run first after

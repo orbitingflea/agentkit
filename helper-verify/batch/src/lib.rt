@@ -1,0 +1,261 @@
+#![targets("x86_64-linux")]
+#![total]
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum DeliverAction {
+    SkipDuplicate,
+    SendAndRecord,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum ScanAction {
+    Admit,
+    QuarantineDead,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum FinishPlan {
+    SaveAndClearReceipts,
+    SaveKeepReceiptsThenUnlink,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct EncodedReceipt {
+    pub hash_depth: u64,
+    pub body: u64,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum DecodedReceipt {
+    Keyed { hash_depth: u64, body: u64 },
+    KeylessOrdinal,
+}
+
+/// Encode a post key into a receipt suffix `(hash_depth, body)`.
+/// Keyless ordinals occupy `hash_depth == 1` (`#<ordinal>`).
+/// Keyed posts without leading `#` use `hash_depth == 0`; keyed posts with `k >= 1`
+/// leading `#` characters shift to `hash_depth == k + 1` (`>= 2`).
+pub fn encode_receipt(is_keyed: bool, leading_hashes: u64, body: u64) -> EncodedReceipt
+    requires { leading_hashes < 18446744073709551615 }
+    ensures { result ≡ specs.encode_receipt_spec is_keyed leading_hashes body }
+{
+    if !is_keyed {
+        return EncodedReceipt {
+            hash_depth: 1,
+            body,
+        };
+    }
+    if leading_hashes == 0 {
+        EncodedReceipt {
+            hash_depth: 0,
+            body,
+        }
+    } else {
+        EncodedReceipt {
+            hash_depth: leading_hashes + 1,
+            body,
+        }
+    }
+}
+
+/// Decode a stored receipt suffix back to a keyed receipt or keyless ordinal marker.
+pub fn decode_receipt(encoded: EncodedReceipt) -> DecodedReceipt
+    ensures { result ≡ specs.decode_receipt_spec encoded }
+{
+    if encoded.hash_depth == 0 {
+        DecodedReceipt::Keyed {
+            hash_depth: 0,
+            body: encoded.body,
+        }
+    } else if encoded.hash_depth == 1 {
+        DecodedReceipt::KeylessOrdinal
+    } else {
+        DecodedReceipt::Keyed {
+            hash_depth: encoded.hash_depth - 1,
+            body: encoded.body,
+        }
+    }
+}
+
+/// Whether `admit()` keeps an existing `delivered` receipt for `plugin`.
+/// Clears all receipts when the queued file set no longer overlaps `delivered_for`.
+/// Drops receipts of plugins invalidated by `round_covers() == false`, while preserving
+/// unfinished delivery-retry receipts for plugins that were not in `handled_plugins`.
+pub fn admit_keep_receipt(
+    overlap_files: bool,
+    round_covers: bool,
+    plugin_was_handled: bool,
+) -> bool
+    ensures { result ≡ specs.admit_keep_receipt_spec overlap_files round_covers plugin_was_handled }
+{
+    if !overlap_files {
+        return false;
+    }
+    if !round_covers && plugin_was_handled {
+        return false;
+    }
+    true
+}
+
+/// Whether `admit()` keeps persisted `handled_*` / `partial_*` metadata.
+pub fn admit_keep_handled(overlap_files: bool, round_covers: bool) -> bool
+    ensures { result ≡ specs.admit_keep_handled_spec overlap_files round_covers }
+{
+    overlap_files && round_covers
+}
+
+/// Delivery deduplication decision for one post.
+pub fn deliver_decision(already_delivered: bool) -> DeliverAction
+    ensures { result ≡ specs.deliver_decision_spec already_delivered }
+{
+    if already_delivered {
+        DeliverAction::SkipDuplicate
+    } else {
+        DeliverAction::SendAndRecord
+    }
+}
+
+/// Snapshot `mark_seen = min(saved_line, read_from)` from `_transcript.py`.
+pub fn snapshot_mark_seen(saved_line: u64, read_from: u64) -> u64
+    ensures { result ≡ specs.snapshot_mark_seen_spec saved_line read_from }
+{
+    if saved_line <= read_from {
+        saved_line
+    } else {
+        read_from
+    }
+}
+
+/// Cursor `seen` line passed to `Batch.cursor()` in `_stateful.py`.
+/// A stateful `work_tokens` helper uses `mark_seen` even when `talk` rotated to `None`.
+pub fn stateful_cursor_seen(
+    scheduled: bool,
+    has_talk: bool,
+    mark_seen: u64,
+    read_from: u64,
+) -> u64
+    ensures { result ≡ specs.stateful_cursor_seen_spec scheduled has_talk mark_seen read_from }
+{
+    let _ = read_from;
+    if has_talk || scheduled {
+        mark_seen
+    } else {
+        0
+    }
+}
+
+/// Context-backfill floor requested in `_transcript.py` for a stateful helper.
+/// For `work_tokens`, any `saved_line < committed_line` (including `saved_line == 0`)
+/// requests context from `saved_line` so skipped rounds are never dropped.
+pub fn transcript_context_after(
+    scheduled: bool,
+    has_cursor: bool,
+    saved_line: u64,
+    committed_line: u64,
+) -> Option<u64>
+    ensures { result ≡ specs.transcript_context_after_spec scheduled has_cursor saved_line committed_line }
+{
+    if !scheduled {
+        return Some(0);
+    }
+    if has_cursor && saved_line < committed_line {
+        Some(saved_line)
+    } else {
+        None
+    }
+}
+
+/// `_drop_talk(state, reset_line=not scheduled_stateful)` watermark update.
+pub fn drop_talk_line(scheduled_stateful: bool, saved_line: u64) -> u64
+    ensures { result ≡ specs.drop_talk_line_spec scheduled_stateful saved_line }
+{
+    if scheduled_stateful {
+        saved_line
+    } else {
+        0
+    }
+}
+
+/// `partial_turn.seen` recorded in `Batch.settle()` when a turn ran.
+pub fn next_partial_seen(
+    scheduled_stateful: bool,
+    next_has_talk: bool,
+    end_seq: u64,
+) -> Option<u64>
+    ensures { result ≡ specs.next_partial_seen_spec scheduled_stateful next_has_talk end_seq }
+{
+    if next_has_talk || scheduled_stateful {
+        Some(end_seq)
+    } else {
+        None
+    }
+}
+
+/// `mark["line"]` committed by `Batch._save_bookmark()`.
+pub fn save_bookmark_line(
+    scheduled_stateful: bool,
+    next_has_talk: bool,
+    ran_turn: bool,
+    partial_seen: Option<u64>,
+    end_seq: u64,
+    mark_seen: u64,
+) -> u64
+    ensures {
+        result ≡ specs.save_bookmark_line_spec
+            scheduled_stateful
+            next_has_talk
+            ran_turn
+            partial_seen
+            end_seq
+            mark_seen
+    }
+{
+    if !scheduled_stateful && !next_has_talk {
+        return 0;
+    }
+    if ran_turn {
+        return end_seq;
+    }
+    match partial_seen {
+        Some(pt_end) => {
+            if pt_end == end_seq {
+                end_seq
+            } else if scheduled_stateful {
+                mark_seen
+            } else {
+                0
+            }
+        }
+        None => mark_seen,
+    }
+}
+
+/// `Root.scan()` crash quarantine check.
+pub fn scan_action(crashes: u64, max_tries: u64) -> ScanAction
+    ensures { result ≡ specs.scan_action_spec crashes max_tries }
+{
+    if crashes >= max_tries {
+        ScanAction::QuarantineDead
+    } else {
+        ScanAction::Admit
+    }
+}
+
+/// `admit()` crash checkpoint increment persisted before plugin/model work.
+pub fn admit_crash_count(old_crashes: u64) -> u64
+    requires { old_crashes < 18446744073709551615 }
+    ensures { result ≡ specs.admit_crash_count_spec old_crashes }
+{
+    old_crashes + 1
+}
+
+/// `_finish_files()` two-phase commit plan.
+pub fn two_phase_finish(has_delivered: bool, clears_queue: bool) -> FinishPlan
+    ensures { result ≡ specs.two_phase_finish_spec has_delivered clears_queue }
+{
+    if clears_queue && has_delivered {
+        FinishPlan::SaveKeepReceiptsThenUnlink
+    } else {
+        FinishPlan::SaveAndClearReceipts
+    }
+}

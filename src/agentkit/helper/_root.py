@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import secrets
 import stat
 import time
 from collections.abc import Generator
@@ -153,6 +154,15 @@ def _archive_file(src: Path, archive_dir: Path) -> None:
         return
     archive_dir.mkdir(parents=True, exist_ok=True)
     os.replace(src, archive_dir / src.name)
+
+
+def _restore_missing_file(src: Path, dst: Path) -> None:
+    try:
+        os.link(src, dst)
+    except OSError:
+        return
+    with suppress(OSError):
+        src.unlink(missing_ok=True)
 
 
 @dataclass(slots=True)
@@ -361,7 +371,7 @@ class Root:
 
     def _inspect(self, now: float, root_mtime: float | None = None) -> _Sweep | None:
         result = _Sweep()
-        fresh_dead = False
+        keep = False
         state = queue = None
 
         def expired(entry: os.DirEntry[str], ttl: int) -> bool:
@@ -379,8 +389,15 @@ class Root:
                         if not entry.is_dir(follow_symlinks=False):
                             return None
                         queue = entry
-                    elif entry.name.endswith(".tmp") and expired(entry, TMP_PRUNE_S):
-                        result.remove.append(Path(entry.path))
+                    elif entry.name in ("lock", "worker.log"):
+                        continue
+                    elif entry.name.endswith(".tmp"):
+                        if expired(entry, TMP_PRUNE_S):
+                            result.remove.append(Path(entry.path))
+                        else:
+                            keep = True
+                    else:
+                        keep = True
             if queue:
                 with os.scandir(queue.path) as entries:
                     for entry in entries:
@@ -390,12 +407,15 @@ class Root:
                             if expired(entry, DEAD_PRUNE_S):
                                 result.dead.append(Path(entry.path))
                             else:
-                                fresh_dead = True
-                        elif entry.name.endswith(".tmp") and expired(
-                            entry, TMP_PRUNE_S
-                        ):
-                            result.remove.append(Path(entry.path))
-            if not result.queued and not fresh_dead:
+                                keep = True
+                        elif entry.name.endswith(".tmp"):
+                            if expired(entry, TMP_PRUNE_S):
+                                result.remove.append(Path(entry.path))
+                            else:
+                                keep = True
+                        else:
+                            keep = True
+            if not result.queued and not keep:
                 if state:
                     root_mtime = state.stat(follow_symlinks=False).st_mtime
                 elif root_mtime is None:
@@ -404,6 +424,27 @@ class Root:
         except OSError:
             return None
         return result
+
+    def _restore_staging(self, staging: Path) -> None:
+        try:
+            os.rename(staging, self.path)
+            return
+        except OSError:
+            pass
+        staging_queue = staging / "queue"
+        if staging_queue.is_dir() and not staging_queue.is_symlink():
+            with suppress(OSError):
+                self.queue.mkdir(parents=True, exist_ok=True)
+                with os.scandir(staging_queue) as entries:
+                    for entry in entries:
+                        with suppress(OSError):
+                            os.replace(entry.path, self.queue / entry.name)
+                os.rmdir(staging_queue)
+        for name in ("state.json", "worker.log"):
+            _restore_missing_file(staging / name, self.path / name)
+        with suppress(OSError):
+            (staging / "lock").unlink(missing_ok=True)
+            os.rmdir(staging)
 
     def sweep(self, now: float) -> bool:
         """Report pending work. Only cleanup candidates need a locked second look."""
@@ -442,13 +483,30 @@ class Root:
             archive_dir = (
                 self.state_root / "archive" / day / self.path.parent.name / self.helper
             )
+            staging = (
+                self.path.parent
+                / f".{self.helper}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+            )
             with suppress(OSError):
                 for entry in found.dead:
                     _archive_file(entry, archive_dir)
                 with suppress(FileNotFoundError):
                     os.rmdir(self.queue)
-                _archive_file(self.state_path, archive_dir)
-                _archive_file(self.worker_log, archive_dir)
-                self.lock_path.unlink(missing_ok=True)
-                os.rmdir(self.path)
+                os.rename(self.path, staging)
+                try:
+                    with os.scandir(staging) as entries:
+                        unexpected = any(
+                            e.name not in ("state.json", "worker.log", "lock")
+                            for e in entries
+                        )
+                except OSError:
+                    self._restore_staging(staging)
+                    return
+                if unexpected:
+                    self._restore_staging(staging)
+                    return
+                _archive_file(staging / "state.json", archive_dir)
+                _archive_file(staging / "worker.log", archive_dir)
+                (staging / "lock").unlink(missing_ok=True)
+                os.rmdir(staging)
                 os.rmdir(self.path.parent)
