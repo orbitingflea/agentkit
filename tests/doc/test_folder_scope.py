@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from agentkit.doc import DocError, RepoConfig
+from agentkit.doc._git import resolve_repo_folder
+from tests.doc.conftest import commit as _commit
+from tests.doc.conftest import git as _git
+from tests.doc.conftest import init_repo as _init_repo
+
+
+def test_resolve_repo_folder_gitignore_markdown_probes(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "app"
+    _init_repo(repo_dir)
+    _commit(repo_dir, "docs/index.md", "docs\n", "init")
+    for rel in ("docs/gen/sub", "docs/inner", "docs/md_only", "docs/single"):
+        (repo_dir / rel).mkdir(parents=True)
+    (repo_dir / ".gitignore").write_text(
+        "docs/gen/*\n!docs/gen/*.md\ndocs/md_only/*.md\ndocs/single/a.md\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "docs/inner/.gitignore").write_text("*\n!*.md\n", encoding="utf-8")
+    repo = RepoConfig(name="app", path=repo_dir, subdir="docs")
+
+    for allowed in ("docs/gen", "docs/inner", "docs/single"):
+        assert resolve_repo_folder(repo, allowed) == allowed
+    for rejected in ("docs/gen/sub", "docs/md_only"):
+        with pytest.raises(DocError, match="is ignored"):
+            resolve_repo_folder(repo, rejected)
+
+    root_repo = tmp_path / "root_ignored"
+    _init_repo(root_repo)
+    (root_repo / ".gitignore").write_text("*.md\n", encoding="utf-8")
+    with pytest.raises(DocError, match="is ignored"):
+        resolve_repo_folder(RepoConfig(name="root", path=root_repo), ".")
+    (root_repo / ".gitignore").write_text("*.md\n!README.md\n", encoding="utf-8")
+    assert resolve_repo_folder(RepoConfig(name="root", path=root_repo), ".") == "."
+    with pytest.raises(DocError, match="is ignored"):
+        resolve_repo_folder(
+            RepoConfig(name="root", path=root_repo, ignore=("**/README.md",)), "."
+        )
+
+
+def test_resolve_repo_folder_rejects_submodules_and_nested_repos(
+    tmp_path: Path,
+) -> None:
+    sub_src = tmp_path / "sub_src"
+    _init_repo(sub_src)
+    _commit(sub_src, "k/page.md", "sub\n", "init sub")
+
+    repo_dir = tmp_path / "app"
+    _init_repo(repo_dir)
+    _commit(repo_dir, "docs/index.md", "docs\n", "init")
+    _git(
+        repo_dir,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(sub_src),
+        "docs/sm",
+    )
+    _git(repo_dir, "commit", "-q", "-m", "add submodule")
+    nested = repo_dir / "docs/nested"
+    _init_repo(nested)
+    (nested / "k").mkdir()
+    (nested / "k/page.md").write_text("nested\n", encoding="utf-8")
+
+    repo = RepoConfig(name="app", path=repo_dir, subdir="docs")
+    for folder in ("docs/sm", "docs/sm/k", "docs/nested", "docs/nested/k"):
+        with pytest.raises(DocError):
+            resolve_repo_folder(repo, folder)
+
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", str(repo_dir), str(clone)],
+        stdin=subprocess.DEVNULL,
+        check=True,
+    )
+    (clone / "docs/sm/k").mkdir(parents=True)
+    cloned_repo = RepoConfig(name="app", path=clone, subdir="docs")
+    for folder in ("docs/sm", "docs/sm/k"):
+        with pytest.raises(DocError):
+            resolve_repo_folder(cloned_repo, folder)
+
+
+def test_resolve_repo_folder_matches_all_markdown_globs(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "app"
+    _init_repo(repo_dir)
+    _commit(repo_dir, "docs/index.md", "docs\n", "init")
+    (repo_dir / "docs/gen/sub").mkdir(parents=True)
+
+    for patterns in (
+        ("docs/gen/*.*",),
+        ("docs/gen/**.md",),
+        ("docs/gen/?*.md",),
+        ("docs/gen/*.m*",),
+        ("docs/gen/*.??",),
+        ("docs/gen/?.md", "docs/gen/??*.md"),
+    ):
+        repo = RepoConfig(name="app", path=repo_dir, subdir="docs", ignore=patterns)
+        with pytest.raises(DocError, match="is ignored"):
+            resolve_repo_folder(repo, "docs/gen")
+        assert resolve_repo_folder(repo, "docs/gen/sub") == "docs/gen/sub"
+
+    for pattern in (
+        "docs/gen/a*.md",
+        "docs/gen/?.md",
+        "docs/gen/??*.md",
+        "docs/gen/[a-z]*.md",
+        "docs/gen/[0-9]*.md",
+        "docs/gen/[a-z0-9]*.md",
+    ):
+        repo = RepoConfig(name="app", path=repo_dir, subdir="docs", ignore=(pattern,))
+        assert resolve_repo_folder(repo, "docs/gen") == "docs/gen"

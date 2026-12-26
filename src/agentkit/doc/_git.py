@@ -15,7 +15,7 @@ from agentkit.doc._state import DocState, RepoState, normalize_folder, parse_iso
 
 _MAX_COMMIT_LIST = 50
 _MAX_UNTRACKED_BYTES = 131_072
-_PROBE_MARKDOWN_NAMES = ("agentkitprobe.md", "0.md")
+_PROBE_MARKDOWN_NAMES = ("agentkitprobe.md", "0.md", "README.md", "index.md")
 _GIT_ENV_STRIP = frozenset(
     {
         "GIT_DIR",
@@ -312,9 +312,13 @@ def _glob_parts_match(path: tuple[str, ...], pat: tuple[str, ...]) -> bool:
     return len(path) in states
 
 
-def _matches_ignore(resolved: str, patterns: tuple[str, ...]) -> bool:
+def _matches_ignore(
+    resolved: str, patterns: tuple[str, ...], probes: Sequence[str]
+) -> bool:
+    if not probes:
+        return True
     parts = () if resolved == "." else PurePosixPath(resolved).parts
-    probes = tuple((*parts, name) for name in _PROBE_MARKDOWN_NAMES)
+    remaining = {(*parts, name) for name in probes}
     for raw in patterns:
         if not any(ch in raw for ch in "*?["):
             base = () if raw.rstrip("/") in ("", ".") else PurePosixPath(raw).parts
@@ -324,12 +328,14 @@ def _matches_ignore(resolved: str, patterns: tuple[str, ...]) -> bool:
         if raw.endswith("/"):
             continue
         pat_parts = tuple(p for p in raw.split("/") if p not in ("", "."))
-        if pat_parts and all(_glob_parts_match(probe, pat_parts) for probe in probes):
-            return True
+        if pat_parts:
+            remaining = {p for p in remaining if not _glob_parts_match(p, pat_parts)}
+            if not remaining:
+                return True
     return False
 
 
-def _is_gitignored(root: Path, resolved: str) -> bool:
+def _gitignored_probes(root: Path, resolved: str) -> set[str]:
     prefix = "" if resolved == "." else f"{resolved}/"
     probes = tuple(f"{prefix}{name}" for name in _PROBE_MARKDOWN_NAMES)
     proc = _run_git(
@@ -342,9 +348,13 @@ def _is_gitignored(root: Path, resolved: str) -> bool:
         detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
         raise DocError(f"git check-ignore failed in {root}: {detail}")
     if proc.returncode == 1:
-        return False
+        return set()
     ignored = {item for item in proc.stdout.split("\0") if item}
-    return set(probes).issubset(ignored)
+    return {
+        name
+        for name, path in zip(_PROBE_MARKDOWN_NAMES, probes, strict=True)
+        if path in ignored
+    }
 
 
 def _in_same_git_repo(root: Path, resolved: str) -> bool:
@@ -355,7 +365,9 @@ def _in_same_git_repo(root: Path, resolved: str) -> bool:
 
 
 def _is_folder_ignored(root: Path, resolved: str, ignore: tuple[str, ...]) -> bool:
-    return _is_gitignored(root, resolved) or _matches_ignore(resolved, ignore)
+    gitignored = _gitignored_probes(root, resolved)
+    remaining = tuple(name for name in _PROBE_MARKDOWN_NAMES if name not in gitignored)
+    return _matches_ignore(resolved, ignore, remaining)
 
 
 def resolve_repo_folder(repo: RepoConfig, folder: str) -> str:
