@@ -220,16 +220,8 @@ def replay_session(
         plan = plan_replay(
             snapshot,
             session_id=session,
-            injected={
-                k: v
-                for k, v in state.injected.items()
-                if pool_for_item_id(k) in loaded_pools
-            },
-            read_map={
-                k: v
-                for k, v in state.read.items()
-                if pool_for_item_id(k) in loaded_pools
-            },
+            injected=state.injected,
+            read_map=state.read,
             host_config=host_config,
         )
         state.reset_after_replay(
