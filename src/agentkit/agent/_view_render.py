@@ -8,7 +8,6 @@ from typing import Any
 
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._view_decode import filter_session_events
-from agentkit.agent._view_text import compact_text
 from agentkit.agent._view_types import (
     SessionEvent,
     SessionEventKind,
@@ -73,6 +72,15 @@ _TEXT_LABELS: Mapping[SessionEventKind, str] = {
     "notice": "Notice",
     "control": "Control",
 }
+
+
+def compact_text(text: str, limit: int) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= limit:
+        return cleaned
+    if limit <= 1:
+        return cleaned[:limit]
+    return cleaned[: limit - 1].rstrip() + "…"
 
 
 def _format_arg_value(key: str | None, value: Any, *, is_file_tool: bool) -> str:

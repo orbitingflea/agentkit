@@ -103,10 +103,6 @@ def validate_archive_inputs(
     _cache_limit()
 
 
-def _load_host_archive_config(path: Path | None) -> dict[str, object]:
-    return {} if path is None else load_host_config_section("transcriptArchive", path)
-
-
 def resolve_archive_config(
     *,
     archive_dir: Path | str | None = None,
@@ -130,7 +126,9 @@ def resolve_archive_config(
     if root is not None and index is None:
         return ArchiveConfig(archive_dir=root)
     path = default_host_config_path()
-    raw_archive = _load_host_archive_config(path)
+    raw_archive = (
+        {} if path is None else load_host_config_section("transcriptArchive", path)
+    )
 
     def _field(name: str) -> Path | None:
         val = raw_archive.get(name)

@@ -30,7 +30,6 @@ from agentkit.agent._view_archive_config import (
 from agentkit.agent._view_archive_index import read_index
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_chat import READER_TEMPLATES
-from agentkit.agent._view_render import render_session_view
 from agentkit.agent._view_snapshot import make_t3_view, read_file_session_view
 from agentkit.agent._view_types import (
     SessionSourceKind,
@@ -42,8 +41,6 @@ from agentkit.agent._view_types import (
 )
 
 DEFAULT_T3_TIMEOUT_SECONDS = 60.0
-
-__all__ = ["DEFAULT_T3_TIMEOUT_SECONDS", "read_session_view", "render_session_view"]
 
 
 def _resolve_t3_base_dir(base_dir: Path | str | None) -> str | None:

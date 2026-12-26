@@ -207,6 +207,8 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _looks_like_path(target: str) -> bool:
+    if not target:
+        return False
     if "/" in target or "\\" in target or target.startswith("."):
         return True
     if target.endswith((".jsonl", ".ndjson")):
@@ -309,6 +311,8 @@ def _view(args: argparse.Namespace) -> int:
         path: Path | None = args.path
         thread_id: str | None = args.thread
         if args.target is not None:
+            if not args.target:
+                raise agentkit.agent.ConfigError("target must be non-empty")
             if _looks_like_path(args.target):
                 path = Path(args.target)
             else:

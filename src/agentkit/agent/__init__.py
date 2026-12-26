@@ -104,7 +104,7 @@ from agentkit.agent._types import (
     Workspace,
     WorkspaceKind,
 )
-from agentkit.agent._view import read_session_view, render_session_view
+from agentkit.agent._view import read_session_view
 from agentkit.agent._view_archive_dir import KNOWN_PROVIDERS
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_decode import (
@@ -112,6 +112,7 @@ from agentkit.agent._view_decode import (
     estimate_event_work_tokens,
     filter_session_events,
 )
+from agentkit.agent._view_render import render_session_view
 from agentkit.agent._view_snapshot import (
     decode_jsonl_session_view,
     decode_t3_session_view,

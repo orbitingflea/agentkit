@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -15,13 +14,9 @@ from agentkit.agent._allowlist import (
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._parse import sanitize_session_id
 from agentkit.agent._types import FULL_TOOLS, AllowlistTools, Tools
+from agentkit.agent._view_archive_config import UUID_RE
 
 _AGY_READONLY_SETTINGS = '{"permissions":{"deny":["write_file(*)","command(*)"]}}'
-
-# Codex treats non-UUID resume tokens as thread names and silently starts a new thread.
-_UUID_RE = re.compile(
-    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
-)
 
 
 class InvalidResumeError(ConfigError):
@@ -130,7 +125,8 @@ def _build_argv(
                 argv.append("--ephemeral")
         argv += extra_args
         if clean_resume is not None:
-            if not _UUID_RE.fullmatch(clean_resume):
+            # Codex treats non-UUID resume tokens as thread names and silently starts a new thread.
+            if not UUID_RE.fullmatch(clean_resume):
                 raise InvalidResumeError(
                     f"codex resume_id must be a UUID: {clean_resume!r}"
                 )
