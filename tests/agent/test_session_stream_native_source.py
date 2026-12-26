@@ -10,14 +10,17 @@ from archive_helpers import file_locator as _locator
 from fake_t3 import serve_t3
 from fakes import write_text as _write
 
-from agentkit._source_hash import parse_source_locator
+from agentkit._source_hash import file_header_hash8, parse_source_locator
 from agentkit.agent import (
     FileSessionTarget,
     iter_native_transcripts,
     resolve_session_source_excerpt,
 )
 from agentkit.agent._proc import ProcOutcome
-from agentkit.agent._session_stream_file import iter_transcript_paths
+from agentkit.agent._session_stream_file import (
+    find_transcript_candidates,
+    iter_transcript_paths,
+)
 from agentkit.memory import DEFAULT_TRANSCRIPT_ROOTS, resolve_source
 from agentkit.memory._config import default_transcript_roots
 
@@ -307,3 +310,119 @@ def test_range_over_an_unfinished_item_with_more_pages_is_unfinalized(
     )
     assert resolved.found is False
     assert resolved.reason == "source_unfinalized"
+
+
+def test_find_transcript_candidates_defers_realpath_and_dedups_overlapping_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_root = tmp_path / "real"
+    for idx in range(5):
+        _write(
+            real_root / f"noise-{idx}.jsonl",
+            f'{{"role":"user","content":"noise-{idx}"}}\n'
+            f'{{"role":"assistant","content":"other-{idx}"}}\n',
+        )
+    target_text = (
+        '{"role":"user","content":"target-hdr"}\n'
+        '{"role":"assistant","content":"target-rule"}\n'
+    )
+    target = _write(real_root / "sub" / f"{UID}.jsonl", target_text)
+    target_hash = file_header_hash8(target)
+
+    linked_root = tmp_path / "linked"
+    linked_root.symlink_to(real_root)
+    roots = (linked_root, real_root, real_root / "sub")
+
+    realpath_calls: list[Path] = []
+    orig_realpath = os.path.realpath
+
+    def _track_realpath(path: Any, *args: Any, **kwargs: Any) -> str:
+        realpath_calls.append(Path(os.fspath(path)))
+        return orig_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", _track_realpath)
+    candidates = find_transcript_candidates(roots, target_hash)
+    assert candidates == [linked_root / "sub" / f"{UID}.jsonl"]
+    assert all(path.name == f"{UID}.jsonl" for path in realpath_calls)
+    assert len(realpath_calls) == 3
+
+    loc = _locator(target_text, 2, session_id=UID)
+    resolved = resolve_session_source_excerpt(
+        parse_source_locator(loc), transcript_roots=roots
+    )
+    assert resolved.found is True
+    assert resolved.resolved_path == str(linked_root / "sub" / f"{UID}.jsonl")
+    assert resolved.excerpt == '{"role":"assistant","content":"target-rule"}'
+
+
+def test_find_transcript_candidates_keeps_hardlinks_skips_file_symlinks_and_flags_ambiguous(
+    tmp_path: Path,
+) -> None:
+    hard_root = tmp_path / "hard"
+    text = (
+        '{"role":"user","content":"hard-hdr"}\n'
+        '{"role":"assistant","content":"hard-rule"}\n'
+    )
+    primary = _write(hard_root / "a" / f"{UID}.jsonl", text)
+    mirror_dir = hard_root / "b"
+    mirror_dir.mkdir(parents=True)
+    hardlink = mirror_dir / f"{UID}-copy.jsonl"
+    os.link(primary, hardlink)
+    sym_dir = hard_root / "c"
+    sym_dir.mkdir(parents=True)
+    (sym_dir / f"{UID}-sym.jsonl").symlink_to(primary)
+
+    h8 = file_header_hash8(primary)
+    assert find_transcript_candidates((hard_root,), h8) == [primary, hardlink]
+    loc = _locator(text, 2, session_id=UID)
+    resolved = resolve_session_source_excerpt(
+        parse_source_locator(loc), transcript_roots=(hard_root,)
+    )
+    assert resolved.found is True
+    assert resolved.excerpt == '{"role":"assistant","content":"hard-rule"}'
+
+    ambig_root = tmp_path / "ambig"
+    pad_header = "H" * 4096 + "\n"
+    first = _write(ambig_root / "one.jsonl", pad_header + "alpha-line\n")
+    _write(ambig_root / "two.jsonl", pad_header + "beta-line\n")
+    ambig_sym = tmp_path / "ambig-sym"
+    ambig_sym.symlink_to(ambig_root)
+
+    ambig_h8 = file_header_hash8(first)
+    assert find_transcript_candidates((ambig_sym, ambig_root), ambig_h8) == [
+        ambig_sym / "one.jsonl",
+        ambig_sym / "two.jsonl",
+    ]
+    ambig_loc = _locator(pad_header + "alpha-line\n", 2, session_id=UID_SUB)
+    ambig = resolve_session_source_excerpt(
+        parse_source_locator(ambig_loc), transcript_roots=(ambig_sym, ambig_root)
+    )
+    assert ambig.found is False
+    assert ambig.reason == "ambiguous_source"
+
+
+def test_find_transcript_candidates_handles_unreadable_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_root = tmp_path / "real"
+    text = (
+        '{"role":"user","content":"alias-hdr"}\n'
+        '{"role":"assistant","content":"alias-rule"}\n'
+    )
+    target = _write(real_root / f"{UID}.jsonl", text)
+    unreadable = _write(real_root / "unreadable.jsonl", "unreadable\n")
+    alias_root = tmp_path / "alias"
+    alias_root.symlink_to(real_root)
+    target_hash = file_header_hash8(target)
+
+    orig_hash = file_header_hash8
+
+    def _flaky_hash(path: Path) -> str:
+        if path.name == unreadable.name or path == alias_root / target.name:
+            raise PermissionError(path)
+        return orig_hash(path)
+
+    monkeypatch.setattr(
+        "agentkit.agent._session_stream_file.file_header_hash8", _flaky_hash
+    )
+    assert find_transcript_candidates((alias_root, real_root), target_hash) == [target]

@@ -273,15 +273,16 @@ def find_transcript_candidates(
     seen: set[str] = set()
     matches: list[Path] = []
     for fpath in iter_transcript_paths(transcript_roots):
+        try:
+            if file_header_hash8(fpath) != file_hash8:
+                continue
+        except OSError:
+            continue
         real = os.path.realpath(fpath)
         if real in seen:
             continue
         seen.add(real)
-        try:
-            if file_header_hash8(fpath) == file_hash8:
-                matches.append(fpath)
-        except OSError:
-            continue
+        matches.append(fpath)
     return matches
 
 
