@@ -7,6 +7,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import pytest
 from support.discord_harness import FakeClient, FakeUser
 from support.discord_voice_harness import FakeVoice, FakeVoiceChannel, VoiceGuild
 
@@ -101,26 +102,8 @@ def test_listens_again_after_the_receiver_stops() -> None:
     in_call(scenario)
 
 
-def test_stops_listening_at_once_when_moved_during_a_slow_end_of_turn_check() -> None:
-    checking, answer = threading.Event(), threading.Event()
-
-    def slow_check(_wav: bytes) -> bool:
-        checking.set()
-        return answer.wait(5)
-
-    async def scenario(call: Call, _task: asyncio.Task[None]) -> None:
-        call.voice.say(call.alice)
-        call.now += 1.0
-        await until(checking.is_set)
-        call.voice.channel = FakeVoiceChannel(FakeClient(), call.guild, "private")
-        await until(lambda: not call.voice.is_listening())
-        answer.set()
-
-    call = in_call(scenario, slow_check)
-    assert [clip.speaker_id for clip in call.clips] == [str(call.alice.id)]
-
-
-def test_stopping_during_a_slow_end_of_turn_check_keeps_every_clip() -> None:
+@pytest.mark.parametrize("ending", ["moved", "cancelled"])
+def test_a_slow_end_of_turn_check_holds_back_no_clip_and_no_ending(ending: str) -> None:
     checking, answer = threading.Event(), threading.Event()
     bob = FakeUser("Bob")
 
@@ -131,18 +114,20 @@ def test_stopping_during_a_slow_end_of_turn_check_keeps_every_clip() -> None:
     async def scenario(call: Call, task: asyncio.Task[None]) -> None:
         call.voice.say(call.alice)
         call.now += 1.0
+        await until(checking.is_set)
         call.voice.say(bob)
         call.now += 1.0
-        await until(checking.is_set)
-        task.cancel()
-        await asyncio.sleep(0.05)
-        assert not task.done()
+        await until(lambda: [c.speaker_id for c in call.clips] == [str(call.alice.id)])
+        if ending == "moved":
+            call.voice.channel = FakeVoiceChannel(FakeClient(), call.guild, "private")
+        else:
+            task.cancel()
+        await until(task.done)
+        assert not call.voice.is_listening()
+        assert [c.speaker_id for c in call.clips] == [str(call.alice.id), str(bob.id)]
         answer.set()
 
-    call = in_call(scenario, slow_check)
-    assert sorted(clip.speaker_id for clip in call.clips) == sorted(
-        [str(call.alice.id), str(bob.id)]
-    )
+    assert len(in_call(scenario, slow_check).clips) == 2
 
 
 def feed(items: list[Callable[[], Any]], dispatch: Callable[[Any], None]) -> list[str]:

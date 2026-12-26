@@ -329,7 +329,12 @@ class MeetingAdapter:
 
     def tick(self, now: float | None = None) -> None:
         """Advance silence timers on all active meetings and dispatch emitted clips."""
-        self._store_from_all(lambda segmenter: segmenter.tick(now=now))
+
+        def take(segmenter: MultiSpeakerSegmenter) -> list[AudioClip]:
+            segmenter.check_turn_endpoints(now=now)
+            return segmenter.tick(now=now)
+
+        self._store_from_all(take)
 
     def flush_all(self) -> None:
         """Flush buffered audio across all active meetings on shutdown."""

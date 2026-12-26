@@ -115,31 +115,30 @@ def test_turn_endpoint_commits_on_short_pause_and_holds_on_false() -> None:
 
     seg = MultiSpeakerSegmenter(config=cfg, turn_endpoint_fn=probe)
     assert seg.push_pcm16("u1", tone(0.4), now=1.0) == []
+    seg.check_turn_endpoints(now=1.35)
     assert seg.tick(now=1.35) == []
     assert len(seen_durations) == 1
+    seg.check_turn_endpoints(now=1.5)
     assert seg.tick(now=1.5) == []
     assert len(seen_durations) == 1
 
     assert seg.push_pcm16("u1", tone(0.4), now=1.6) == []
+    seg.check_turn_endpoints(now=1.95)
     clips = seg.tick(now=1.95)
     assert len(clips) == 1
     assert clips[0].kind == "final"
     assert len(seen_durations) == 2
 
 
-def test_audio_intake_never_waits_for_the_turn_endpoint() -> None:
-    checked: list[bytes] = []
-
-    def ends_turn(wav: bytes) -> bool:
-        checked.append(wav)
+def test_speech_during_the_turn_endpoint_check_keeps_the_turn_open() -> None:
+    def talks_on(_wav: bytes) -> bool:
+        assert seg.push_pcm16("u1", tone(0.4), now=2.0) == []
         return True
 
-    seg = MultiSpeakerSegmenter(turn_endpoint_fn=ends_turn)
+    seg = MultiSpeakerSegmenter(turn_endpoint_fn=talks_on)
     assert seg.push_pcm16("u1", tone(0.4), now=1.0) == []
-    assert seg.push_pcm16("u1", silence(1.0), now=2.0) == []
-    assert checked == []
-    assert [clip.kind for clip in seg.tick(now=2.0)] == ["final"]
-    assert len(checked) == 1
+    seg.check_turn_endpoints(now=1.7)
+    assert seg.tick(now=2.1) == []
 
 
 def test_turn_endpoint_error_falls_back_to_silence_commit() -> None:
@@ -156,6 +155,7 @@ def test_turn_endpoint_error_falls_back_to_silence_commit() -> None:
 
     seg = MultiSpeakerSegmenter(config=cfg, turn_endpoint_fn=broken)
     assert seg.push_pcm16("u1", tone(0.4), now=1.0) == []
+    seg.check_turn_endpoints(now=1.35)
     assert seg.tick(now=1.35) == []
     clips = seg.tick(now=1.85)
     assert len(clips) == 1
