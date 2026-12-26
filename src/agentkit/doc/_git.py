@@ -15,6 +15,7 @@ from agentkit.doc._state import DocState, RepoState, normalize_folder, parse_iso
 
 _MAX_COMMIT_LIST = 50
 _MAX_UNTRACKED_BYTES = 131_072
+_PROBE_MARKDOWN_NAMES = ("agentkitprobe.md", "0.md")
 _GIT_ENV_STRIP = frozenset(
     {
         "GIT_DIR",
@@ -71,11 +72,16 @@ def _git_env() -> dict[str, str]:
 
 
 def _run_git(
-    repo_path: Path, args: Sequence[str], *, check: bool = True
+    repo_path: Path,
+    args: Sequence[str],
+    *,
+    check: bool = True,
+    stdin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         ["git", "-C", str(repo_path), *args],
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if stdin is None else None,
+        input=stdin,
         env=_git_env(),
         capture_output=True,
         text=True,
@@ -308,6 +314,7 @@ def _glob_parts_match(path: tuple[str, ...], pat: tuple[str, ...]) -> bool:
 
 def _matches_ignore(resolved: str, patterns: tuple[str, ...]) -> bool:
     parts = () if resolved == "." else PurePosixPath(resolved).parts
+    probes = tuple((*parts, name) for name in _PROBE_MARKDOWN_NAMES)
     for raw in patterns:
         if not any(ch in raw for ch in "*?["):
             base = () if raw.rstrip("/") in ("", ".") else PurePosixPath(raw).parts
@@ -317,27 +324,38 @@ def _matches_ignore(resolved: str, patterns: tuple[str, ...]) -> bool:
         if raw.endswith("/"):
             continue
         pat_parts = tuple(p for p in raw.split("/") if p not in ("", "."))
-        if (
-            pat_parts
-            and pat_parts[-1] in ("*", "**", "*.md")
-            and _glob_parts_match((*parts, ".md"), pat_parts)
-        ):
+        if pat_parts and all(_glob_parts_match(probe, pat_parts) for probe in probes):
             return True
     return False
 
 
-def _is_folder_ignored(root: Path, resolved: str, ignore: tuple[str, ...]) -> bool:
-    if (
-        resolved != "."
-        and _run_git(
-            root,
-            ["check-ignore", "-q", "--no-index", "--", f"{resolved}/"],
-            check=False,
-        ).returncode
-        == 0
-    ):
+def _is_gitignored(root: Path, resolved: str) -> bool:
+    prefix = "" if resolved == "." else f"{resolved}/"
+    probes = tuple(f"{prefix}{name}" for name in _PROBE_MARKDOWN_NAMES)
+    proc = _run_git(
+        root,
+        ["check-ignore", "-z", "--stdin"],
+        check=False,
+        stdin="\0".join(probes) + "\0",
+    )
+    if proc.returncode not in (0, 1):
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        raise DocError(f"git check-ignore failed in {root}: {detail}")
+    if proc.returncode == 1:
+        return False
+    ignored = {item for item in proc.stdout.split("\0") if item}
+    return set(probes).issubset(ignored)
+
+
+def _in_same_git_repo(root: Path, resolved: str) -> bool:
+    if resolved == ".":
         return True
-    return _matches_ignore(resolved, ignore)
+    proc = _run_git(root / resolved, ["rev-parse", "--show-toplevel"], check=False)
+    return proc.returncode == 0 and Path(proc.stdout.strip()).resolve() == root
+
+
+def _is_folder_ignored(root: Path, resolved: str, ignore: tuple[str, ...]) -> bool:
+    return _is_gitignored(root, resolved) or _matches_ignore(resolved, ignore)
 
 
 def resolve_repo_folder(repo: RepoConfig, folder: str) -> str:
@@ -348,10 +366,11 @@ def resolve_repo_folder(repo: RepoConfig, folder: str) -> str:
         raise DocError(f"folder {resolved!r} is outside subdir {subdir!r}")
     if _is_hidden(resolved, subdir):
         raise DocError(f"folder {resolved!r} is hidden")
-    if resolved not in discover_folders(repo) and _is_folder_ignored(
-        root, resolved, repo.ignore
-    ):
-        raise DocError(f"folder {resolved!r} is ignored")
+    if resolved not in discover_folders(repo):
+        if _is_folder_ignored(root, resolved, repo.ignore):
+            raise DocError(f"folder {resolved!r} is ignored")
+        if not _in_same_git_repo(root, resolved):
+            raise DocError(f"folder {resolved!r} is in a nested git repository")
     return resolved
 
 
