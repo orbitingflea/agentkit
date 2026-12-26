@@ -1,0 +1,81 @@
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, ℕ, ⊤, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.journal.types use
+    ApplyDelete, ApplyWrite, JournalOp, OpAction, RejectExternalMutation, SkipAlreadyApplied
+
+abbrev pub Store : Type 0
+Store = ℕ → Option ℕ
+
+abbrev pub update : Store → ℕ → Option ℕ → Store
+update disk target val k = cond (eqb k target) val (disk k)
+
+abbrev pub Decides : Option ℕ → Option ℕ → Option ℕ → OpAction → Type 0
+Decides current old_val new_val action =
+  ((current ≡ new_val) × (action ≡ SkipAlreadyApplied))
+    ⊎ ((current ≢ new_val) × (current ≢ old_val) × (action ≡ RejectExternalMutation))
+    ⊎ ((v : ℕ) × (current ≢ new_val) × (current ≡ old_val) × (new_val ≡ Some v) × (action ≡ ApplyWrite v))
+    ⊎ ((current ≢ new_val) × (current ≡ old_val) × (new_val ≡ None) × (action ≡ ApplyDelete))
+
+abbrev pub StepsValue : Option ℕ → JournalOp → Option (Option ℕ) → Type 0
+StepsValue current op out =
+  (((current ≡ op.new_val) ⊎ (current ≡ op.old_val)) × (out ≡ Some op.new_val))
+    ⊎ ((current ≢ op.new_val) × (current ≢ op.old_val) × (out ≡ None))
+
+abbrev pub InOp : JournalOp → List JournalOp → Type 0
+InOp _ [] = ⊥
+InOp op (x ∷ rest) = (op ≡ x) ⊎ InOp op rest
+
+abbrev pub HasKey : ℕ → List JournalOp → Type 0
+HasKey _ [] = ⊥
+HasKey k (op ∷ rest) = (op.key ≡ k) ⊎ HasKey k rest
+
+abbrev pub DistinctKeys : List JournalOp → Type 0
+DistinctKeys [] = ⊤
+DistinctKeys (op ∷ rest) = (¬ HasKey op.key rest) × DistinctKeys rest
+
+abbrev pub MatchesPre : Store → List JournalOp → Type 0
+MatchesPre _ [] = ⊤
+MatchesPre disk (op ∷ rest) = (disk op.key ≡ op.old_val) × MatchesPre disk rest
+
+abbrev pub MatchesPost : Store → List JournalOp → Type 0
+MatchesPost _ [] = ⊤
+MatchesPost disk (op ∷ rest) = (disk op.key ≡ op.new_val) × MatchesPost disk rest
+
+abbrev pub PartiallyApplied : Store → List JournalOp → Store → Type 0
+PartiallyApplied pre ops disk =
+  ((k : ℕ) → ¬ HasKey k ops → disk k ≡ pre k)
+    × ((op : JournalOp) → InOp op ops → (disk op.key ≡ op.old_val) ⊎ (disk op.key ≡ op.new_val))
+
+abbrev pub apply_all : Store → List JournalOp → Store
+apply_all disk [] = disk
+apply_all disk (op ∷ rest) = apply_all (update disk op.key op.new_val) rest
+
+abbrev pub apply_step_fn : Option ℕ → JournalOp → Option (Option ℕ)
+apply_step_fn current op =
+  elim (current) [
+    | None ↦ elim (op.new_val) [
+        | None ↦ Some None
+        | Some nv ↦ elim (op.old_val) [
+            | None ↦ Some (Some nv)
+            | Some _ ↦ None
+          ]
+      ]
+    | Some cv ↦ elim (op.new_val) [
+        | None ↦ elim (op.old_val) [
+            | None ↦ None
+            | Some ov ↦ cond (eqb cv ov) (Some None) None
+          ]
+        | Some nv ↦ cond (eqb cv nv) (Some (Some nv)) (elim (op.old_val) [
+            | None ↦ None
+            | Some ov ↦ cond (eqb cv ov) (Some (Some nv)) None
+          ])
+      ]
+  ]
+
+abbrev pub replay : Store → List JournalOp → Option Store
+replay disk [] = Some disk
+replay disk (op ∷ rest) =
+  elim (apply_step_fn (disk op.key) op) [
+    | None ↦ None
+    | Some next_val ↦ replay (update disk op.key next_val) rest
+  ]

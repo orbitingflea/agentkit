@@ -1,0 +1,346 @@
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], inl, inr, refl, ℕ, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from Rattle.journal.specs.Base use
+    DistinctKeys, HasKey, InOp, MatchesPost, MatchesPre, PartiallyApplied, Store, StepsValue,
+    apply_all, apply_step_fn, replay, update
+from Rattle.journal.specs.World use
+    Committed, Done, Idle, Phase, Run, Step, World, apply_op, commit_journal, crash_after_unlink,
+    crash_before_commit, crash_with_journal, finish_and_unlink, next, recover_world, start
+from Rattle.journal.types use JournalOp
+from std.Path use ap, subst, sym, ◌∙◌
+
+in_op_has_key : (ops : List JournalOp) (op : JournalOp) → InOp op ops → HasKey op.key ops
+in_op_has_key [] _ h = absurd h
+in_op_has_key (x ∷ _) op (inl eq) = inl (ap (λ o. o.key) (sym eq))
+in_op_has_key (_ ∷ rest) op (inr h) = inr (in_op_has_key rest op h)
+
+distinct_in_op_eq_or_neq_key
+  : (ops : List JournalOp) (a b : JournalOp)
+    → DistinctKeys ops
+    → InOp a ops
+    → InOp b ops
+    → (a ≡ b) ⊎ (a.key ≢ b.key)
+distinct_in_op_eq_or_neq_key [] _ _ _ ha _ = absurd ha
+distinct_in_op_eq_or_neq_key (x ∷ rest) a b (no_x, dist) (inl eq_a) (inl eq_b) = inl (eq_a ∙ sym eq_b)
+distinct_in_op_eq_or_neq_key (x ∷ rest) a b (no_x, dist) (inl eq_a) (inr in_b) =
+  inr (λ same_k. no_x (subst (λ k. HasKey k rest) (sym (ap (λ o. o.key) (sym eq_a) ∙ same_k)) (in_op_has_key rest b in_b)))
+distinct_in_op_eq_or_neq_key (x ∷ rest) a b (no_x, dist) (inr in_a) (inl eq_b) =
+  inr (λ same_k. no_x (subst (λ k. HasKey k rest) (sym (ap (λ o. o.key) (sym eq_b) ∙ sym same_k)) (in_op_has_key rest a in_a)))
+distinct_in_op_eq_or_neq_key (_ ∷ rest) a b (_, dist) (inr in_a) (inr in_b) =
+  distinct_in_op_eq_or_neq_key rest a b dist in_a in_b
+
+apply_step_fn_ok
+  : (current : Option ℕ) (op : JournalOp)
+    → ((current ≡ op.old_val) ⊎ (current ≡ op.new_val))
+    → apply_step_fn current op ≡ Some op.new_val
+apply_step_fn_ok None op h =
+  elim op.new_val as (λ nv. ((None ≡ op.old_val) ⊎ (None ≡ nv)) → apply_step_fn None (record op { new_val = nv }) ≡ Some nv) [
+    | None ↦ λ _. refl
+    | Some nv ↦ elim op.old_val as (λ ov. ((None ≡ ov) ⊎ (None ≡ Some nv)) → apply_step_fn None (record op { old_val = ov; new_val = Some nv }) ≡ Some (Some nv)) [
+        | None ↦ λ _. refl
+        | Some ov ↦ λ bad. absurd (grind only (bad))
+      ]
+  ] h
+apply_step_fn_ok (Some cv) op h =
+  elim op.new_val as (λ nv. ((Some cv ≡ op.old_val) ⊎ (Some cv ≡ nv)) → apply_step_fn (Some cv) (record op { new_val = nv }) ≡ Some nv) [
+    | None ↦ elim op.old_val as (λ ov. ((Some cv ≡ ov) ⊎ (Some cv ≡ None)) → apply_step_fn (Some cv) (record op { old_val = ov; new_val = None }) ≡ Some None) [
+        | None ↦ λ bad. absurd (grind only (bad))
+        | Some ov ↦ λ ok. grind only (ok)
+      ]
+    | Some nv ↦ elim op.old_val as (λ ov. ((Some cv ≡ ov) ⊎ (Some cv ≡ Some nv)) → apply_step_fn (Some cv) (record op { old_val = ov; new_val = Some nv }) ≡ Some (Some nv)) [
+        | None ↦ λ ok. grind only (ok)
+        | Some ov ↦ λ ok. grind only (ok)
+      ]
+  ] h
+
+pub steps_value_matches_apply_step_fn
+  : (current : Option ℕ) (op : JournalOp) (out : Option (Option ℕ))
+    → StepsValue current op out
+    → out ≡ apply_step_fn current op
+steps_value_matches_apply_step_fn current op out (inl (ok, eq_out)) =
+  eq_out ∙ sym (apply_step_fn_ok current op (elim ok [ inl e ↦ inr e | inr e ↦ inl e ]))
+steps_value_matches_apply_step_fn None op out (inr (neq_new, neq_old, eq_out)) =
+  eq_out ∙ sym (elim op.new_val as (λ nv. (None ≢ nv) → (None ≢ op.old_val) → apply_step_fn None (record op { new_val = nv }) ≡ None) [
+    | None ↦ λ bad _. absurd (bad refl)
+    | Some nv ↦ elim op.old_val as (λ ov. (None ≢ Some nv) → (None ≢ ov) → apply_step_fn None (record op { old_val = ov; new_val = Some nv }) ≡ None) [
+        | None ↦ λ _ bad. absurd (bad refl)
+        | Some _ ↦ λ _ _. refl
+      ]
+  ] neq_new neq_old)
+steps_value_matches_apply_step_fn (Some cv) op out (inr (neq_new, neq_old, eq_out)) =
+  eq_out ∙ sym (elim op.new_val as (λ nv. (Some cv ≢ nv) → (Some cv ≢ op.old_val) → apply_step_fn (Some cv) (record op { new_val = nv }) ≡ None) [
+    | None ↦ elim op.old_val as (λ ov. (Some cv ≢ None) → (Some cv ≢ ov) → apply_step_fn (Some cv) (record op { old_val = ov; new_val = None }) ≡ None) [
+        | None ↦ λ _ _. refl
+        | Some ov ↦ λ _ bad. grind only (bad)
+      ]
+    | Some nv ↦ elim op.old_val as (λ ov. (Some cv ≢ Some nv) → (Some cv ≢ ov) → apply_step_fn (Some cv) (record op { old_val = ov; new_val = Some nv }) ≡ None) [
+        | None ↦ λ bad_n _. grind only (bad_n)
+        | Some ov ↦ λ bad_n bad_o. grind only (bad_n, bad_o)
+      ]
+  ] neq_new neq_old)
+
+matches_pre_to_partial
+  : (pre : Store) (ops : List JournalOp)
+    → MatchesPre pre ops
+    → PartiallyApplied pre ops pre
+matches_pre_to_partial pre ops mp = (λ _ _. refl, go ops mp)
+  where
+    go : (xs : List JournalOp) → MatchesPre pre xs → (op : JournalOp) → InOp op xs → (pre op.key ≡ op.old_val) ⊎ (pre op.key ≡ op.new_val)
+    go [] _ _ h = absurd h
+    go (x ∷ rest) (hx, hrest) op (inl eq) = inl (subst (λ o. pre o.key ≡ o.old_val) (sym eq) hx)
+    go (_ ∷ rest) (_, hrest) op (inr h) = go rest hrest op h
+
+partial_after_step
+  : (pre : Store) (ops : List JournalOp) (disk : Store) (op : JournalOp) (next_val : Option ℕ)
+    → DistinctKeys ops
+    → PartiallyApplied pre ops disk
+    → InOp op ops
+    → StepsValue (disk op.key) op (Some next_val)
+    → PartiallyApplied pre ops (update disk op.key next_val)
+partial_after_step pre ops disk op next_val dist partial in_op step =
+  let eq_nv : next_val ≡ op.new_val =
+    elim step [
+      | inl (_, eq_some) ↦ grind only (eq_some)
+      | inr (_, _, bad) ↦ absurd (grind only (bad))
+    ]
+  in
+  ( λ k not_in.
+      let neq : k ≢ op.key = λ same. not_in (subst (λ x. HasKey x ops) (sym same) (in_op_has_key ops op in_op)) in
+      grind only (neq) ∙ partial.0 k not_in
+  , λ op' in_op'.
+      elim (distinct_in_op_eq_or_neq_key ops op' op dist in_op' in_op) [
+        | inl eq_op ↦
+          inr (subst (λ o. update disk op.key next_val o.key ≡ o.new_val) (sym eq_op) (grind only (eq_nv)))
+        | inr neq_k ↦
+          let keep : update disk op.key next_val op'.key ≡ disk op'.key = grind only (neq_k) in
+          elim (partial.1 op' in_op') [
+            | inl is_old ↦ inl (keep ∙ is_old)
+            | inr is_new ↦ inr (keep ∙ is_new)
+          ]
+      ]
+  )
+
+partial_tail
+  : (pre : Store) (op : JournalOp) (rest : List JournalOp) (disk : Store)
+    → ¬ HasKey op.key rest
+    → PartiallyApplied pre (op ∷ rest) disk
+    → disk op.key ≡ op.new_val
+    → PartiallyApplied (update pre op.key op.new_val) rest disk
+partial_tail pre op rest disk no_key partial at_op =
+  ( λ k not_in_rest.
+      let cases : (k ≡ op.key) ⊎ (k ≢ op.key) = grind in
+      elim cases [
+        | inl same ↦ subst (λ x. disk x ≡ update pre op.key op.new_val x) (sym same) (at_op ∙ sym (grind))
+        | inr neq ↦
+          let not_in_all : ¬ HasKey k (op ∷ rest) = λ h. elim h [ inl eq ↦ neq (sym eq) | inr r ↦ not_in_rest r ] in
+          partial.0 k not_in_all ∙ sym (grind only (neq))
+      ]
+  , λ op' in_rest. partial.1 op' (inr in_rest)
+  )
+
+matches_post_equals_apply_all
+  : (pre : Store) (ops : List JournalOp) (disk : Store)
+    → DistinctKeys ops
+    → PartiallyApplied pre ops disk
+    → MatchesPost disk ops
+    → (k : ℕ) → disk k ≡ apply_all pre ops k
+matches_post_equals_apply_all pre [] disk _ partial _ k = partial.0 k (λ h. h)
+matches_post_equals_apply_all pre (op ∷ rest) disk (no_key, dist) partial (at_op, post_rest) k =
+  matches_post_equals_apply_all
+    (update pre op.key op.new_val)
+    rest
+    disk
+    dist
+    (partial_tail pre op rest disk no_key partial at_op)
+    post_rest
+    k
+
+pub replay_from_partial_yields_exact_post
+  : (pre : Store) (ops : List JournalOp) (disk : Store)
+    → DistinctKeys ops
+    → PartiallyApplied pre ops disk
+    → (post : Store) × (replay disk ops ≡ Some post) × ((k : ℕ) → post k ≡ apply_all pre ops k)
+replay_from_partial_yields_exact_post pre [] disk _ partial =
+  (disk, refl, λ k. partial.0 k (λ h. h))
+replay_from_partial_yields_exact_post pre (op ∷ rest) disk (no_key, dist) partial =
+  let step_ok : apply_step_fn (disk op.key) op ≡ Some op.new_val =
+    apply_step_fn_ok (disk op.key) op (partial.1 op (inl refl))
+  in
+  let disk1 : Store = update disk op.key op.new_val in
+  let pre1 : Store = update pre op.key op.new_val in
+  let partial1 : PartiallyApplied pre (op ∷ rest) disk1 =
+    partial_after_step
+      pre
+      (op ∷ rest)
+      disk
+      op
+      op.new_val
+      (no_key, dist)
+      partial
+      (inl refl)
+      (inl (elim (partial.1 op (inl refl)) [ inl o ↦ inr o | inr n ↦ inl n ], refl))
+  in
+  let at_op1 : disk1 op.key ≡ op.new_val = grind in
+  let tail_p : PartiallyApplied pre1 rest disk1 = partial_tail pre op rest disk1 no_key partial1 at_op1 in
+  let (post, rep_rest, eq_post) = replay_from_partial_yields_exact_post pre1 rest disk1 dist tail_p in
+  let rep_all : replay disk (op ∷ rest) ≡ Some post =
+    rw step_ok rep_rest
+  in
+  (post, rep_all, eq_post)
+
+abbrev pub ValidWorld : World → Type 0
+ValidWorld w =
+  elim w.phase [
+    | Idle ↦ (k : ℕ) → w.disk k ≡ w.pre k
+    | Committed ↦ PartiallyApplied w.pre w.ops w.disk
+    | Done ↦ (k : ℕ) → w.disk k ≡ apply_all w.pre w.ops k
+  ]
+
+valid_step
+  : {world after : World}
+    → DistinctKeys world.ops
+    → MatchesPre world.pre world.ops
+    → ValidWorld world
+    → Step world after
+    → ValidWorld after × (after.pre ≡ world.pre) × (after.ops ≡ world.ops)
+valid_step _ _ valid (crash_before_commit _ eq) = (subst ValidWorld (sym eq) valid, ap (λ w. w.pre) eq, ap (λ w. w.ops) eq)
+valid_step {world} {after} _ mp valid (commit_journal is_idle eq) =
+  let p_pre : PartiallyApplied world.pre world.ops world.pre = matches_pre_to_partial world.pre world.ops mp in
+  let eq_disk : (k : ℕ) → world.disk k ≡ world.pre k =
+    subst (λ p. elim p [ Idle ↦ (k : ℕ) → world.disk k ≡ world.pre k | Committed ↦ PartiallyApplied world.pre world.ops world.disk | Done ↦ (k : ℕ) → world.disk k ≡ apply_all world.pre world.ops k ]) is_idle valid
+  in
+  let p_disk : PartiallyApplied world.pre world.ops world.disk =
+    ( λ k not_in. eq_disk k ∙ p_pre.0 k not_in
+    , λ op in_op.
+        elim (p_pre.1 op in_op) [
+          | inl o ↦ inl (eq_disk op.key ∙ o)
+          | inr n ↦ inr (eq_disk op.key ∙ n)
+        ]
+    )
+  in
+  (subst ValidWorld (sym eq) p_disk, ap (λ w. w.pre) eq, ap (λ w. w.ops) eq)
+valid_step {world} {after} dist _ valid (apply_op op next_val is_comm in_op step eq) =
+  let p_comm : PartiallyApplied world.pre world.ops world.disk =
+    subst (λ p. elim p [ Idle ↦ (k : ℕ) → world.disk k ≡ world.pre k | Committed ↦ PartiallyApplied world.pre world.ops world.disk | Done ↦ (k : ℕ) → world.disk k ≡ apply_all world.pre world.ops k ]) is_comm valid
+  in
+  let p_next : PartiallyApplied world.pre world.ops (update world.disk op.key next_val) =
+    partial_after_step world.pre world.ops world.disk op next_val dist p_comm in_op step
+  in
+  let v_mid : ValidWorld (record world { disk = update world.disk op.key next_val }) =
+    subst (λ p. ValidWorld (record world { disk = update world.disk op.key next_val; phase = p })) (sym is_comm) p_next
+  in
+  (subst ValidWorld (sym eq) v_mid, ap (λ w. w.pre) eq, ap (λ w. w.ops) eq)
+valid_step _ _ valid (crash_with_journal _ eq) = (subst ValidWorld (sym eq) valid, ap (λ w. w.pre) eq, ap (λ w. w.ops) eq)
+valid_step {world} {after} dist _ valid (finish_and_unlink is_comm post eq) =
+  let p_comm : PartiallyApplied world.pre world.ops world.disk =
+    subst (λ p. elim p [ Idle ↦ (k : ℕ) → world.disk k ≡ world.pre k | Committed ↦ PartiallyApplied world.pre world.ops world.disk | Done ↦ (k : ℕ) → world.disk k ≡ apply_all world.pre world.ops k ]) is_comm valid
+  in
+  let eq_post : (k : ℕ) → world.disk k ≡ apply_all world.pre world.ops k =
+    matches_post_equals_apply_all world.pre world.ops world.disk dist p_comm post
+  in
+  (subst ValidWorld (sym eq) eq_post, ap (λ w. w.pre) eq, ap (λ w. w.ops) eq)
+valid_step _ _ valid (crash_after_unlink _ eq) = (subst ValidWorld (sym eq) valid, ap (λ w. w.pre) eq, ap (λ w. w.ops) eq)
+
+pub always_valid
+  : {first world : World}
+    → DistinctKeys first.ops
+    → MatchesPre first.pre first.ops
+    → ValidWorld first
+    → Run first world
+    → ValidWorld world × (world.pre ≡ first.pre) × (world.ops ≡ first.ops)
+always_valid _ _ valid start = (valid, refl, refl)
+always_valid dist mp valid (next run step) =
+  let (v_mid, eq_pre, eq_ops) = always_valid dist mp valid run in
+  let dist_mid : DistinctKeys _ = subst DistinctKeys (sym eq_ops) dist in
+  let mp_mid : MatchesPre _ _ = subst (λ p. MatchesPre p _) (sym eq_pre) (subst (λ o. MatchesPre _ o) (sym eq_ops) mp) in
+  let (v_after, eq_pre2, eq_ops2) = valid_step dist_mid mp_mid v_mid step in
+  (v_after, eq_pre2 ∙ eq_pre, eq_ops2 ∙ eq_ops)
+
+pub crash_recovery_atomicity
+  : {first world : World}
+    → DistinctKeys first.ops
+    → MatchesPre first.pre first.ops
+    → ValidWorld first
+    → Run first world
+    → (recovered : Store)
+      × (recover_world world ≡ Some recovered)
+      × (((k : ℕ) → recovered k ≡ first.pre k) ⊎ ((k : ℕ) → recovered k ≡ apply_all first.pre first.ops k))
+crash_recovery_atomicity {first} {world} dist mp valid run =
+  let (vw, eq_pre, eq_ops) = always_valid dist mp valid run in
+  let dist_w : DistinctKeys world.ops = subst DistinctKeys (sym eq_ops) dist in
+  let go
+    : (p : Phase)
+      → world.phase ≡ p
+      → (recovered : Store)
+        × (recover_world world ≡ Some recovered)
+        × (((k : ℕ) → recovered k ≡ world.pre k) ⊎ ((k : ℕ) → recovered k ≡ apply_all world.pre world.ops k))
+    = λ p eq_p.
+      elim p as (λ ph. world.phase ≡ ph → (recovered : Store) × (recover_world world ≡ Some recovered) × (((k : ℕ) → recovered k ≡ world.pre k) ⊎ ((k : ℕ) → recovered k ≡ apply_all world.pre world.ops k))) [
+        | Idle ↦ λ hp.
+          let eq_pre_w : (k : ℕ) → world.disk k ≡ world.pre k =
+            subst (λ q. elim q [ Idle ↦ (k : ℕ) → world.disk k ≡ world.pre k | Committed ↦ PartiallyApplied world.pre world.ops world.disk | Done ↦ (k : ℕ) → world.disk k ≡ apply_all world.pre world.ops k ]) hp vw
+          in
+          (world.disk, rw hp refl, inl eq_pre_w)
+        | Committed ↦ λ hp.
+          let p_w : PartiallyApplied world.pre world.ops world.disk =
+            subst (λ q. elim q [ Idle ↦ (k : ℕ) → world.disk k ≡ world.pre k | Committed ↦ PartiallyApplied world.pre world.ops world.disk | Done ↦ (k : ℕ) → world.disk k ≡ apply_all world.pre world.ops k ]) hp vw
+          in
+          let (post, rep_eq, post_eq) = replay_from_partial_yields_exact_post world.pre world.ops world.disk dist_w p_w in
+          (post, rw hp rep_eq, inr post_eq)
+        | Done ↦ λ hp.
+          let eq_post_w : (k : ℕ) → world.disk k ≡ apply_all world.pre world.ops k =
+            subst (λ q. elim q [ Idle ↦ (k : ℕ) → world.disk k ≡ world.pre k | Committed ↦ PartiallyApplied world.pre world.ops world.disk | Done ↦ (k : ℕ) → world.disk k ≡ apply_all world.pre world.ops k ]) hp vw
+          in
+          (world.disk, rw hp refl, inr eq_post_w)
+      ] eq_p
+  in
+  let (rec_s, eq_rec, outcome) = go world.phase refl in
+  let outcome_first : ((k : ℕ) → rec_s k ≡ first.pre k) ⊎ ((k : ℕ) → rec_s k ≡ apply_all first.pre first.ops k) =
+    elim outcome [
+      | inl is_pre ↦ inl (λ k. is_pre k ∙ ap (λ f. f k) eq_pre)
+      | inr is_post ↦ inr (λ k. is_post k ∙ ap (λ f. apply_all f world.ops k) eq_pre ∙ ap (λ o. apply_all first.pre o k) eq_ops)
+    ]
+  in
+  (rec_s, eq_rec, outcome_first)
+
+apply_all_not_in
+  : (disk : Store) (ops : List JournalOp) (k : ℕ)
+    → ¬ HasKey k ops
+    → apply_all disk ops k ≡ disk k
+apply_all_not_in _ [] _ _ = refl
+apply_all_not_in disk (op ∷ rest) k not_in =
+  let neq : k ≢ op.key = λ eq. not_in (inl (sym eq)) in
+  let not_rest : ¬ HasKey k rest = λ h. not_in (inr h) in
+  apply_all_not_in (update disk op.key op.new_val) rest k not_rest ∙ grind only (neq)
+
+apply_all_is_partial
+  : (pre : Store) (ops : List JournalOp)
+    → DistinctKeys ops
+    → PartiallyApplied pre ops (apply_all pre ops)
+apply_all_is_partial pre ops dist =
+  ( λ k not_in. apply_all_not_in pre ops k not_in
+  , go pre ops dist
+  )
+  where
+    go
+      : (base : Store) (xs : List JournalOp)
+        → DistinctKeys xs
+        → (op : JournalOp)
+        → InOp op xs
+        → (apply_all base xs op.key ≡ op.old_val) ⊎ (apply_all base xs op.key ≡ op.new_val)
+    go _ [] _ _ h = absurd h
+    go base (x ∷ rest) (no_x, dist_r) op (inl eq) =
+      let at_x : apply_all base (x ∷ rest) x.key ≡ x.new_val =
+        apply_all_not_in (update base x.key x.new_val) rest x.key no_x ∙ grind
+      in
+      inr (subst (λ o. apply_all base (x ∷ rest) o.key ≡ o.new_val) (sym eq) at_x)
+    go base (x ∷ rest) (_, dist_r) op (inr h) = go (update base x.key x.new_val) rest dist_r op h
+
+pub replay_idempotent_on_post
+  : (pre : Store) (ops : List JournalOp)
+    → DistinctKeys ops
+    → (post : Store)
+      × (replay (apply_all pre ops) ops ≡ Some post)
+      × ((k : ℕ) → post k ≡ apply_all pre ops k)
+replay_idempotent_on_post pre ops dist =
+  replay_from_partial_yields_exact_post pre ops (apply_all pre ops) dist (apply_all_is_partial pre ops dist)

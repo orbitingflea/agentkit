@@ -1,0 +1,156 @@
+---
+name: verify-agentkit-invariants
+description: Formally verify stateful invariants in agentkit using Rattle and AnTT proof targets across store-core/, delivery-core/, and memory-verify/, plus lightweight Python boundary tests for store, chat, memory, review, and task. Use before merging or after editing store, chat router, memory conflict/H7/WAL, review gate, or task locking code.
+---
+
+# Verify agentkit invariants
+
+This skill checks the formal proofs and Python boundary invariants of `agentkit`. Every formal proof runs in Rattle and AnTT with zero proof escapes (`axiom`, `unproved`, `proved = False`, `sorry`, `unsafe`).
+
+## Sync commit and drift check
+
+```yaml
+sync_commit: d847a2d79e22c14bb12e9a1b9d49eea37dff3111
+```
+
+Before trusting a clean pass on Python code that is modeled rather than compiled directly from Rattle, check whether covered files changed after `sync_commit`:
+
+```sh
+git diff --stat d847a2d79e22c14bb12e9a1b9d49eea37dff3111..HEAD -- \
+  memory-verify/ store-core/ delivery-core/ \
+  src/agentkit/store/ src/agentkit/_store_access/_core.py \
+  src/agentkit/chat/_router.py src/agentkit/chat/_router_core.py \
+  src/agentkit/memory/_publish_gates.py src/agentkit/memory/_compactor_ops.py \
+  src/agentkit/memory/_compactor_plan.py src/agentkit/memory/_publish.py \
+  src/agentkit/memory/_journal.py src/agentkit/memory/_conflicts.py \
+  src/agentkit/memory/_source.py src/agentkit/review/ src/agentkit/task/
+```
+
+Move `sync_commit` forward only after confirming that the Rattle models and specs still match the covered Python code at the new commit and every proof target passes without cache reuse.
+
+## Covered properties, harms, files, and functions
+
+### 1. Memory cross-pool conflict resolution (`memory-verify/conflicts`)
+
+- **Property:** Resolving a conflict with `keep_a` or `keep_b` deletes the losing card only when that card belongs to the compactor's pool and the chosen winner is live in its pool (or reachable via a live `synced` redirect target in a cross-pool `local` conflict).
+- **Harm if broken:** A stale or orphaned `synced` card causes the `local` compactor to delete the only surviving `local` memory card, permanently losing user memory.
+- **Python code:** `src/agentkit/memory/_compactor_plan.py` (`OpState._is_live_winner`, `OpState.apply_resolve_conflict`, `OpState.remove_item`), `src/agentkit/memory/_compactor_ops.py` (`_apply_op`).
+- **Rattle / AnTT proof:** `memory-verify/conflicts/src/lib.rt` (`is_live_winner`, `resolve_conflict`), `memory-verify/conflicts/specs/Base.antt` (`card_live_winner`, `Resolves`), `memory-verify/conflicts/lemmas/Story.antt` (`keep_a_deletes_only_with_live_winner`, `keep_b_deletes_only_with_live_winner`, `cross_pool_keep_b_never_deletes_local_when_synced_absent`).
+
+### 2. Memory H7 live-revision receipt soundness (`memory-verify/conflicts`)
+
+- **Property:** When a cross-pool conflict is modified or resolved while a live `synced` partner exists, the H7 gate computes the partner's effective revision from its live bytes (never falling back to a stale `recorded_rev`) and allows the publish only if a valid source receipt matches `(partner.item_id, live_rev)`.
+- **Harm if broken:** A compactor resolves a conflict using a stale receipt from an older `synced` revision, overwriting or retiring cards against outdated facts.
+- **Python code:** `src/agentkit/memory/_publish_gates.py` (`evaluate_conflict_gate`, `_Side.may_retire_for`, `_require_receipts`), `src/agentkit/memory/_source.py` (`find_valid_receipt`), `src/agentkit/memory/_conflicts.py` (`resolve_redirect`).
+- **Rattle / AnTT proof:** `memory-verify/conflicts/src/lib.rt` (`effective_rev`, `find_valid_receipt`, `may_retire_for`, `lookup_side_receipt`, `h7_cross_pool_gate`), `memory-verify/conflicts/specs/Base.antt` (`effective_rev_of`, `HasReceipt`, `SideHasReceipt`, `H7Gate`), `memory-verify/conflicts/lemmas/Story.antt` (`h7_live_partner_requires_live_receipt`, `h7_rejects_stale_recorded_rev`).
+
+### 3. Memory WAL crash-recovery atomicity and idempotence (`memory-verify/journal`)
+
+- **Property:** For any transaction of unbounded length with distinct target paths matching the pre-transaction store, crashing at any step of `commit_and_apply_journal_locked` or `apply_committed_journal_locked` and running `recover_pending_tx` succeeds without a spurious external-mutation error, leaves either the exact pre-transaction store or the exact post-transaction store, and stays idempotent across repeated replays.
+- **Harm if broken:** A crash mid-publish leaves a half-applied pool (dangling channel memberships, missing redirects, or partial merges) or bricks subsequent reads and publishes with false `ExternalMutationError` failures.
+- **Python code:** `src/agentkit/memory/_journal.py` (`commit_and_apply_journal_locked`, `apply_committed_journal_locked`, `recover_pending_tx`, `write_locked_pool`, `read_locked_pools`), `src/agentkit/memory/_publish.py` (`publish`).
+- **Rattle / AnTT proof:** `memory-verify/journal/src/lib.rt` (`decide_op`, `step_value`, `needs_recovery`), `memory-verify/journal/specs/Base.antt` (`Decides`, `StepsValue`, `DistinctKeys`, `MatchesPre`, `PartiallyApplied`, `apply_all`, `replay`), `memory-verify/journal/specs/World.antt` (`Phase`, `World`, `Step`, `Run`, `recover_world`), `memory-verify/journal/lemmas/Story.antt` (`steps_value_matches_apply_step_fn`, `replay_from_partial_yields_exact_post`, `always_valid`, `crash_recovery_atomicity`, `replay_idempotent_on_post`).
+
+### 4. Artifact store catalog, reads, and cold-archive sync (`store-core/`)
+
+- **Property:** Catalog mutations isolate owners and preserve artifact identity, token/read checks serve only matching sizes or verified hashes, and cold-archive syncs never delete a local file before a verified empty-cache read-back from the archive.
+- **Harm if broken:** Cross-owner overwrites, serving corrupted artifacts, or deleting the sole good copy of an artifact during cold archiving.
+- **Python glue:** `src/agentkit/_store_access/_core.py` (`ask`, `follow`), `src/agentkit/store/_storage.py` (`LocalStore`), `src/agentkit/store/_sync.py` (`sync`, `_Steps`), `src/agentkit/store/_server.py` (`StoreRequestHandler`).
+- **Rattle / AnTT proof:** `store-core/catalog/` (`//catalog:catalog`), `store-core/reads/` (`//reads:reads`), `store-core/sync/` (`//sync:sync`), and `store-core/program/` (`//program:program`).
+
+### 5. Chat router delivery, restart, and typing signs (`delivery-core/`)
+
+- **Property:** No addressed message is skipped without a completed turn or post acknowledgement, every waiting thread has an active owner, restarts preserve router state across incomplete saves, and each thread has at most one active typing-sign call.
+- **Harm if broken:** Silently dropped user messages, stuck threads with no worker, duplicate concurrent turns on one session, or stale typing indicators.
+- **Python glue:** `src/agentkit/chat/_router.py` (`Router`), `src/agentkit/chat/_router_core.py` (`DeliveryCore`).
+- **Rattle / AnTT proof:** `delivery-core/history/` (`//history:history`), `delivery-core/desk/` (`//desk:desk`), `delivery-core/signs/` (`//signs:signs`), and `delivery-core/program/` (`//program:program`).
+
+### 6. Python boundary and glue invariants (`src/agentkit/{store,chat,memory,review,task}`)
+
+- **Property:** Python wrappers honor the locking, wire-protocol, redirect-cycle, push-gate quorum, and file-locking duties assumed by the formal models or outside Rattle.
+- **Harm if broken:** Even with sound Rattle cores, a broken lock order, symlink bypass, or missing push-gate check breaks safety at the OS or subprocess boundary.
+- **Python code:** `src/agentkit/store/`, `src/agentkit/chat/`, `src/agentkit/memory/`, `src/agentkit/review/` (`_workflow/`, `_egress/`, `_pr/`), `src/agentkit/task/` (`_store.py`, `_fs.py`).
+
+## Run the checks
+
+Always verify the Rattle proof targets alone **before** running unit tests, so a passing unit test never hides a weakened or skipped proof. Use `--jobs=1` on memory-constrained machines. If `RATTLE` is set to a local Rattle checkout and not already configured in `~/.bazelrc`, pass `--override_module="rattle=$RATTLE/rattle"` to each Bazel command.
+
+### Step 1: Rattle proof targets alone
+
+```sh
+(cd memory-verify && bazel build --jobs=1 //conflicts:conflicts //journal:journal)
+(cd store-core && bazel build --jobs=1 //catalog:catalog //reads:reads //sync:sync)
+(cd delivery-core && bazel build --jobs=1 //history:history //desk:desk //signs:signs)
+```
+
+To force a fresh proof run without reusing a Bazel disk cache, add `--disk_cache=` to the Bazel command above.
+
+Verify zero proof escapes across all three Rattle modules:
+
+```sh
+rg -n '\baxiom\b|\bunproved\b|proved\s*=\s*False|\bsorry\b|\bunsafe\b' \
+  memory-verify/ store-core/ delivery-core/
+```
+
+Expected result: exit status `1` (zero matches).
+
+### Step 2: Rattle program tests (after proof targets pass)
+
+```sh
+(cd store-core && bazel test --jobs=1 //program:program_test)
+(cd delivery-core && bazel test --jobs=1 //program:program_test)
+```
+
+(`memory-verify/` builds no runtime binary and has no separate `*_test` target; Step 1 checks every contract and AnTT theorem in `memory-verify/`.)
+
+### Step 3: Lightweight Python boundary and glue tests
+
+Run with `AGENT_LAUNCH_HOOK` unset so local launch hooks do not interfere with test subprocesses:
+
+```sh
+env -u AGENT_LAUNCH_HOOK python -m pytest -q \
+  tests/store/test_store_core.py \
+  tests/chat/test_delivery_core.py \
+  tests/chat/test_router_invariants.py \
+  tests/chat/test_store_invariants.py \
+  tests/memory/test_v3_cross_pool_cas_h7.py \
+  tests/memory/test_v3_publish_and_git.py \
+  tests/memory/test_v3_ids_and_locks.py \
+  tests/review/test_push_gate.py \
+  tests/review/test_panel_quorum.py \
+  tests/task/test_locking.py \
+  tests/task/test_store.py
+```
+
+## Bounds, assumptions, and exclusions
+
+- **Unbounded properties:** `memory-verify/journal` proves WAL crash-recovery atomicity and idempotence for arbitrary transaction lengths (`List JournalOp`), arbitrary key spaces (`ℕ`), and arbitrary crash counts; `memory-verify/conflicts` proves receipt lookup over arbitrary receipt list lengths (`List Receipt`); `store-core/` and `delivery-core/` prove their `World`/`Run` theorems over arbitrary step sequences.
+- **Assumptions outside the proofs:**
+  - Python callers faithfully translate pool files, SHA-256 digests, redirect tables, and receipt logs into the modeled rules (`memory-verify/`), and faithfully execute subprocess decisions (`store-core/`, `delivery-core/`).
+  - `publish()` acquires `LOCK_EX` on the target pool (and `LOCK_SH` on `synced` in `synced -> local` order for cross-pool `local` writes), rejects duplicate `FileOp.rel_path`, and verifies CAS preconditions before writing `committed.json`.
+  - `atomic_write_json` and `atomic_write_bytes` perform atomic rename with file and parent-directory `fsync`, and no external writer mutates pool files concurrently during replay.
+  - SHA-256 hashes do not collide on distinct file contents.
+  - Rattle and AnTT are sound.
+- **Exclusions:**
+  - `h7_cross_pool_gate` models one partner side per check; multi-target `synced` redirects apply the same per-partner rule to each resolved live target in Python, and redirect cycle detection in `resolve_redirect` is checked by Python boundary tests.
+  - Network/HTTP transport, LLM extractor/selector/compactor prompts, git push mechanics, and `review`/`task` business logic outside the listed boundary tests are not formally proved in Rattle.
+  - Rattle targets Linux x86-64 only; macOS is excluded.
+
+## Deliberate-fault verification
+
+When changing a spec, proof, or modeled rule, prove that the Rattle proof targets alone still catch breaks by planting a temporary scratch fault, running Step 1 only (never relying on unit tests), confirming rejection, and reverting:
+
+1. **Cross-pool live-winner check:** In `memory-verify/conflicts/src/lib.rt`, remove `if !is_live_winner(compactor_pool, card_b) { return ResolveOutcome::Rejected; }` from `resolve_conflict`. Run `(cd memory-verify && bazel build --jobs=1 //conflicts:conflicts)` and confirm Rattle rejects `resolve_conflict` with an unprovable `Resolves` goal.
+2. **H7 live-revision receipt check:** In `memory-verify/conflicts/src/lib.rt`, change `effective_rev` so `Some(_)` returns `Some(recorded_rev)` (or prefers `recorded_rev` over `live_rev`). Run `(cd memory-verify && bazel build --jobs=1 //conflicts:conflicts)` and confirm Rattle rejects `effective_rev`.
+3. **WAL idempotence check:** In `memory-verify/journal/src/lib.rt`, remove `if current == new_val { return OpAction::SkipAlreadyApplied; }` from `decide_op`. Run `(cd memory-verify && bazel build --jobs=1 //journal:journal)` and confirm Rattle rejects `decide_op`.
+
+Revert every scratch edit (`git checkout -- memory-verify/`) and re-run Step 1 to confirm a clean pass.
+
+## Real bug vs. modeling mismatch
+
+1. **Proof fails after editing `.rt` or `.antt`:** Run `bazel run --jobs=1 //PACKAGE:NAME.dev` inside the failing module to inspect the open goal and counterexample values.
+   - If the counterexample represents a real sequence of steps in `src/agentkit/` (for example, `KeepB` deleting a local card when the synced partner is absent, or a stale `recorded_rev` receipt passing H7), it is a **real bug**. Report the counterexample as a short sequence of steps in the Python code's terms and fix the code, not the property.
+   - If the counterexample relies on an impossible state that Python already forbids (for example, a mutated synced file during a local publish), strengthen the explicit precondition in the model and document the corresponding Python boundary test.
+2. **Python code changed while proofs still pass:** Inspect `git diff <sync_commit>..HEAD` on the covered Python files.
+   - If the Python change violates a stated property (such as weakening `_is_live_winner`, falling back to `recorded_rev` when `before` is present, or dropping the `current_sha == new_sha` check in `apply_committed_journal_locked`), it is a **real bug** in Python. Do not weaken the proof or model.
+   - If the Python change intentionally extends or refactors behavior while preserving the invariant, update the corresponding `.rt` function and `.antt` spec/proof to match the new code, verify a deliberate fault fails the updated proof target, re-run Steps 1–3, and update `sync_commit` to the confirmed commit SHA.

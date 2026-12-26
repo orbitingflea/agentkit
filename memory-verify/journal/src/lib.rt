@@ -1,0 +1,53 @@
+#![targets("x86_64-linux")]
+#![total]
+
+#[derive(Clone, Copy, Drop)]
+pub struct JournalOp {
+    pub key: u64,
+    pub old_val: Option<u64>,
+    pub new_val: Option<u64>,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum OpAction {
+    SkipAlreadyApplied,
+    ApplyWrite { value: u64 },
+    ApplyDelete,
+    RejectExternalMutation,
+}
+
+pub fn decide_op(
+    current: Option<u64>,
+    old_val: Option<u64>,
+    new_val: Option<u64>,
+) -> OpAction
+    ensures { specs.Decides current old_val new_val result }
+{
+    if current == new_val {
+        return OpAction::SkipAlreadyApplied;
+    }
+    if current != old_val {
+        return OpAction::RejectExternalMutation;
+    }
+    match new_val {
+        Some(value) => OpAction::ApplyWrite { value },
+        None => OpAction::ApplyDelete,
+    }
+}
+
+pub fn step_value(current: Option<u64>, op: JournalOp) -> Option<Option<u64>>
+    ensures { specs.StepsValue current op result }
+{
+    match decide_op(current, op.old_val, op.new_val) {
+        OpAction::SkipAlreadyApplied => Some(current),
+        OpAction::ApplyWrite { value } => Some(Some(value)),
+        OpAction::ApplyDelete => Some(None),
+        OpAction::RejectExternalMutation => None,
+    }
+}
+
+pub fn needs_recovery(journal_present: bool) -> bool
+    ensures { result ≡ journal_present }
+{
+    journal_present
+}
