@@ -49,7 +49,7 @@ from agentkit.memory._publish import PublishRequest, publish
 from agentkit.memory._quota import is_outage_error_kind
 from agentkit.memory._runners import _invoke_runner, _scrub_secret_text
 from agentkit.memory._selector_format import _est_tokens
-from agentkit.memory._store import channel_rel_path
+from agentkit.memory._store import channel_rel_path, item_rel_path
 
 _MAX_PAGES = 256
 _GUIDE_TOKENS = _est_tokens(COMPACTOR_OPERATING_GUIDE) + 64
@@ -263,6 +263,10 @@ class Wake:
                     rel: digest
                     for rel, raw in snap.before_files.items()
                     if (digest := sha256_bytes(raw)) is not None
+                },
+                initial_seen_synced_revs={
+                    item_rel_path(iid): item.revision.sha256
+                    for iid, item in snap.synced_items.items()
                 },
                 patrol_channel=patrol_channel,
             ).write_private(ctx_path)

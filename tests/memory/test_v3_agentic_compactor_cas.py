@@ -5,18 +5,32 @@ from __future__ import annotations
 from pathlib import Path
 
 from agentkit.memory import (
+    FileOp,
     HostConfig,
     OrganizerRequest,
     OrganizerResult,
     Pool,
+    RedirectEntry,
     format_channel,
     format_item,
+    format_redirects,
     init_v3_pool,
     load_item,
     load_routing,
 )
+from agentkit.memory._compactor_context import load_pool_snapshot
+from agentkit.memory._compactor_tool_state import CompactorToolContext
+from agentkit.memory._compactor_tools import CompactorToolSession
+from agentkit.memory._locks import sha256_bytes
 from tests.memory._compactor_mcp_client import CompactorMcpClient, noop_compactor_runner
-from tests.memory._support import append_nocommit, compact, host_config, seed_alpha_pool
+from tests.memory._support import (
+    append_nocommit,
+    compact,
+    host_config,
+    make_src,
+    put,
+    seed_alpha_pool,
+)
 
 
 def _make_cfg(tmp_path: Path, *, synced: Path) -> HostConfig:
@@ -169,4 +183,91 @@ def test_concurrent_global_card_and_list_channels_edits_trigger_cas(
         .channels["alpha"]
         .label
         == "Concurrent new label"
+    )
+
+
+def test_read_channel_refreshes_redirects_rev_for_cas_retry(tmp_path: Path) -> None:
+    synced, state, code = tmp_path / "synced", tmp_path / "state", tmp_path / "code"
+    init_v3_pool(synced, Pool.SYNCED)
+    src = make_src(code, "a.txt", "Fact\n")
+    s_old, _ = append_nocommit(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        keywords="k",
+        summary="Old",
+        sources=(src,),
+        body="Old.",
+    )
+    s_new, _ = append_nocommit(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        keywords="k",
+        summary="New",
+        sources=(src,),
+        body="New.",
+    )
+    s_buf, _ = append_nocommit(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        keywords="k",
+        summary="Buffered",
+        sources=(src,),
+        body="Buffered.",
+    )
+
+    snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
+    sess = CompactorToolSession(
+        CompactorToolContext(
+            pool=Pool.SYNCED.value,
+            pool_root=str(synced),
+            synced_root=None,
+            state_dir=str(state),
+            host_tag="a1",
+            transcript_roots=[],
+            repo_root=str(code),
+            receipt_log=str(tmp_path / "receipts.jsonl"),
+            telemetry_log=str(tmp_path / "telemetry.jsonl"),
+            drawer_soft_min=10,
+            drawer_soft_max=100,
+            now_epoch=1_700_000_000.0,
+            commit_message="test",
+            initial_seen_revs={
+                rel: sha
+                for rel, raw in snap.before_files.items()
+                if (sha := sha256_bytes(raw)) is not None
+            },
+        )
+    )
+
+    put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(rel_path=f"v3/items/{s_old}.md", content=None),
+        FileOp(
+            rel_path="v3/redirects.tsv",
+            content=format_redirects(
+                [RedirectEntry(old_id=s_old, new_ids=(s_new,), date="2026-12-26")]
+            ).encode("utf-8"),
+        ),
+    )
+
+    stale = sess.apply_operations(
+        {"operations": [{"op": "file", "id": s_buf, "channels": ["global"]}]}
+    )
+    assert stale.is_error and "v3/redirects.tsv" in stale.text
+
+    refreshed = sess.read_channel({"slug": "__buffer__"})
+    assert not refreshed.is_error
+
+    retried = sess.apply_operations(
+        {"operations": [{"op": "file", "id": s_buf, "channels": ["global"]}]}
+    )
+    assert not retried.is_error, retried.text
+    assert (
+        s_buf
+        in load_routing(synced, None, state_dir=state).channels["global"].synced_members
     )

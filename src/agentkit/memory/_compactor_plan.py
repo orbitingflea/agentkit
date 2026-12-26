@@ -26,6 +26,7 @@ from agentkit.memory._conflicts import (
     format_conflicts_json,
     format_redirects,
     partner_snapshot_from_item,
+    resolve_redirect,
 )
 from agentkit.memory._ids import item_sort_key, pool_for_item_id, validate_item_id
 from agentkit.memory._publish import FileOp
@@ -104,6 +105,7 @@ class OpState:
         items: Mapping[str, Item],
         before_files: Mapping[str, bytes],
         synced_items: Mapping[str, Item],
+        synced_redirects: Mapping[str, RedirectEntry] = {},
         host_tag: str,
         state_dir: Path,
         now_epoch: float | None,
@@ -121,6 +123,7 @@ class OpState:
         self.state_dir = state_dir
         self.before_files = before_files
         self.synced_items = synced_items
+        self.synced_redirects = synced_redirects
         self.live_items: dict[str, Item] = dict(items)
         self.item_bytes: dict[str, bytes] = {
             iid: before_files[item_rel_path(iid)]
@@ -170,11 +173,43 @@ class OpState:
         self.track_read(item_rel_path(iid))
         return item
 
+    def _synced_redirect_targets(self, iid: str) -> tuple[str, ...]:
+        try:
+            return resolve_redirect(iid, self.synced_redirects)
+        except ValidationError:
+            return ()
+
+    def _track_synced_partner(self, iid: str) -> None:
+        ids = (
+            (iid,)
+            if iid in self.synced_items
+            else (iid, *self._synced_redirect_targets(iid))
+        )
+        for sid in ids:
+            item = self.synced_items.get(sid)
+            self.synced_read_deps[item_rel_path(sid)] = (
+                item.revision.sha256 if item is not None else None
+            )
+
+    def _is_live_winner(self, iid: str) -> bool:
+        if pool_for_item_id(iid) is self.pool:
+            return iid in self.live_items
+        if self.pool is not Pool.LOCAL:
+            return False
+        return iid in self.synced_items or any(
+            t in self.synced_items for t in self._synced_redirect_targets(iid)
+        )
+
     def add_resolved(self, id_x: str, id_y: str) -> None:
         pair = canonical_conflict_pair(id_x, id_y)
         if pair not in self._seen_resolved:
             self._seen_resolved.add(pair)
             self.resolved_pairs.append(pair)
+        for pid in pair:
+            if pool_for_item_id(pid) is self.pool:
+                self.track_read(item_rel_path(pid))
+            elif self.pool is Pool.LOCAL:
+                self._track_synced_partner(pid)
 
     def ch_count(self, iid: str) -> int:
         return sum(1 for ch in self.channels.values() if iid in ch.members)
@@ -268,13 +303,6 @@ class OpState:
         if pair in self.conflicts:
             del self.conflicts[pair]
             self.conflicts_resolved += 1
-        for pid in pair:
-            if pool_for_item_id(pid) is self.pool:
-                self.track_read(item_rel_path(pid))
-            elif pid in self.synced_items:
-                self.synced_read_deps[item_rel_path(pid)] = self.synced_items[
-                    pid
-                ].revision.sha256
         winner = id_x if action == "keep_a" else (id_y if action == "keep_b" else "")
         loser = id_y if action == "keep_a" else (id_x if action == "keep_b" else "")
         if loser:
@@ -282,6 +310,8 @@ class OpState:
                 raise ValidationError(
                     f"H5 {self.pool.value} compactor cannot delete {loser}"
                 )
+            if not self._is_live_winner(winner):
+                raise ValidationError(f"resolve_conflict: winner {winner} is missing")
             if loser in self.live_items:
                 self.remove_item(loser, reason=f"conflict_resolved:{winner}")
                 if loser in self.initial_buffer and loser not in self.discarded_buffer:

@@ -24,7 +24,7 @@ from agentkit.memory._compactor_slice import (
     build_channel_signal_lines,
     format_conflict_line,
 )
-from agentkit.memory._conflicts import reconcile_cross_pool_conflict
+from agentkit.memory._conflicts import RedirectEntry, reconcile_cross_pool_conflict
 from agentkit.memory._ids import item_id_created_epoch
 from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._lint import snapshot_pool_v3_files
@@ -57,6 +57,7 @@ class PoolSnapshot:
     items: dict[str, Item]
     before_files: dict[str, bytes]
     synced_items: dict[str, Item] = field(default_factory=dict)
+    synced_redirects: dict[str, RedirectEntry] = field(default_factory=dict)
 
     def channels_of(self, item_id: str) -> list[str]:
         """Return the sorted slugs of the channels that hold `item_id`."""
@@ -137,6 +138,7 @@ def load_pool_snapshot(
                 it = parse_item_bytes(raw, path=pool_root / rel, pool=pool)
                 items[it.id] = it
         synced_items: dict[str, Item] = {}
+        synced_redirects: dict[str, RedirectEntry] = {}
         if pool is Pool.LOCAL and synced_root is not None:
             try:
                 s_pr = _load_pool_routing_unlocked(synced_root, Pool.SYNCED)
@@ -144,24 +146,26 @@ def load_pool_snapshot(
                     it.id: it for it in load_pool_items(synced_root, Pool.SYNCED)
                 }
                 s_ids = set(s_pr.item_ids)
-                s_redirs = {e.old_id: e for e in s_pr.redirects}
+                synced_redirects = {e.old_id: e for e in s_pr.redirects}
                 reconciled = tuple(
                     reconcile_cross_pool_conflict(
                         rec,
                         synced_root=synced_root,
                         synced_item_ids=s_ids,
-                        synced_redirects=s_redirs,
+                        synced_redirects=synced_redirects,
                     )
                     for rec in pr.conflicts
                 )
                 pr = replace(pr, conflicts=reconciled)
             except (ValidationError, OSError):
                 synced_items = {}
+                synced_redirects = {}
         return PoolSnapshot(
             routing=pr,
             items=items,
             before_files=before_files,
             synced_items=synced_items,
+            synced_redirects=synced_redirects,
         )
 
 

@@ -18,7 +18,9 @@ from agentkit.memory._ids import pool_for_item_id, validate_item_id
 from agentkit.memory._locks import atomic_write_json, iter_jsonl
 from agentkit.memory._pool_server import received_sources
 from agentkit.memory._runners import _scrub_secret_text
-from agentkit.memory._session import show_source
+from agentkit.memory._session import _ItemMissingError, show_source
+from agentkit.memory._source import ResolvedSource, load_receipts
+from agentkit.memory._store import item_rel_path
 
 
 @dataclass(slots=True)
@@ -49,6 +51,7 @@ class CompactorToolContext:
     now_epoch: float
     commit_message: str
     initial_seen_revs: dict[str, str] = field(default_factory=dict)
+    initial_seen_synced_revs: dict[str, str] = field(default_factory=dict)
     patrol_channel: str | None = None
 
     def write_private(self, path: Path) -> None:
@@ -92,32 +95,50 @@ def verify_requested_sources(
     repo_root: Path | None,
     receipt_log: Path,
     state_dir: Path,
+    verified_synced_revs: dict[str, str | None] | None = None,
 ) -> tuple[str, int]:
     """Resolve requested item sources via `show_source()`, issuing receipts for verified hits."""
     lines: list[str] = []
     unverified_count = 0
+
+    def _show(local_root: Path | None, item_id: str) -> tuple[ResolvedSource, ...]:
+        return show_source(
+            synced,
+            local_root,
+            item_id,
+            transcript_roots=transcript_roots,
+            repo_root=repo_root,
+            receipt_log=receipt_log,
+            state_dir=state_dir,
+        )
+
     for tid in dict.fromkeys(target.strip() for target in targets):
+        is_live_synced = False
         try:
             item_pool = pool_for_item_id(validate_item_id(tid))
             is_blocked = pool is Pool.SYNCED and item_pool is Pool.LOCAL
-            results = (
-                ()
-                if is_blocked
-                else show_source(
-                    synced,
-                    local if pool is Pool.LOCAL else None,
-                    tid,
-                    transcript_roots=transcript_roots,
-                    repo_root=repo_root,
-                    receipt_log=receipt_log,
-                    state_dir=state_dir,
-                )
-            )
+            if is_blocked:
+                results: tuple[ResolvedSource, ...] = ()
+            elif pool is Pool.LOCAL and item_pool is Pool.SYNCED and synced is not None:
+                try:
+                    results = _show(None, tid)
+                    is_live_synced = True
+                except _ItemMissingError:
+                    results = _show(local, tid)
+            else:
+                results = _show(local if pool is Pool.LOCAL else None, tid)
         except AgentKitMemoryError as exc:
             lines.append(render("memory/wake#unverified", id=tid, error=exc))
             unverified_count += 1
             continue
         if any(r.verified for r in results):
+            if is_live_synced and verified_synced_revs is not None:
+                for receipt in reversed(load_receipts(receipt_log)):
+                    if receipt.item_id == tid:
+                        verified_synced_revs.setdefault(
+                            item_rel_path(tid), receipt.item_rev
+                        )
+                        break
             lines.extend(
                 (
                     render(
