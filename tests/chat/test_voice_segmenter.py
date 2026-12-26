@@ -127,6 +127,21 @@ def test_turn_endpoint_commits_on_short_pause_and_holds_on_false() -> None:
     assert len(seen_durations) == 2
 
 
+def test_audio_intake_never_waits_for_the_turn_endpoint() -> None:
+    checked: list[bytes] = []
+
+    def ends_turn(wav: bytes) -> bool:
+        checked.append(wav)
+        return True
+
+    seg = MultiSpeakerSegmenter(turn_endpoint_fn=ends_turn)
+    assert seg.push_pcm16("u1", tone(0.4), now=1.0) == []
+    assert seg.push_pcm16("u1", silence(1.0), now=2.0) == []
+    assert checked == []
+    assert [clip.kind for clip in seg.tick(now=2.0)] == ["final"]
+    assert len(checked) == 1
+
+
 def test_turn_endpoint_error_falls_back_to_silence_commit() -> None:
     cfg = VoiceSegmenterConfig(
         pre_roll_s=0.0,

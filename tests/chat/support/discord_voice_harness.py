@@ -108,7 +108,9 @@ class FakeVoiceChannel(FakeChannel):
 
 
 class VoiceHarness:
-    def __init__(self, allowed: bool, on_turn: TurnCallback | None) -> None:
+    def __init__(
+        self, allowed: bool, on_turn: TurnCallback | None, **options: Any
+    ) -> None:
         self.client = FakeClient()
         self.guild = VoiceGuild(1)
         self.client.guilds.append(self.guild)
@@ -123,6 +125,7 @@ class VoiceHarness:
             allowed_user_ids=[self.alice.id] if allowed else None,
             client_factory=lambda: self.client,
             clock=lambda: self.now,
+            **options,
         )
         self.core: Core
         self.router: Router
@@ -190,10 +193,14 @@ class VoiceHarness:
 
 @contextmanager
 def running_voice(
-    data_dir: Path, *, allowed: bool = False, on_turn: TurnCallback | None = None
+    data_dir: Path,
+    *,
+    allowed: bool = False,
+    on_turn: TurnCallback | None = None,
+    **options: Any,
 ) -> Generator[VoiceHarness]:
     """Run a `DiscordVoiceAdapter` on a fake client until the block exits."""
-    h = VoiceHarness(allowed, on_turn)
+    h = VoiceHarness(allowed, on_turn, **options)
     with chat(data_dir, h.adapter, h.runtime) as (h.core, h.router):
         h.adapter.bind(h.router)
         thread = threading.Thread(target=h.adapter.run)

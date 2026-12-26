@@ -15,6 +15,7 @@ import pytest
 from support.cli import write_config
 from support.t3_server import FakeT3
 
+from agentkit.chat import _discord_voice_cli
 from agentkit.chat._app import ENV_T3_TOKEN
 from agentkit.chat._discord_settings import ENV_DISCORD_TOKEN
 from agentkit.chat._discord_voice_cli import load_config
@@ -57,6 +58,9 @@ def test_example_config_loads() -> None:
         ({"allowed_user_ids": []}, "allowed_user_ids"),
         ({"project": ""}, "project"),
         ({"t3code": []}, "t3code"),
+        ({"use_t3_turn_endpoint": 1}, "use_t3_turn_endpoint"),
+        ({"voice": {"pause_check_s": 9}}, "pause_check_s must not exceed"),
+        ({"voice": {"sample_rate": 48000}}, "voice.sample_rate must be 16000"),
     ],
 )
 def test_cli_reports_config_errors(
@@ -100,3 +104,31 @@ def test_cli_runs_the_adapter_bound_to_the_router(
         config["t3code"]["base_url"] = t3.base_url
         assert cli_entrypoint(["--config", _write(tmp_path, config)]) == 0
     assert calls == ["bind", "run"]
+
+
+def test_voice_settings_reach_the_adapter(
+    tmp_path: Path, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    options: list[dict[str, Any]] = []
+
+    def stop_before_serving(**given: Any) -> None:
+        options.append(given)
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(_discord_voice_cli, "DiscordVoiceAdapter", stop_before_serving)
+    monkeypatch.setenv(ENV_DISCORD_TOKEN, "token")
+    config["voice"] = {"silence_commit_s": 2}
+    with closing(FakeT3()) as t3:
+        monkeypatch.setenv(ENV_T3_TOKEN, t3.token)
+        for enabled, base_url in (
+            (True, t3.base_url),
+            (True, "http://127.0.0.1:1"),
+            (False, t3.base_url),
+        ):
+            config["use_t3_turn_endpoint"] = enabled
+            config["t3code"]["base_url"] = base_url
+            assert cli_entrypoint(["--config", _write(tmp_path, config)]) == 2
+        assert t3.turn_endpoint_prepares == 1
+    detectors = [given["turn_endpoint_fn"] for given in options]
+    assert callable(detectors[0]) and detectors[1:] == [None, None]
+    assert options[0]["voice_config"].silence_commit_s == 2.0

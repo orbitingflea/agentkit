@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import logging
 import os
 import secrets
 import sys
@@ -49,14 +48,12 @@ from agentkit.chat._prompts import meeting_reply_hint, meeting_system_prompt
 from agentkit.chat._rpc import IPCError, send_command
 from agentkit.chat._t3_client import validate_http_url
 from agentkit.chat._validate import opt_bool, positive_int, segment
-from agentkit.chat._voice_connector import DEFAULT_MAX_CHAT_CHARS
+from agentkit.chat._voice_connector import DEFAULT_MAX_CHAT_CHARS, prepare_turn_endpoint
 from agentkit.chat._voice_segmenter import TurnEndpointFn, VoiceSegmenterConfig
 from agentkit.chat.meeting import MeetingAdapter
 from agentkit.chat.t3code import ENV_T3_THREAD_ID, T3Runtime
 
 __all__ = ["cli_entrypoint", "load_config"]
-
-logger = logging.getLogger("agentkit.chat.meeting")
 
 _TOP_KEYS = frozenset(
     {
@@ -279,19 +276,6 @@ def _fail(
     return code
 
 
-def _prepare_turn_endpoint(runtime: T3Runtime) -> TurnEndpointFn | None:
-    """Warm up T3's end-of-speech detector, or return `None` if T3 has none."""
-    try:
-        runtime.client.prepare_voice_turn_endpoint()
-    except Exception:
-        logger.warning(
-            "T3 voice turn-endpoint unavailable; falling back to silence threshold",
-            exc_info=True,
-        )
-        return None
-    return runtime.client.detect_voice_turn_endpoint
-
-
 def _run_join(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="agentkit chat meeting join",
@@ -385,7 +369,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
             reply_hint=meeting_reply_hint(cfg.socket_path),
         )
         if cfg.use_t3_turn_endpoint:
-            turn_endpoint_fn = _prepare_turn_endpoint(runtime)
+            turn_endpoint_fn = prepare_turn_endpoint(runtime)
         attendee = AttendeeClient(base_url=cfg.attendee_url, api_key=api_key)
         adapter = MeetingAdapter(
             client=attendee,

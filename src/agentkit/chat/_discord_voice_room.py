@@ -71,6 +71,7 @@ class VoiceRoom:
         voice: Any,
         *,
         get_channel: Callable[[int], Any],
+        segmenter: MultiSpeakerSegmenter,
         make_sink: Callable[[Any, MultiSpeakerSegmenter], Any],
         on_clips: Callable[[list[AudioClip]], None],
         clock: Callable[[], float],
@@ -81,7 +82,7 @@ class VoiceRoom:
         self._make_sink = make_sink
         self._on_clips = on_clips
         self._clock = clock
-        self._segmenter = MultiSpeakerSegmenter(clock=clock)
+        self._segmenter = segmenter
         self._last_occupied = clock()
 
     def _is_over(self) -> bool:
@@ -92,12 +93,20 @@ class VoiceRoom:
             self._last_occupied = self._clock()
         return self._clock() - self._last_occupied >= EMPTY_GRACE_S
 
+    async def _tick(self) -> None:
+        """Tick off the event loop, and keep the clips even when cancelled."""
+        ticking = asyncio.create_task(asyncio.to_thread(self._segmenter.tick))
+        try:
+            await asyncio.shield(ticking)
+        finally:
+            self._on_clips(await ticking)
+
     async def run(self) -> None:
         try:
             while not self._is_over():
                 if self._voice.is_connected() and not self._voice.is_listening():
                     self._voice.listen(self._make_sink(self._voice, self._segmenter))
-                self._on_clips(self._segmenter.tick())
+                await self._tick()
                 await asyncio.sleep(POLL_S)
         finally:
             self._voice.stop_listening()

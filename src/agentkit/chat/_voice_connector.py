@@ -2,28 +2,52 @@
 
 from __future__ import annotations
 
+import logging
 import tempfile
 import threading
 import time
 import uuid
 from collections import deque
 from collections.abc import Callable
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from agentkit.chat._types import DeliveryUnknown, PartialDelivery
 from agentkit.chat._validate import positive_int
-from agentkit.chat._voice_segmenter import AudioClip, format_voice_message
+from agentkit.chat._voice_segmenter import (
+    AudioClip,
+    TurnEndpointFn,
+    format_voice_message,
+)
+
+if TYPE_CHECKING:
+    from agentkit.chat._t3_runtime import T3Runtime
 
 __all__ = [
     "DEFAULT_MAX_CHAT_CHARS",
     "CallChat",
     "ingest_clip",
+    "prepare_turn_endpoint",
     "split_chat_text",
 ]
 
 DEFAULT_MAX_CHAT_CHARS = 1000
 _ECHO_WINDOW_S = 60.0
 _T = TypeVar("_T")
+
+logger = logging.getLogger("agentkit.chat.voice_connector")
+
+
+def prepare_turn_endpoint(runtime: T3Runtime) -> TurnEndpointFn | None:
+    """Warm up T3's end-of-speech detector, or return `None` if T3 has none."""
+    try:
+        runtime.client.prepare_voice_turn_endpoint()
+    except Exception:
+        logger.warning(
+            "T3 voice turn-endpoint unavailable; falling back to silence threshold",
+            exc_info=True,
+        )
+        return None
+    return runtime.client.detect_voice_turn_endpoint
 
 
 def ingest_clip(ingest: Callable[..., _T], clip: AudioClip) -> _T:
