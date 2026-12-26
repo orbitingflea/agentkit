@@ -246,23 +246,58 @@ def init_v3_pool(
         ensure_local_pool_git_repo(pool_root)
 
 
-def _validate_single_line_field(name: str, value: str, max_chars: int) -> None:
-    if not value.strip():
-        raise ValidationError(f"{name} cannot be empty")
+def validate_single_line_field(
+    name: str, value: object, max_chars: int, *, strip: bool = False
+) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{name} must be a non-empty single-line string")
     if "\n" in value or "\r" in value:
         raise ValidationError(f"{name} must be a single line")
-    if len(value) > max_chars:
+    checked = value.strip() if strip else value
+    if not checked.strip():
+        raise ValidationError(f"{name} cannot be empty")
+    if len(checked) > max_chars:
         raise ValidationError(
-            f"{name} length {len(value)} exceeds {max_chars}-char limit"
+            f"{name} length {len(checked)} exceeds {max_chars}-char limit"
         )
+    return checked
+
+
+def validate_card_body(body: object, *, body_limit_suffix: str = "") -> str:
+    if not isinstance(body, str) or not body.strip():
+        raise ValidationError("item body cannot be empty")
+    clean_body = body.strip()
+    if len(clean_body) > MAX_BODY_CHARS:
+        raise ValidationError(
+            f"body length {len(clean_body)} exceeds {MAX_BODY_CHARS}-char limit"
+            f"{body_limit_suffix}"
+        )
+    return clean_body
+
+
+def validate_card_text_fields(
+    keywords: object,
+    summary: object,
+    body: object,
+    *,
+    strip_single_line: bool = False,
+    body_limit_suffix: str = "",
+) -> tuple[str, str, str]:
+    clean_kw = validate_single_line_field(
+        "keywords", keywords, MAX_KEYWORDS_CHARS, strip=strip_single_line
+    )
+    clean_sum = validate_single_line_field(
+        "summary", summary, MAX_SUMMARY_CHARS, strip=strip_single_line
+    )
+    clean_body = validate_card_body(body, body_limit_suffix=body_limit_suffix)
+    return clean_kw, clean_sum, clean_body
 
 
 def _validate_card(
     keywords: str, summary: str, as_of: str, sources: Sequence[str], body: str
 ) -> str:
     """Check the fields of a card and return its body without outer blank space."""
-    _validate_single_line_field("keywords", keywords, MAX_KEYWORDS_CHARS)
-    _validate_single_line_field("summary", summary, MAX_SUMMARY_CHARS)
+    _, _, clean_body = validate_card_text_fields(keywords, summary, body)
     validate_as_of(as_of)
     if not sources:
         raise ValidationError(
@@ -273,13 +308,6 @@ def _validate_card(
             raise ValidationError(
                 "each 'sources' entry must be a non-empty single line"
             )
-    clean_body = body.strip()
-    if not clean_body:
-        raise ValidationError("item body cannot be empty")
-    if len(clean_body) > MAX_BODY_CHARS:
-        raise ValidationError(
-            f"body length {len(clean_body)} exceeds {MAX_BODY_CHARS}-char limit"
-        )
     return clean_body
 
 

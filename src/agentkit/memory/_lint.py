@@ -29,7 +29,6 @@ from agentkit.memory._conflicts import (
     resolve_redirect,
 )
 from agentkit.memory._ids import (
-    LOCAL_ITEM_REF_RE,
     extract_local_item_id_refs,
     item_sort_key,
     pool_for_item_id,
@@ -74,6 +73,25 @@ _DEFAULT_FORBIDDEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+def find_forbidden_patterns(
+    texts: Sequence[str],
+    *,
+    patterns: Sequence[tuple[re.Pattern[str], str]] = _DEFAULT_FORBIDDEN_PATTERNS,
+) -> list[str]:
+    return [
+        desc
+        for pattern, desc in patterns
+        if any(pattern.search(text) for text in texts)
+    ]
+
+
+def find_local_item_refs(texts: Sequence[str]) -> tuple[str, ...]:
+    refs: set[str] = set()
+    for text in texts:
+        refs.update(extract_local_item_id_refs(text))
+    return tuple(sorted(refs, key=item_sort_key))
+
+
 def _lint_item_content(
     item: Item,
     *,
@@ -106,9 +124,8 @@ def _lint_item_content(
         item.body,
         *(item.sources if pool is Pool.SYNCED else ()),
     )
-    for pattern, desc in forbidden:
-        if any(pattern.search(text) for text in checked_texts):
-            issues.append(LintIssue(label, f"H5 forbidden {desc} in item text"))
+    for desc in find_forbidden_patterns(checked_texts, patterns=forbidden):
+        issues.append(LintIssue(label, f"H5 forbidden {desc} in item text"))
 
 
 def _item_rel_sort_key(rel: str) -> tuple[int, str]:
@@ -191,22 +208,15 @@ def lint_virtual_pool(
             issues=issues,
         )
         if pool is Pool.SYNCED:
-            l_refs: set[str] | None = None
-            for txt in (item.body, item.keywords, item.summary, *item.sources):
-                found = LOCAL_ITEM_REF_RE.findall(txt)
-                if found:
-                    if l_refs is None:
-                        l_refs = set(found)
-                    else:
-                        l_refs.update(found)
-            if l_refs:
-                for ref in sorted(l_refs, key=item_sort_key):
-                    h5_local_issues.append(
-                        LintIssue(
-                            label,
-                            f"H5 synced item cannot reference local item: {ref}",
-                        )
+            for ref in find_local_item_refs(
+                (item.body, item.keywords, item.summary, *item.sources)
+            ):
+                h5_local_issues.append(
+                    LintIssue(
+                        label,
+                        f"H5 synced item cannot reference local item: {ref}",
                     )
+                )
 
     if h5_local_issues:
         issues.extend(h5_local_issues)
@@ -247,12 +257,10 @@ def lint_virtual_pool(
             issues.append(
                 LintIssue(label, "H4 channel member IDs must be sorted canonically")
             )
-        for pattern, desc in forbidden:
-            if pattern.search(ch.label):
-                issues.append(LintIssue(label, f"H5 forbidden {desc} in channel label"))
+        for desc in find_forbidden_patterns((ch.label,), patterns=forbidden):
+            issues.append(LintIssue(label, f"H5 forbidden {desc} in channel label"))
         if pool is Pool.SYNCED:
-            label_l_refs = extract_local_item_id_refs(ch.label)
-            for ref in sorted(label_l_refs, key=item_sort_key):
+            for ref in find_local_item_refs((ch.label,)):
                 issues.append(
                     LintIssue(
                         label,

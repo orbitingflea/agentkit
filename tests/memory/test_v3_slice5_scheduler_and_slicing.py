@@ -31,40 +31,19 @@ from agentkit.memory._compactor_scheduler import (
     save_compactor_state,
 )
 from agentkit.memory._compactor_slice import CompactorSlice, next_slice
-from agentkit.memory._routing import Channel, PoolRouting
+from agentkit.memory._routing import Channel
 from agentkit.memory._selector_format import _est_tokens, available_input_tokens
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import SMALL_DRAWERS, append_a1, compact, host_config
+from tests.memory._support import (
+    SMALL_DRAWERS,
+    append_a1,
+    compact,
+    host_config,
+    make_ids,
+    pool_routing,
+)
 
 _SLICE_LIMIT = "agentkit.memory._compactor_slice.MAX_INPUT_TOKENS"
-
-
-def _make_ids(prefix: str, count: int) -> tuple[str, ...]:
-    alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
-    out: list[str] = []
-    for i in range(count):
-        seq = alphabet[(i // 1024) % 32] + alphabet[(i // 32) % 32] + alphabet[i % 32]
-        out.append(f"{prefix}-03k9ma10{seq}")
-    return tuple(out)
-
-
-def _routing(
-    *,
-    channels: dict[str, Channel],
-    buffer_ids: tuple[str, ...] = (),
-) -> PoolRouting:
-    item_ids = tuple(
-        sorted({*buffer_ids, *(m for ch in channels.values() for m in ch.members)})
-    )
-    return PoolRouting(
-        pool=Pool.SYNCED,
-        root=Path("/tmp/fake-synced"),
-        item_ids=item_ids,
-        channels=channels,
-        buffer_ids=buffer_ids,
-        conflicts=(),
-        redirects=(),
-    )
 
 
 def test_r6_reserved_patrol_beats_aged_buffer_and_oversized_channel() -> None:
@@ -78,17 +57,17 @@ def test_r6_reserved_patrol_beats_aged_buffer_and_oversized_channel() -> None:
         patrol_interval_hours=4.0,
         min_gap_minutes=10.0,
     )
-    buf = _make_ids("s", 4)
+    buf = make_ids("s", 4)
     ch_global = Channel(
-        "global", Pool.SYNCED, "Global", "always", "2026-12-01", _make_ids("s", 2)
+        "global", Pool.SYNCED, "Global", "always", "2026-12-01", make_ids("s", 2)
     )
     ch_big = Channel(
-        "big", Pool.SYNCED, "Big", "matched", "2026-12-10", _make_ids("s", 10)
+        "big", Pool.SYNCED, "Big", "matched", "2026-12-10", make_ids("s", 10)
     )
     ch_old = Channel(
-        "alpha", Pool.SYNCED, "Alpha", "matched", "2026-12-01", _make_ids("s", 3)
+        "alpha", Pool.SYNCED, "Alpha", "matched", "2026-12-01", make_ids("s", 3)
     )
-    rt = _routing(
+    rt = pool_routing(
         channels={"global": ch_global, "big": ch_big, "alpha": ch_old}, buffer_ids=buf
     )
     st = CompactorState(last_run_at=now - 900.0, last_patrol_at=now - 5 * 3600.0)
@@ -115,12 +94,12 @@ def test_r6_failing_patrol_channel_backs_off_without_starving_peers() -> None:
         min_gap_minutes=0.0,
     )
     ch_a = Channel(
-        "alpha", Pool.SYNCED, "Alpha", "matched", "2026-12-01", _make_ids("s", 2)
+        "alpha", Pool.SYNCED, "Alpha", "matched", "2026-12-01", make_ids("s", 2)
     )
     ch_b = Channel(
-        "beta", Pool.SYNCED, "Beta", "matched", "2026-12-02", _make_ids("s", 2)
+        "beta", Pool.SYNCED, "Beta", "matched", "2026-12-02", make_ids("s", 2)
     )
-    rt = _routing(channels={"alpha": ch_a, "beta": ch_b})
+    rt = pool_routing(channels={"alpha": ch_a, "beta": ch_b})
     st = CompactorState(last_patrol_at=now - 5 * 3600.0)
 
     u1 = next_unit(rt, st, policy, now, buffer_created_at={})
@@ -145,11 +124,11 @@ def test_r6_aged_buffer_beats_oversized_and_no_progress_prevents_l0_starvation()
         patrol_interval_hours=4.0,
         min_gap_minutes=0.0,
     )
-    buf = _make_ids("s", 4)
+    buf = make_ids("s", 4)
     ch_big = Channel(
-        "big", Pool.SYNCED, "Big", "matched", "2026-12-13", _make_ids("s", 8)
+        "big", Pool.SYNCED, "Big", "matched", "2026-12-13", make_ids("s", 8)
     )
-    rt = _routing(channels={"big": ch_big}, buffer_ids=buf)
+    rt = pool_routing(channels={"big": ch_big}, buffer_ids=buf)
     st = CompactorState(last_patrol_at=now - 60.0)
 
     # Priority 3: aged buffer beats oversized channel
@@ -198,8 +177,8 @@ def test_r6_per_item_flush_backoff_prevents_hol_blocking() -> None:
         patrol_interval_hours=4.0,
         min_gap_minutes=0.0,
     )
-    buf = _make_ids("s", 3)
-    rt = _routing(channels={}, buffer_ids=buf)
+    buf = make_ids("s", 3)
+    rt = pool_routing(channels={}, buffer_ids=buf)
     st = CompactorState(last_patrol_at=now)
     record_buffer_item_failure(st, buf[0], now=now)
 

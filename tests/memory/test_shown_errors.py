@@ -13,8 +13,7 @@ from agentkit.memory._cli import main as cli_main
 from agentkit.memory._config import default_host_config_path
 from agentkit.memory._drain import drain_all
 from tests.memory._compactor_mcp_client import noop_compactor_runner
-from tests.memory._support import compact
-from tests.memory.test_v3_agentic_compactor_cas import _make_cfg
+from tests.memory._support import compact, host_config
 
 
 def test_init_reports_a_local_pool_without_history(
@@ -61,7 +60,15 @@ def test_a_failed_checked_date_is_a_logged_compactor_failure(
 ) -> None:
     synced = tmp_path / "synced"
     init_v3_pool(synced, Pool.SYNCED)
-    config = _make_cfg(tmp_path, synced=synced)
+    config = host_config(
+        tmp_path / "state",
+        synced=synced,
+        compactor={
+            "buffer_high": 1,
+            "patrol_interval_hours": 4.0,
+            "min_gap_minutes": 0.0,
+        },
+    )
 
     def fail(_request: object) -> None:
         raise OSError("disk full")

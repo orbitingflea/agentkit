@@ -13,10 +13,10 @@ from agentkit.memory import (
     ORGANIZER_ENV_VAR,
     OrganizerRequest,
     OrganizerResult,
-    _BuiltInRunner,
 )
 from agentkit.memory._quota import parse_retry_after_seconds
 from agentkit.memory._runners import _scrub_secret_text, _WindowRunner
+from agentkit.memory._types import _BuiltInRunner
 
 _MAX_TAG_REASON_CHARS = 200
 

@@ -10,6 +10,7 @@ import pytest
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
     RECEIPT_LOG_ENV_VAR,
+    AgentKitMemoryError,
     ConfigError,
     Pool,
     RedirectEntry,
@@ -25,6 +26,7 @@ from agentkit.memory import (
     resolve_source,
 )
 from agentkit.memory._cli import main as cli_main
+from agentkit.memory._source import append_receipt
 from tests.memory._support import append_nocommit
 
 
@@ -305,3 +307,57 @@ def test_v3_cli_list_views_and_read_redirect(
     redir_json = json.loads(capsys.readouterr().out)
     assert redir_json["state"] == "redirected"
     assert redir_json["redirected_to"] == [id1]
+
+
+def test_append_receipt_truncates_partial_tail_and_rejects_symlink(
+    tmp_path: Path,
+) -> None:
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "a.txt").write_text("line1\n", encoding="utf-8")
+    src = mint_repo_source("a.txt", 1, 1, "line1")
+    resolved = resolve_source(src, repo_root=code)
+    assert resolved.verified
+
+    receipt_log = tmp_path / "receipts.jsonl"
+    rev_a = "a" * 64
+    rev_b = "b" * 64
+    append_receipt(
+        receipt_log,
+        item_id="s-03k9ma10001",
+        item_rev=rev_a,
+        allowed_sources=[src],
+        resolved=resolved,
+    )
+    with receipt_log.open("ab") as fh:
+        fh.write(b'{"item_id": "s-03k9ma10001", "truncated')
+
+    append_receipt(
+        receipt_log,
+        item_id="s-03k9ma10002",
+        item_rev=rev_b,
+        allowed_sources=[src],
+        resolved=resolved,
+    )
+    raw_lines = receipt_log.read_text(encoding="utf-8").splitlines()
+    assert len(raw_lines) == 2
+    assert [json.loads(line)["item_id"] for line in raw_lines] == [
+        "s-03k9ma10001",
+        "s-03k9ma10002",
+    ]
+    loaded = load_receipts(receipt_log)
+    assert [(r.item_id, r.item_rev) for r in loaded] == [
+        ("s-03k9ma10001", rev_a),
+        ("s-03k9ma10002", rev_b),
+    ]
+
+    link_log = tmp_path / "link.jsonl"
+    link_log.symlink_to(receipt_log)
+    with pytest.raises(AgentKitMemoryError, match="symlink"):
+        append_receipt(
+            link_log,
+            item_id="s-03k9ma10003",
+            item_rev=rev_a,
+            allowed_sources=[src],
+            resolved=resolved,
+        )

@@ -27,38 +27,16 @@ from agentkit.memory._compactor_scheduler import (
     next_unit,
     save_compactor_state,
 )
-from agentkit.memory._routing import Channel, PoolRouting
+from agentkit.memory._routing import Channel
 from agentkit.memory._stats_signals import ChannelSignal
 from agentkit.memory._store import load_pool_items
-from tests.memory._support import SMALL_DRAWERS, append_a1, host_config
-
-
-def _make_ids(prefix: str, count: int) -> tuple[str, ...]:
-    alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
-    out: list[str] = []
-    for i in range(count):
-        seq = alphabet[(i // 1024) % 32] + alphabet[(i // 32) % 32] + alphabet[i % 32]
-        out.append(f"{prefix}-03k9ma10{seq}")
-    return tuple(out)
-
-
-def _routing(
-    *,
-    channels: dict[str, Channel],
-    buffer_ids: tuple[str, ...] = (),
-) -> PoolRouting:
-    item_ids = tuple(
-        sorted({*buffer_ids, *(m for ch in channels.values() for m in ch.members)})
-    )
-    return PoolRouting(
-        pool=Pool.SYNCED,
-        root=Path("/tmp/fake-synced"),
-        item_ids=item_ids,
-        channels=channels,
-        buffer_ids=buffer_ids,
-        conflicts=(),
-        redirects=(),
-    )
+from tests.memory._support import (
+    SMALL_DRAWERS,
+    append_a1,
+    host_config,
+    make_ids,
+    pool_routing,
+)
 
 
 def test_select_unit_computes_miss_counts_only_when_patrol_selected(
@@ -197,8 +175,8 @@ def test_select_unit_computes_miss_counts_only_when_patrol_selected(
         min_gap_minutes=10.0,
         buffer_max_age_hours=1.0,
     )
-    buf_id = _make_ids("s", 1)[0]
-    rt_defer = _routing(
+    buf_id = make_ids("s", 1)[0]
+    rt_defer = pool_routing(
         channels={
             "alpha": Channel(
                 "alpha", Pool.SYNCED, "Alpha", "matched", "2026-12-01", (i1,)

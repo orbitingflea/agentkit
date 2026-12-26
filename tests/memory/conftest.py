@@ -18,6 +18,9 @@ if TYPE_CHECKING:
 
 @pytest.fixture(autouse=True)
 def _isolate_host_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home_dir = tmp_path / "_home"
+    home_dir.mkdir()
+    monkeypatch.setenv("HOME", str(home_dir))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "_xdg_state"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "_xdg_config"))
     monkeypatch.setenv("AGENTKIT_STORE_CONFIG", str(tmp_path / "_store.json"))

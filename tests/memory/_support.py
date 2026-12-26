@@ -36,7 +36,7 @@ from agentkit.memory import (
 )
 from agentkit.memory._compactor import CompactorMode, CompactorOutcome, run_compactor
 from agentkit.memory._publish import PublishResult
-from agentkit.memory._routing import ChannelScan
+from agentkit.memory._routing import Channel, ChannelScan, PoolRouting
 from tests.memory._compactor_mcp_client import mcp_test_env
 
 
@@ -170,6 +170,29 @@ def synced_id(n: int) -> str:
 
 def local_id(n: int) -> str:
     return f"l-03k9ma1{encode_base32(n, 4)}"
+
+
+def make_ids(prefix: str, count: int) -> tuple[str, ...]:
+    return tuple(f"{prefix}-03k9ma1{encode_base32(i, 4)}" for i in range(count))
+
+
+def pool_routing(
+    *,
+    channels: dict[str, Channel],
+    buffer_ids: tuple[str, ...] = (),
+) -> PoolRouting:
+    item_ids = tuple(
+        sorted({*buffer_ids, *(m for ch in channels.values() for m in ch.members)})
+    )
+    return PoolRouting(
+        pool=Pool.SYNCED,
+        root=Path("/tmp/fake-synced"),
+        item_ids=item_ids,
+        channels=channels,
+        buffer_ids=buffer_ids,
+        conflicts=(),
+        redirects=(),
+    )
 
 
 def write_item(
