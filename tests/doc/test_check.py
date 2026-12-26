@@ -6,13 +6,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from agentkit.doc import RepoConfig, check_repo
-
-
-def _init_repo(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    subprocess.run(["git", "-C", str(path), "init", "-q"], env=env, check=True)
+from agentkit.doc import _check as doc_check
+from tests.doc.conftest import init_repo as _init_repo
 
 
 def _write(repo: Path, rel: str, text: str) -> None:
@@ -184,3 +182,28 @@ def test_check_cli_exit_codes_and_json(tmp_path: Path) -> None:
     )
     assert ok.returncode == 0
     assert "docs: ok (1 files)" in ok.stdout
+
+
+def test_check_skips_symlinks_and_handles_missing_file_during_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "docs"
+    _init_repo(repo)
+    _write(repo, "index.md", "# Docs\n")
+    outside = tmp_path / "outside.md"
+    outside.write_text("No frontmatter.\n", encoding="utf-8")
+    (repo / "link.md").symlink_to(outside)
+
+    cfg = RepoConfig(name="docs", path=repo)
+    ok_res = check_repo(cfg)
+    assert ok_res.ok is True
+    assert ok_res.checked_files == 1
+
+    monkeypatch.setattr(
+        doc_check, "list_markdown_files", lambda _r: ("index.md", "vanished.md")
+    )
+    missing_res = check_repo(cfg)
+    assert missing_res.ok is False
+    assert [(i.file, i.code) for i in missing_res.issues] == [
+        ("vanished.md", "unreadable_file")
+    ]

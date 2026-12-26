@@ -144,7 +144,8 @@ def list_markdown_files(repo: RepoConfig) -> tuple[str, ...]:
     for rel in proc.stdout.split("\0"):
         if not rel.endswith(".md") or _is_hidden(rel, subdir):
             continue
-        if (root / rel).is_file():
+        path = root / rel
+        if not path.is_symlink() and path.is_file():
             paths.add(rel)
     return tuple(sorted(paths))
 
@@ -316,7 +317,9 @@ def _is_folder_ignored(root: Path, resolved: str, ignore: tuple[str, ...]) -> bo
     if (
         resolved != "."
         and _run_git(
-            root, ["check-ignore", "-q", "--", f"{resolved}/"], check=False
+            root,
+            ["check-ignore", "-q", "--no-index", "--", f"{resolved}/"],
+            check=False,
         ).returncode
         == 0
     ):

@@ -33,42 +33,13 @@ from agentkit.doc import (
     set_checkpoint,
 )
 from agentkit.doc._cli import main as doc_main
-from agentkit.doc._git import head_sha
 from agentkit.doc._state import record_folder_visit
+from tests.doc.conftest import commit as _commit
+from tests.doc.conftest import init_repo as _init_repo
 
 _INCREMENTAL_SHA256 = "e7ed517e4afa682752f0449f7e3b2f1755cbf1414f5463fbde7823f8970e0da1"
 _REFRESH_SHA256 = "5effeb80cded097677dc468a0561b8fcb08a5159311fb274211f58e59ee88eb0"
 _SKILL_PATH = files("agentkit").joinpath("assets/doc/skills/agentkit-doc/SKILL.md")
-
-
-def _git(cwd: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    return subprocess.run(
-        ["git", "-C", str(cwd), *args],
-        stdin=subprocess.DEVNULL,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-
-
-def _init_repo(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    _git(path, "init", "-q")
-    _git(path, "config", "user.name", "Test")
-    _git(path, "config", "user.email", "test@example.com")
-
-
-def _commit(path: Path, rel: str, content: str, msg: str) -> str:
-    target = path / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-    _git(path, "add", rel)
-    _git(path, "commit", "-q", "-m", msg)
-    sha = head_sha(path)
-    assert sha is not None
-    return sha
 
 
 def test_patrol_templates_match_locked_sha256() -> None:

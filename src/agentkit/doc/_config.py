@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import tomllib
@@ -13,6 +12,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, TypeGuard
 
+from agentkit._numbers import finite_number
 from agentkit.agent import BUILT_IN_RUNNERS, RunnerKind
 
 ENV_CONFIG = "AGENTKIT_DOC_CONFIG"
@@ -213,16 +213,11 @@ def _parse_patrol(raw: Any) -> PatrolConfig:
     effort = (
         _req_str(tbl, "effort", "patrol") if "effort" in tbl else DEFAULT_PATROL_EFFORT
     )
-    timeout = tbl.get("timeout_seconds", DEFAULT_PATROL_TIMEOUT_SECONDS)
-    if (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, (int, float))
-        or not math.isfinite(float(timeout))
-        or float(timeout) <= 0.0
-    ):
+    timeout = finite_number(tbl.get("timeout_seconds", DEFAULT_PATROL_TIMEOUT_SECONDS))
+    if timeout is None or timeout <= 0.0:
         raise ConfigError("patrol.timeout_seconds must be a positive finite number")
     return PatrolConfig(
-        runner=runner, model=model, effort=effort, timeout_seconds=float(timeout)
+        runner=runner, model=model, effort=effort, timeout_seconds=timeout
     )
 
 

@@ -28,37 +28,10 @@ from agentkit.doc import (
     select_oldest_unvisited,
     set_checkpoint,
 )
-from agentkit.doc._git import head_sha, resolve_repo_folder
-
-
-def _git(cwd: Path, *args: str) -> str:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    return subprocess.run(
-        ["git", "-C", str(cwd), *args],
-        stdin=subprocess.DEVNULL,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-
-
-def _init_repo(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    _git(path, "init", "-q")
-    _git(path, "config", "user.name", "Test")
-    _git(path, "config", "user.email", "test@example.com")
-
-
-def _commit(path: Path, rel: str, content: str, msg: str) -> str:
-    target = path / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-    _git(path, "add", rel)
-    _git(path, "commit", "-q", "-m", msg)
-    sha = head_sha(path)
-    assert sha is not None
-    return sha
+from agentkit.doc._git import head_sha, list_markdown_files, resolve_repo_folder
+from tests.doc.conftest import commit as _commit
+from tests.doc.conftest import git as _git
+from tests.doc.conftest import init_repo as _init_repo
 
 
 def test_packaged_skill_assets_present() -> None:
@@ -104,6 +77,12 @@ def test_config_env_overrides_and_validation(
     for text in (
         '[patrol]\nrunner = "bogus"\nmodel = "m"\n',
         '[patrol]\nrunner = "codex"\nmodel = "m"\n',
+        '[patrol]\nrunner = "claude"\nmodel = "m"\ntimeout_seconds = 0\n',
+        '[patrol]\nrunner = "claude"\nmodel = "m"\ntimeout_seconds = -5\n',
+        '[patrol]\nrunner = "claude"\nmodel = "m"\ntimeout_seconds = nan\n',
+        '[patrol]\nrunner = "claude"\nmodel = "m"\ntimeout_seconds = inf\n',
+        '[patrol]\nrunner = "claude"\nmodel = "m"\ntimeout_seconds = true\n',
+        '[patrol]\nrunner = "claude"\nmodel = "m"\ntimeout_seconds = "10"\n',
         '[repos.docs]\npath = "docs"\nsubdir = ""\n',
         '[repos.docs]\npath = "docs"\nignore = "drafts/**"\n',
     ):
@@ -161,6 +140,12 @@ def test_git_isolation_checkpoint_and_folder_selection(
     (repo_dir / ".gitignore").write_text("ignored/\n", encoding="utf-8")
     (repo_dir / "ignored/README.md").parent.mkdir()
     (repo_dir / "ignored/README.md").write_text("# Ignored\n", encoding="utf-8")
+    outside_md = tmp_path / "outside.md"
+    outside_md.write_text("# Secret\n", encoding="utf-8")
+    (repo_dir / "links").mkdir()
+    (repo_dir / "links/ext.md").symlink_to(outside_md)
+    (repo_dir / "guides/alias.md").symlink_to(repo_dir / "index.md")
+    assert list_markdown_files(repo) == ("guides/a.md", "guides/draft.md", "index.md")
     folders = discover_folders(repo)
     assert folders == (".", "guides")
     assert select_oldest_unvisited(folders, {".": "2026-12-24T00:00:00Z"}) == (
@@ -224,6 +209,25 @@ def test_subdir_and_ignore_scope_changes_and_folders(tmp_path: Path) -> None:
     (repo_dir / "docs/gitignored").mkdir(exist_ok=True)
     with pytest.raises(DocError, match="is ignored"):
         resolve_repo_folder(repo, "docs/gitignored")
+    # Force-tracked non-Markdown files or deeper subfolder pages do not un-ignore a gitignored folder (#709).
+    (repo_dir / "docs/gitignored/l.png").write_bytes(b"png")
+    _git(repo_dir, "add", "-f", "docs/gitignored/l.png")
+    with pytest.raises(DocError, match="is ignored"):
+        resolve_repo_folder(repo, "docs/gitignored")
+    (repo_dir / "docs/gitignored/sub").mkdir()
+    (repo_dir / "docs/gitignored/sub/deep.md").write_text("# Deep\n", encoding="utf-8")
+    _git(repo_dir, "add", "-f", "docs/gitignored/sub/deep.md")
+    with pytest.raises(DocError, match="is ignored"):
+        resolve_repo_folder(repo, "docs/gitignored")
+    assert resolve_repo_folder(repo, "docs/gitignored/sub") == "docs/gitignored/sub"
+    _git(
+        repo_dir,
+        "rm",
+        "-q",
+        "-f",
+        "docs/gitignored/l.png",
+        "docs/gitignored/sub/deep.md",
+    )
     file_only = RepoConfig(
         name="app",
         path=repo_dir,

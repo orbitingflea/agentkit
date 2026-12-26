@@ -23,7 +23,8 @@ from agentkit.doc import (
 )
 from agentkit.doc import _sync as doc_sync
 from agentkit.doc._cli import main
-from agentkit.doc._sync import _anonymous_url
+from agentkit.doc._sync import _anonymous_url, fetch_branch
+from tests.doc.conftest import git as _git
 
 FAKE_GITLEAKS = """#!/bin/sh
 for arg in "$@"; do
@@ -55,12 +56,6 @@ def remote(tmp_path: Path) -> Path:
     path = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-q", "--bare", str(path)], check=True)
     return path
-
-
-def _git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True
-    ).stdout.strip()
 
 
 def _machine(tmp_path: Path, name: str, remote: Path) -> RepoConfig:
@@ -377,10 +372,102 @@ def test_anonymous_url(remote: str, url: str | None) -> None:
     assert _anonymous_url(remote) == url
 
 
-@pytest.mark.parametrize("remote", ["origin", "../docs.git", "git://example.com/x"])
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "origin",
+        "../docs.git",
+        "git://example.com/x",
+        "ssh:///srv/docs.git",
+        "ssh://:22/srv/docs.git",
+        "ssh://git@/srv/docs.git",
+    ],
+)
 def test_remote_must_name_its_location(remote: str) -> None:
     with pytest.raises(DocError, match="remote"):
         ensure_private_remote(remote)
+
+
+def test_init_cloned_skips_redundant_fetch_and_rejects_escaping_link_target(
+    tmp_path: Path, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _machine(tmp_path, "one", remote)
+    calls = _record_git_calls(monkeypatch)
+    two = RepoConfig(name="wiki", path=tmp_path / "two", remote=str(remote))
+    assert init_repo(two).status == "cloned"
+    commands = _subcommands(calls)
+    assert commands.count("ls-remote") == 1
+    assert commands.count("fetch") == 1
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (two.path / "escape").symlink_to(outside)
+    escaping = RepoConfig(
+        name="wiki",
+        path=two.path,
+        links=((tmp_path / "mount", "escape/created_outside"),),
+    )
+    with pytest.raises(DocError, match="escapes"):
+        init_repo(escaping)
+    assert not (outside / "created_outside").exists()
+    assert not (tmp_path / "mount").exists()
+
+
+def test_fetch_branch_and_sync_use_fetched_head_when_remote_advances(
+    tmp_path: Path, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = _machine(tmp_path, "one", remote)
+    two = _machine(tmp_path, "two", remote)
+
+    # Advance remote between ls-remote and fetch in fetch_branch().
+    (two.path / "b.md").write_text("from two\n", encoding="utf-8")
+    sync_repo(two)
+    sha_b = _git(remote, "rev-parse", "main")
+    (two.path / "c.md").write_text("newer\n", encoding="utf-8")
+
+    real_run_git = doc_sync._run_git
+    pushed_on_fetch = False
+
+    def advance_before_fetch(
+        repo_path: Path, args: Sequence[str], *, check: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        nonlocal pushed_on_fetch
+        if not pushed_on_fetch and args and args[0] == "fetch":
+            pushed_on_fetch = True
+            sync_repo(two)
+        return real_run_git(repo_path, args, check=check)
+
+    monkeypatch.setattr(doc_sync, "_run_git", advance_before_fetch)
+    fetched = fetch_branch(one.path, str(remote), "main")
+    sha_c = _git(remote, "rev-parse", "main")
+    assert sha_c != sha_b
+    assert fetched == sha_c
+
+    # Advance remote between ls-remote and fetch in sync_repo().
+    (one.path / "a.md").write_text("from one\n", encoding="utf-8")
+    (two.path / "d.md").write_text("latest\n", encoding="utf-8")
+    pushed_on_sync = False
+
+    def advance_before_sync_fetch(
+        repo_path: Path, args: Sequence[str], *, check: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        nonlocal pushed_on_sync
+        if (
+            not pushed_on_sync
+            and repo_path == one.path.resolve()
+            and args
+            and args[0] == "fetch"
+        ):
+            pushed_on_sync = True
+            sync_repo(two)
+        return real_run_git(repo_path, args, check=check)
+
+    monkeypatch.setattr(doc_sync, "_run_git", advance_before_sync_fetch)
+    result = sync_repo(one)
+    assert result.status == "pushed"
+    assert (one.path / "d.md").read_text(encoding="utf-8") == "latest\n"
+    assert _git(remote, "show", "main:d.md") == "latest"
+    assert _git(remote, "show", "main:a.md") == "from one"
 
 
 def test_cli_init_links_folders_and_sync_reports_each_repo(
