@@ -22,6 +22,9 @@ sources:
   - id: push-args
     resource: "../src/agentkit/review/_egress/git_push_args.py"
     title: "Remote address check"
+  - id: release-asset
+    resource: "../src/agentkit/review/_egress/release_asset.py"
+    title: "Large release asset inspection"
   - id: sandbox
     resource: "../src/agentkit/agent/_sandbox.py"
     title: "Sandbox mounts"
@@ -33,7 +36,7 @@ sources:
     title: "User request of 2026-12-25"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T21:36:45+00:00
+  at: 2026-12-26T13:01:06+00:00
 status: stable
 ---
 
@@ -57,6 +60,7 @@ agentkit has two kinds of protection. Both can refuse an action, but they promis
 - **Chat text check.** It refuses an outgoing message that looks like a dump of environment variables or contains a known token format.[^leak-guard]
 - **Secret masking.** It replaces the literal secret and its JSON-escaped form in outputs and logs. Any other encoding of the secret stays readable.[^scrub]
 - **Push privacy check.** It runs only when the agent starts the `git` wrapper,[^git-wrapper] and it decides from the address of the remote whether to check the push.[^push-args]
+- **GitHub write proxy.** It checks only the requests that a client sends to its socket. For a release asset above 16 MiB it checks the name, size, hash and archive member names, and [not the content](review.md#github-write-proxy).[^release-asset]
 - **Your own `PreTool` hooks.** A hook that crashes or runs out of time counts as no decision, and the tool call goes ahead.[^hook-format]
 - **Tool allowlist.** `AllowlistTools` depends on the settings of each agent CLI and leaves [some tools open](agent.md#limits-of-the-tool-allowlist).
 
@@ -83,6 +87,7 @@ For a security boundary, one way around it is a defect. A protection that must h
 [^scrub]: Secret masking
 [^git-wrapper]: Git wrapper for the push check
 [^push-args]: Remote address check
+[^release-asset]: Large release asset inspection
 [^sandbox]: Sandbox mounts
 [^store-http]: Store token check
 [^request]: User request of 2026-12-25

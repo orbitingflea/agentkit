@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import hashlib
 import http.client
+import io
 import ipaddress
+import itertools
 import os
 import shutil
 import socket
 import ssl
+import tempfile
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -17,6 +23,7 @@ from urllib.parse import urlsplit
 _MAX_HEADER_BYTES = 64 * 1024
 _STREAM_CHUNK_BYTES = 64 * 1024
 _DEFAULT_UPSTREAM_TIMEOUT = 60.0
+_UPLOAD_RESPONSE_TIMEOUT = 600.0
 _LOCAL_HOST_SUFFIXES: tuple[str, ...] = (".localhost", ".local", ".internal")
 _HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
     {
@@ -79,6 +86,18 @@ class BlockedHostError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class SpooledBody:
+    """Request body held in an unlinked temporary file until close()."""
+
+    file: io.RawIOBase
+    size: int
+    sha256: str
+
+    def close(self) -> None:
+        self.file.close()
+
+
+@dataclass(frozen=True, slots=True)
 class UpstreamRequest:
     """Validated outbound HTTP request passed to the HTTPS forwarder."""
 
@@ -86,7 +105,7 @@ class UpstreamRequest:
     host: str
     target: str
     headers: tuple[tuple[str, str], ...]
-    body: bytes
+    body: bytes | SpooledBody
     resolved_addrs: tuple[ResolvedAddress, ...] | None = None
 
 
@@ -184,16 +203,24 @@ def _parse_host_header(raw_host: str) -> str:
     return value
 
 
-def _read_body(
+def _read_exactly(rfile: Any, length: int, error: str) -> Iterator[bytes]:
+    while length:
+        data: bytes = rfile.read(min(length, _STREAM_CHUNK_BYTES))
+        if not data:
+            raise BadHttpRequest(400, error)
+        yield data
+        length -= len(data)
+
+
+def _body_chunks(
     rfile: Any,
     te_vals: list[str],
     cl_vals: list[str],
     max_body_bytes: int,
-) -> bytes:
+) -> Iterator[bytes]:
     if te_vals:
         if te_vals != ["chunked"]:
             raise BadHttpRequest(400, f"unsupported Transfer-Encoding: {te_vals!r}")
-        chunks: list[bytes] = []
         total = 0
         while True:
             size_line: bytes = rfile.readline(1024)
@@ -212,24 +239,19 @@ def _read_body(
                     if not trailer.endswith(b"\n"):
                         raise BadHttpRequest(400, "truncated chunked trailer")
                     if trailer in (b"\r\n", b"\n"):
-                        break
-                break
+                        return
             total += chunk_size
             if total > max_body_bytes:
                 raise BadHttpRequest(
                     413, f"request body exceeds {max_body_bytes} bytes"
                 )
-            data: bytes = rfile.read(chunk_size)
-            if len(data) != chunk_size:
-                raise BadHttpRequest(400, "truncated chunked body")
+            yield from _read_exactly(rfile, chunk_size, "truncated chunked body")
             crlf: bytes = rfile.read(2)
             if crlf != b"\r\n":
                 raise BadHttpRequest(400, "missing chunk terminator")
-            chunks.append(data)
-        return b"".join(chunks)
 
     if not cl_vals:
-        return b""
+        return
     if len(set(cl_vals)) != 1:
         raise BadHttpRequest(400, "conflicting Content-Length headers")
     try:
@@ -240,16 +262,65 @@ def _read_body(
         raise BadHttpRequest(400, "negative Content-Length")
     if length > max_body_bytes:
         raise BadHttpRequest(413, f"request body exceeds {max_body_bytes} bytes")
-    body: bytes = rfile.read(length)
-    if len(body) != length:
-        raise BadHttpRequest(400, "truncated request body")
-    return body
+    yield from _read_exactly(rfile, length, "truncated request body")
 
 
-def read_http_request(
-    rfile: Any, wfile: Any, max_body_bytes: int
-) -> tuple[str, str, str, str, list[tuple[str, str]], bytes] | None:
-    """Parse one HTTP/1.x request from rfile (supporting chunked & 100-continue)."""
+def _spool_body(chunks: Iterable[bytes]) -> SpooledBody:
+    digest = hashlib.sha256()
+    try:
+        with contextlib.ExitStack() as cleanup:
+            spool = cleanup.enter_context(
+                tempfile.TemporaryFile(prefix="agentkit-review-upload-")
+            )
+            for chunk in chunks:
+                digest.update(chunk)
+                spool.write(chunk)
+            size = spool.tell()
+            body = SpooledBody(spool.detach(), size, digest.hexdigest())
+            cleanup.pop_all()
+            return body
+    except OSError as exc:
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise BadHttpRequest(
+                507, "not enough temporary disk space for the upload"
+            ) from exc
+        raise
+
+
+def read_request_body(
+    rfile: Any,
+    wfile: Any,
+    headers: list[tuple[str, str]],
+    *,
+    max_memory_bytes: int,
+    max_body_bytes: int,
+) -> bytes | SpooledBody:
+    """Read one body (chunked & 100-continue), spooling to disk above max_memory_bytes."""
+    te_vals = [v.lower() for k, v in headers if k.lower() == "transfer-encoding"]
+    cl_vals = [v for k, v in headers if k.lower() == "content-length"]
+    if te_vals and cl_vals:
+        raise BadHttpRequest(400, "ambiguous Transfer-Encoding and Content-Length")
+
+    expect_vals = [v.lower() for k, v in headers if k.lower() == "expect"]
+    if any(v == "100-continue" for v in expect_vals):
+        wfile.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+        wfile.flush()
+
+    chunks = _body_chunks(rfile, te_vals, cl_vals, max_body_bytes)
+    buffered: list[bytes] = []
+    size = 0
+    for chunk in chunks:
+        buffered.append(chunk)
+        size += len(chunk)
+        if size > max_memory_bytes:
+            return _spool_body(itertools.chain(buffered, chunks))
+    return b"".join(buffered)
+
+
+def read_request_head(
+    rfile: Any,
+) -> tuple[str, str, str, str, list[tuple[str, str]]] | None:
+    """Parse one HTTP/1.x request line and its headers, leaving the body unread."""
     raw_line: bytes = rfile.readline(_MAX_HEADER_BYTES + 1)
     if not raw_line:
         return None
@@ -306,18 +377,7 @@ def read_http_request(
     else:
         raise BadHttpRequest(400, f"unsupported request target: {raw_target!r}")
 
-    te_vals = [v.lower() for k, v in headers if k.lower() == "transfer-encoding"]
-    cl_vals = [v for k, v in headers if k.lower() == "content-length"]
-    if te_vals and cl_vals:
-        raise BadHttpRequest(400, "ambiguous Transfer-Encoding and Content-Length")
-
-    expect_vals = [v.lower() for k, v in headers if k.lower() == "expect"]
-    if any(v == "100-continue" for v in expect_vals):
-        wfile.write(b"HTTP/1.1 100 Continue\r\n\r\n")
-        wfile.flush()
-
-    body = _read_body(rfile, te_vals, cl_vals, max_body_bytes)
-    return method.upper(), host, path, query, headers, body
+    return method.upper(), host, path, query, headers
 
 
 class _PinnedHTTPSConnection(http.client.HTTPConnection):
@@ -385,9 +445,17 @@ def default_https_forwarder(
             if low in _HOP_BY_HOP_HEADERS or low in ("host", "content-length"):
                 continue
             conn.putheader(name, val)
-        if req.body or req.method in ("POST", "PUT", "PATCH"):
-            conn.putheader("Content-Length", str(len(req.body)))
-        conn.endheaders(req.body if req.body else None)
+        if isinstance(req.body, SpooledBody):
+            conn.putheader("Content-Length", str(req.body.size))
+            conn.blocksize = _STREAM_CHUNK_BYTES
+            req.body.file.seek(0)
+            with contextlib.suppress(BrokenPipeError):
+                conn.endheaders(req.body.file)
+            conn.sock.settimeout(_UPLOAD_RESPONSE_TIMEOUT)
+        else:
+            if req.body or req.method in ("POST", "PUT", "PATCH"):
+                conn.putheader("Content-Length", str(len(req.body)))
+            conn.endheaders(req.body if req.body else None)
         resp = conn.getresponse()
         return UpstreamResponse(
             resp.status, resp.reason, tuple(resp.getheaders()), resp, conn

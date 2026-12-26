@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -189,7 +189,7 @@ def ask_once(
     path: str,
     *,
     host: str = "api.github.com",
-    body: bytes | None = None,
+    body: bytes | Iterator[bytes] | None = None,
     headers: Mapping[str, str] | None = None,
     **server_options: Any,
 ) -> tuple[http.client.HTTPResponse, bytes]:
