@@ -73,8 +73,19 @@ def test_read_regular_bytes_sizes_short_reads_and_hazards(
     assert exc_info.value.errno == errno.ELOOP
     assert len(os.listdir("/proc/self/fd")) == before_fds
 
-    # Verify short os.read returns loop until EOF without truncating.
+    # Verify large regular files read in one st_size-sized read plus EOF probe.
     real_read = os.read
+    read_calls: list[int] = []
+
+    def counting_read(fd: int, n: int) -> bytes:
+        read_calls.append(n)
+        return real_read(fd, n)
+
+    monkeypatch.setattr(os, "read", counting_read)
+    assert read_regular_bytes(large) == large_data
+    assert len(read_calls) == 2 and read_calls[0] == len(large_data)
+
+    # Verify short os.read returns loop until EOF without truncating.
     monkeypatch.setattr(os, "read", lambda fd, n: real_read(fd, min(n, 13)))
     assert read_regular_bytes(small) == b"hello world"
     assert read_regular_bytes(large) == large_data
