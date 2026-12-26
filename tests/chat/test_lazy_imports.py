@@ -141,6 +141,25 @@ print(json.dumps({{"before": before_access, "resolved": sorted(all_names)}}))
     assert not unexpected, unexpected
 
 
+def test_chat_testing_submodule_access_stays_lazy_and_cached(tmp_path: Path) -> None:
+    probe = """
+import importlib, json, sys
+import agentkit.chat
+
+assert "testing" in dir(agentkit.chat)
+assert "agentkit.chat.testing" not in sys.modules
+first = agentkit.chat.testing
+second = agentkit.chat.testing
+assert first is second
+assert first is importlib.import_module("agentkit.chat.testing")
+assert first.MockAdapter is agentkit.chat.MockAdapter
+assert first.MockRuntime is agentkit.chat.MockRuntime
+print(json.dumps({"ok": True}))
+"""
+    data = _run_probe(probe, home=tmp_path)
+    assert data == {"ok": True}
+
+
 @pytest.mark.skipif(shutil.which("pyrefly") is None, reason="pyrefly not installed")
 @pytest.mark.parametrize(
     ("module_name", "filename"),

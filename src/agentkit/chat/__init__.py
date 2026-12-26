@@ -4,6 +4,7 @@ import typing as _typing
 from importlib import import_module as _import_module
 
 if _typing.TYPE_CHECKING:
+    from agentkit.chat import testing as testing
     from agentkit.chat._core import Core
     from agentkit.chat._external import ExternalBackend, ExternalNotFoundError
     from agentkit.chat._leak_guard import OutboundLeakError
@@ -86,6 +87,10 @@ __all__ = [
 if not _typing.TYPE_CHECKING:
 
     def __getattr__(name: str) -> _typing.Any:
+        if name == "testing":
+            value = _import_module(".testing", __name__)
+            globals()[name] = value
+            return value
         module_name = _EXPORTS.get(name)
         if module_name is None:
             raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -94,4 +99,4 @@ if not _typing.TYPE_CHECKING:
         return value
 
     def __dir__() -> list[str]:
-        return sorted({*globals(), *__all__})
+        return sorted({*globals(), *__all__, "testing"})
