@@ -79,6 +79,8 @@ class MeetingReceiverServer:
         self._tick_interval = tick_interval
         self._stop = threading.Event()
         with contextlib.ExitStack() as stack:
+            if zoom_oauth is not None:
+                stack.callback(zoom_oauth.close)
             webhook = http.server.ThreadingHTTPServer(
                 (webhook_listen.host, webhook_listen.port), self._make_http_handler()
             )

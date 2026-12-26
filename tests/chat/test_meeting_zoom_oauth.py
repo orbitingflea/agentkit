@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -94,6 +95,7 @@ def test_zoom_oauth_callback_exchanges_code_and_escapes_errors(sock_dir: Path) -
             base = f"http://127.0.0.1:{srv.webhook_port}"
             status, body = _http_call(f"{base}/oauth/callback")
             assert status == 200 and "Ready" in body
+            assert "/style.css" not in body and "href='/'" not in body
 
             status, body = _http_call(f"{base}/oauth/callback?error=%3Cbad%3E")
             assert status == 400 and "&lt;bad&gt;" in body and "<bad>" not in body
@@ -231,6 +233,84 @@ def test_zoom_deauthorize_verifies_signature_validates_and_deletes(
             )
             assert status == 200
             assert received_webhooks == [{"trigger": "bot.state_change"}]
+    finally:
+        attendee.close()
+
+
+def test_zoom_deauthorize_skips_newer_reconnections_and_meets_deadline(
+    sock_dir: Path,
+) -> None:
+    attendee = FakeAttendee()
+    attendee.zoom_connections = [
+        {
+            "id": "zoc_old",
+            "user_id": "u_alice",
+            "account_id": "acct_1",
+            "created_at": "2026-12-25T01:00:00Z",
+        },
+        {
+            "id": "zoc_new",
+            "user_id": "u_alice",
+            "account_id": "acct_1",
+            "created_at": "2026-12-25T02:00:00Z",
+        },
+    ]
+    secret = "zoom-webhook-secret"
+    try:
+        client = AttendeeClient(base_url=attendee.base_url, api_key=attendee.api_key)
+        callbacks = ZoomOAuthCallbacks(
+            client=client, secret_token=secret, deauthorize_ack_timeout=0.15
+        )
+        with receiver(sock_dir / "meeting.sock", zoom_oauth=callbacks) as srv:
+            base = f"http://127.0.0.1:{srv.webhook_port}"
+            retry_raw = json.dumps(
+                {
+                    "event": "app_deauthorized",
+                    "payload": {
+                        "user_id": "u_alice",
+                        "account_id": "acct_1",
+                        "deauthorization_time": "2026-12-25T01:30:00.000Z",
+                    },
+                }
+            ).encode()
+            status, body = _http_call(
+                f"{base}/zoom/deauthorize",
+                method="POST",
+                body=retry_raw,
+                headers=_zoom_headers(secret, retry_raw),
+            )
+            assert status == 200
+            assert json.loads(body) == {
+                "ok": True,
+                "deleted_connections": ["zoc_old"],
+            }
+            assert [c["id"] for c in attendee.zoom_connections] == ["zoc_new"]
+
+            attendee.zoom_delay = 0.4
+            slow_raw = json.dumps(
+                {
+                    "event": "app_deauthorized",
+                    "payload": {
+                        "user_id": "u_alice",
+                        "account_id": "acct_1",
+                        "deauthorization_time": "2026-12-25T03:00:00.000Z",
+                    },
+                }
+            ).encode()
+            started = time.monotonic()
+            status, body = _http_call(
+                f"{base}/zoom/deauthorize",
+                method="POST",
+                body=slow_raw,
+                headers=_zoom_headers(secret, slow_raw),
+            )
+            elapsed = time.monotonic() - started
+            assert status == 200 and json.loads(body) == {"ok": True, "pending": True}
+            assert elapsed < 0.35
+            deadline = time.monotonic() + 2.0
+            while attendee.zoom_connections and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert attendee.zoom_connections == []
     finally:
         attendee.close()
 

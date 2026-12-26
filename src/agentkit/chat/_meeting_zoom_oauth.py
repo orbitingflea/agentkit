@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import hmac
 import html
@@ -9,9 +10,14 @@ import json
 import logging
 import urllib.parse
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
-from agentkit.chat._meeting_attendee import AttendeeClient, AttendeeError
+from agentkit.chat._meeting_attendee import (
+    AttendeeClient,
+    AttendeeError,
+    parse_utc_timestamp,
+)
 
 __all__ = ["DEFAULT_ZOOM_DEAUTHORIZE_PATH", "ZoomOAuthCallbacks"]
 
@@ -36,10 +42,8 @@ def _verify_zoom_signature(
 def _html_response(status: int, title: str, body: str) -> tuple[int, bytes, str]:
     page = (
         f"<!doctype html><html><head><meta charset='utf-8'>"
-        f"<title>{html.escape(title)}</title>"
-        f"<link rel='stylesheet' href='/style.css'></head><body>"
-        f"<h1>{html.escape(title)}</h1><p>{body}</p>"
-        f"<p><a href='/'>Back</a></p></body></html>"
+        f"<title>{html.escape(title)}</title></head><body>"
+        f"<h1>{html.escape(title)}</h1><p>{body}</p></body></html>"
     ).encode()
     return status, page, _HTML_TYPE
 
@@ -58,11 +62,20 @@ class ZoomOAuthCallbacks:
         redirect_uri: str | None = None,
         secret_token: str | None = None,
         deauthorize_path: str = DEFAULT_ZOOM_DEAUTHORIZE_PATH,
+        deauthorize_ack_timeout: float = 2.0,
     ) -> None:
         self._client = client
         self._redirect_uri = redirect_uri.strip() if redirect_uri else None
         self._secret_token = secret_token.strip() if secret_token else None
         self._deauthorize_path = deauthorize_path
+        self._ack_timeout = deauthorize_ack_timeout
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="agentkit-zoom-deauth"
+        )
+
+    def close(self) -> None:
+        """Stop accepting new deauthorization background tasks."""
+        self._executor.shutdown(wait=False)
 
     @property
     def oauth_path(self) -> str | None:
@@ -121,6 +134,28 @@ class ZoomOAuthCallbacks:
         """Report readiness for the Zoom deauthorization webhook endpoint."""
         return _json_response(200, {"status": "ready", "endpoint": "zoom_deauthorize"})
 
+    def _run_deauthorize(
+        self,
+        *,
+        user_id: str | None,
+        account_id: str | None,
+        created_before: datetime | None,
+    ) -> list[str]:
+        try:
+            deleted = self._client.delete_zoom_oauth_connections(
+                user_id=user_id,
+                account_id=account_id,
+                created_before=created_before,
+            )
+        except AttendeeError as exc:
+            logger.warning("Failed to delete Zoom OAuth connections: %s", exc)
+            raise
+        logger.info(
+            "Processed Zoom app_deauthorized webhook (deleted %d connection(s))",
+            len(deleted),
+        )
+        return deleted
+
     def handle_deauthorize_post(
         self, raw_body: bytes, *, timestamp: str, signature: str
     ) -> tuple[int, bytes, str]:
@@ -161,16 +196,18 @@ class ZoomOAuthCallbacks:
             account_id = (
                 ev.get("account_id") if isinstance(ev.get("account_id"), str) else None
             )
-            try:
-                deleted = self._client.delete_zoom_oauth_connections(
-                    user_id=user_id, account_id=account_id
-                )
-            except AttendeeError as exc:
-                logger.warning("Failed to delete Zoom OAuth connections: %s", exc)
-                return _json_response(502, {"error": "attendee_failed"})
-            logger.info(
-                "Processed Zoom app_deauthorized webhook (deleted %d connection(s))",
-                len(deleted),
+            deauth_at = parse_utc_timestamp(ev.get("deauthorization_time"))
+            future = self._executor.submit(
+                self._run_deauthorize,
+                user_id=user_id,
+                account_id=account_id,
+                created_before=deauth_at,
             )
+            try:
+                deleted = future.result(timeout=self._ack_timeout)
+            except concurrent.futures.TimeoutError:
+                return _json_response(200, {"ok": True, "pending": True})
+            except AttendeeError:
+                return _json_response(502, {"error": "attendee_failed"})
             return _json_response(200, {"ok": True, "deleted_connections": deleted})
         return _json_response(200, {"ok": True, "ignored_event": event_type})

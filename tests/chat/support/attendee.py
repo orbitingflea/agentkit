@@ -6,6 +6,7 @@ import base64
 import http.server
 import json
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -63,6 +64,7 @@ class FakeAttendee:
         self.created_zoom_connections: list[dict[str, Any]] = []
         self.deleted_zoom_connections: list[str] = []
         self.zoom_fail_status: int | None = None
+        self.zoom_delay: float = 0.0
         self.lock = threading.Lock()
         self._seq = 0
         self._http = http.server.ThreadingHTTPServer(
@@ -107,6 +109,8 @@ class FakeAttendee:
                     if self.headers.get("Authorization") != f"Token {stub.api_key}":
                         self._json(401, {"detail": "unauthorized"})
                         return
+                    if stub.zoom_delay > 0:
+                        time.sleep(stub.zoom_delay)
                     if stub.zoom_fail_status is not None:
                         self._json(stub.zoom_fail_status, {"detail": "zoom error"})
                         return
