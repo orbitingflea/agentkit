@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from agentkit.chat._attachments import FileInput
 from agentkit.chat._external import open_external
 from agentkit.chat._listing import ListStatus
-from agentkit.chat._types import Subscription, Thread, ThreadStatus, ThreadSummary
+from agentkit.chat._types import Thread, ThreadStatus, ThreadSummary
 from agentkit.chat._validate import check_str
 
 if TYPE_CHECKING:
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 ChannelResolver = Callable[[str | None], str | None]
 ProjectResolver = Callable[[str | None], str]
 SessionValidator = Callable[[str], None]
+_Item = TypeVar("_Item")
 
 
 def open_for(
@@ -63,7 +64,7 @@ def open_for(
         )
 
 
-def sole(subs: Sequence[Subscription], cmd: str) -> Subscription:
+def sole(subs: Sequence[_Item], cmd: str) -> _Item:
     """Return the only subscription, or raise ValueError naming `cmd`."""
     if len(subs) != 1:
         raise ValueError(
@@ -79,7 +80,7 @@ def sole_channel(router: Router, session_id: str) -> str | None:
 
 
 def _visible_channels(router: Router, session_id: str) -> set[str]:
-    subs = router.subscriptions_for(session_id) if session_id else []
+    subs = router._membership_rows("session", session_id) if session_id else []
     return {
         found[0]
         for sub in subs
@@ -111,7 +112,7 @@ class SessionActions:
     @property
     def thread_id(self) -> str:
         """Return the only subscribed thread's ID; raise ValueError otherwise."""
-        subs = self._router.subscriptions_for(self._session_id)
+        subs = self._router._membership_rows("session", self._session_id)
         return sole(subs, "thread-id").thread_id
 
     def _run(self, cmd: str, args: dict[str, Any]) -> dict[str, Any]:

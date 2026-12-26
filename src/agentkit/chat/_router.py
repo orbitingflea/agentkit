@@ -21,6 +21,7 @@ from agentkit.chat._prompts import DEFAULT_SYSTEM_PROMPT
 from agentkit.chat._repost_guard import DuplicateRepostError
 from agentkit.chat._router_core import groups
 from agentkit.chat._router_engine import DeliveryEngine
+from agentkit.chat._router_store import Row
 from agentkit.chat._session import SessionActions
 from agentkit.chat._validate import check_str, require_str
 
@@ -105,14 +106,25 @@ class Router:
     def _enter_action(self) -> AbstractContextManager[None]:
         return self._life.enter()
 
+    def _membership_rows(self, kind: str, name: str) -> list[Row]:
+        return [
+            row for row in self._engine.rows(kind, name) if row.session_id is not None
+        ]
+
     def _project_rows(self, kind: str, name: str) -> list[T.Subscription]:
         out: list[T.Subscription] = []
-        for row in self._engine.rows(kind, name):
-            if row.session_id is None:
-                continue
-            found = self._engine.read_log(row.thread_id) if row.cur >= 0 else None
-            ids = found[1].ids[: row.cur + 1] if found else ()
-            cursor = ids[-1] if len(ids) > row.cur >= 0 else None
+        cached_tid: str | None = None
+        cached_log: T.ThreadLog | None = None
+        for row in self._membership_rows(kind, name):
+            assert row.session_id is not None
+            cursor: str | None = None
+            if row.cur >= 0:
+                if row.thread_id != cached_tid:
+                    found = self._engine.read_log(row.thread_id)
+                    cached_tid = row.thread_id
+                    cached_log = found[1] if found else None
+                if cached_log is not None and row.cur < len(cached_log.entries):
+                    cursor = cached_log.entries[row.cur].message.id
             out.append(
                 T.Subscription(row.thread_id, row.session_id, cursor, row.sub_gen)
             )
@@ -140,7 +152,7 @@ class Router:
     @gated
     def session(self, session_id: str) -> SessionActions | None:
         check_str(session_id, "session_id")
-        if session_id and self.subscriptions_for(session_id):
+        if session_id and self._membership_rows("session", session_id):
             return SessionActions(self, session_id)
         return None
 
@@ -179,7 +191,7 @@ class Router:
         self, session_id: str, ref: _Str = None, *, channel: _Str = None
     ) -> bool:
         require_str(session_id, "session_id")
-        subs = self.subscriptions_for(session_id)
+        subs = self._membership_rows("session", session_id)
         if ref is None:
             if channel is not None:
                 raise ValueError("--channel needs --thread")
@@ -204,7 +216,7 @@ class Router:
         if isinstance(thread_ids, str):
             raise TypeError("thread_ids must be a collection of thread IDs, not str")
         allow = set(thread_ids) if thread_ids is not None else None
-        for sub in self.subscriptions_for(session_id):
+        for sub in self._membership_rows("session", session_id):
             if (allow is None or sub.thread_id in allow) and (
                 f := self._core.find_thread_by_id(sub.thread_id)
             ):
@@ -310,7 +322,9 @@ class Router:
                     "reply_to": reply_to,
                     "files": files,
                     "author_id": row.as_id,
-                    "expected_last_msg_id": log.ids[known - 1] if known else "",
+                    "expected_last_msg_id": (
+                        log.entries[known - 1].message.id if known else ""
+                    ),
                     "self_author_from": row.replay_until + 1,
                     "check_repost": not force_no_edit,
                     "fallback_any_agent": len(rows) == 1,
@@ -398,7 +412,7 @@ class Router:
         if title is not None:
             check_str(title, "title")
         eng, ex = self._engine, self._core.find_thread_by_key(project, key)
-        subs = self.subscribers_of(ex.id) if ex is not None else []
+        subs = self._membership_rows("thread", ex.id) if ex is not None else []
         is_bound = [sub.session_id for sub in subs] == [session_id]
         if subs and not is_bound:
             raise ValueError(f"Thread key already bound: {key!r}")

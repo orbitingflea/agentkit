@@ -227,7 +227,7 @@ def _run(
 def _target(
     router: Router, sid: str, cmd: str, ref: str | None, ch: str | None
 ) -> tuple[str, str]:
-    subs = router.subscriptions_for(sid) if sid else []
+    subs = router._membership_rows("session", sid) if sid else []
     if ref is None:
         tid = S.sole(subs, cmd).thread_id
         if (found := router.core.find_thread_by_id(tid)) is None:
