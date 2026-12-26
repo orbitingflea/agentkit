@@ -325,19 +325,12 @@ def test_watcher_failure_burst_skips_thread_log_reads_and_preserves_sub_gen(
             assert log_reads == []
             assert subs_for_calls == []
 
-            # Bump sess-1's sub_gen on k1 so the old usage_limit suppression no longer matches.
-            assert router.unsubscribe("sess-1", "k1", channel="p1") is True
-            router.subscribe("sess-1", "k1", channel="p1")
-            assert router.snapshot().active_sessions == frozenset()
-            log_reads.clear()
-            subs_for_calls.clear()
-
             # A transient membership error during a failure-burst snapshot must propagate,
             # reconnect without advancing sequence, and perform zero log reads.
             fail_burst_once = True
             burst = shell_snapshot(
                 20,
-                shell_thread("sess-1", run="r1", lastErrorClass="usage_limit"),
+                shell_thread("sess-1", run="r0", lastErrorClass="usage_limit"),
                 shell_thread("sess-2", run="r2", lastError="boom-2"),
                 shell_thread("sess-3", run="r3", lastError="boom-3"),
             )
@@ -348,11 +341,10 @@ def test_watcher_failure_burst_skips_thread_log_reads_and_preserves_sub_gen(
                 "afterSequence": 10,
             }
 
-            # Replayed failure-burst snapshot delivers all three (including bumped sub_gen
-            # on sess-1) with zero thread_log or subscriptions_for calls.
+            # Replayed failure-burst snapshot delivers sess-2/3 with zero log reads while
+            # keeping sess-1's seeded usage_limit suppression armed at its initial sub_gen.
             fake.shell_send(burst, SYNCED)
-            assert sorted(notices_of(adapter, 3)) == [
-                ("k1", USAGE_NOTICE),
+            assert sorted(notices_of(adapter, 2)) == [
                 ("k2", FAILED_NOTICE),
                 ("k3", FAILED_NOTICE),
             ]
@@ -368,6 +360,27 @@ def test_watcher_failure_burst_skips_thread_log_reads_and_preserves_sub_gen(
                     shell_thread("sess-2", run="r5", lastError="sentinel"), 22
                 ),
             )
-            assert notices_of(adapter, 4)[-1] == ("k2", FAILED_NOTICE)
+            after_sentinel = notices_of(adapter, 3)
+            assert len(after_sentinel) == 3
+            assert after_sentinel[-1] == ("k2", FAILED_NOTICE)
+            assert log_reads == []
+            assert subs_for_calls == []
+
+            # Bump sess-1's sub_gen on k1; a live thread.updated usage_limit now notifies
+            # only because _subscribed_rows returns the new sub_gen (pruning the old entry).
+            assert router.unsubscribe("sess-1", "k1", channel="p1") is True
+            router.subscribe("sess-1", "k1", channel="p1")
+            assert router.snapshot().active_sessions == frozenset()
+            log_reads.clear()
+            subs_for_calls.clear()
+
+            fake.shell_send(
+                shell_updated(
+                    shell_thread("sess-1", run="r6", lastErrorClass="usage_limit"), 23
+                )
+            )
+            after_resub = notices_of(adapter, 4)
+            assert len(after_resub) == 4
+            assert after_resub[-1] == ("k1", USAGE_NOTICE)
             assert log_reads == []
             assert subs_for_calls == []
