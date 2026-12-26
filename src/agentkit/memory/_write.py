@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import os
+import re
 import sys
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from agentkit._source_hash import normalize_excerpt
-from agentkit.agent import AgentKitAgentError, SessionStreamBatch, SessionTarget
+from agentkit.agent import (
+    AgentKitAgentError,
+    SessionEvent,
+    SessionStreamBatch,
+    SessionTarget,
+    render_session_view,
+)
 from agentkit.memory import (
     AgentKitMemoryError,
     HostConfig,
@@ -23,7 +32,6 @@ from agentkit.memory._bookmarks import (
     target_key,
 )
 from agentkit.memory._extract_io import (
-    _load_delivered_catalog_lines,
     commit_validated_pool_snapshot,
     write_draft,
 )
@@ -36,7 +44,22 @@ from agentkit.memory._store import initialized_pools, validate_pool_roots
 from agentkit.memory._transcript_window import build_next_window
 from agentkit.memory._write_lint import evaluate_soft_write_lint, log_write_lint_event
 
-_COMMAND = "agentkit memory write"
+_MESSAGE_KINDS = frozenset({"user", "agent_message", "assistant"})
+_SHELL_TOOL_FIELDS: Mapping[str, str] = {
+    "bash": "command",
+    "command_execution": "command",
+    "shell_command": "command",
+    "shell": "command",
+    "local_shell_call": "command",
+    "exec": "command",
+    "exec_command": "cmd",
+    "run_command": "CommandLine",
+}
+_WRITE_CMD_RE = re.compile(
+    r"(?:^|&&|\|\||[;|\n])[ \t]*"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S+[ \t]+)*"
+    r"(?:\S+/)?agentkit[ \t]+memory[ \t]+write(?=[ \t\r\n;|&]|$)"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +75,90 @@ class NewItem:
     force_reason: str = ""
 
 
+def _shell_command(event: SessionEvent) -> str | Sequence[str] | None:
+    if not event.tool_name:
+        return None
+    low = event.tool_name.strip().lower()
+    field = (
+        "command"
+        if low.endswith(("_bash", ".bash", "/bash", ":bash"))
+        else _SHELL_TOOL_FIELDS.get(low)
+    )
+    if field is None:
+        return None
+    if isinstance(event.args, str):
+        return event.args
+    if not isinstance(event.args, Mapping):
+        return None
+    val = event.args.get(field)
+    if val is None:
+        target = field.lower()
+        val = next(
+            (
+                v
+                for k, v in event.args.items()
+                if isinstance(k, str) and k.lower() == target
+            ),
+            None,
+        )
+    if isinstance(val, str) or (
+        isinstance(val, Sequence) and all(isinstance(part, str) for part in val)
+    ):
+        return val
+    return None
+
+
+def _is_write_command(event: SessionEvent) -> bool:
+    command = _shell_command(event)
+    if command is None:
+        return False
+    if isinstance(command, str):
+        return _WRITE_CMD_RE.search(command) is not None
+    words = list(command)
+    while words and "=" in words[0] and words[0].partition("=")[0].isidentifier():
+        words.pop(0)
+    return (
+        len(words) >= 3
+        and os.path.basename(words[0]) == "agentkit"
+        and words[1] == "memory"
+        and words[2] == "write"
+    )
+
+
+def _iter_arg_values(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        if value.strip():
+            yield value
+    elif isinstance(value, (bool, int, float)):
+        yield str(value)
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _iter_arg_values(item)
+    elif isinstance(value, list):
+        if value and all(isinstance(item, str) for item in value):
+            joined = " ".join(item.strip() for item in value if item.strip())
+            if joined:
+                yield joined
+        else:
+            for item in value:
+                yield from _iter_arg_values(item)
+
+
+def _event_holds_quote(event: SessionEvent, wanted: str) -> bool:
+    if event.kind in _MESSAGE_KINDS:
+        return wanted in normalize_excerpt(event.text)
+    if event.kind != "tool_call" or _is_write_command(event):
+        return False
+    call_only = render_session_view(
+        (replace(event, is_error=False, output=None, text=""),)
+    ).removeprefix("Tool: ")
+    if wanted not in normalize_excerpt(call_only):
+        return False
+    return any(
+        wanted in normalize_excerpt(part) for part in _iter_arg_values(event.args)
+    )
+
+
 def _find_quote(stream: SessionStreamBatch, quote: str) -> int | None:
     """Return the latest user message that holds `quote`, else the latest other place.
 
@@ -61,10 +168,9 @@ def _find_quote(stream: SessionStreamBatch, quote: str) -> int | None:
     if not wanted:
         return None
     found = [
-        (event.kind == "user", event.seq)
+        (raw.kind == "user", event.seq)
         for event in stream.events
-        if wanted in (text := normalize_excerpt(event.text))
-        and not (event.kind == "tool_call" and _COMMAND in text)
+        if (raw := event.event) is not None and _event_holds_quote(raw, wanted)
     ]
     return max(found)[1] if found else None
 
@@ -172,15 +278,14 @@ def write_item(
         raise ValidationError(f"{item.pool.value} pool is not configured/initialized")
     if item.pool is Pool.SYNCED:
         check_copy_has_owner(root, config.paths)
-    target = load_session_context(session, state_dir=real_state).target
+    ctx = load_session_context(session, state_dir=real_state)
+    target = ctx.target
     if target is None or target.check() != "live":
         raise ValidationError(f"session has no readable transcript: {session!r}")
     for pool in pools:
         recover_pending_tx(real_state, pool)
 
-    _, delivered_ids = _load_delivered_catalog_lines(
-        layout, session=session, state_dir=real_state
-    )
+    delivered_ids = frozenset((*ctx.injected, *ctx.read))
     draft = _check_evidence(
         item,
         target=target,
