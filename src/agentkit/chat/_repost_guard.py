@@ -137,6 +137,15 @@ def _effective_length(normalized: str) -> int:
     return total
 
 
+def _meets_effective_length(normalized: str, minimum: int) -> bool:
+    length = len(normalized)
+    if length >= minimum:
+        return True
+    if 2 * length < minimum:
+        return False
+    return _effective_length(normalized) >= minimum
+
+
 def _shingles(normalized: str) -> Counter[str]:
     end = len(normalized) - _SHINGLE_SIZE + 1
     return Counter(normalized[idx : idx + _SHINGLE_SIZE] for idx in range(end))
@@ -161,25 +170,32 @@ def find_repost_match(
     can_edit: CanEditCheck | None = None,
 ) -> tuple[Message, bool, float] | None:
     """Return `(matched_message, is_latest, dice)` if `text` looks like a repost."""
-    norm_new = _normalize(text)
-    if _effective_length(norm_new) < MIN_NEW_EFFECTIVE_LEN:
-        return None
-    new_shingles = _shingles(norm_new)
-    latest = select_last_agent_record(
-        records, author_ids=author_ids, fallback_any_agent=fallback_any_agent
-    )
-    latest_id = latest[0].id if latest is not None else None
-    tail_id = records[-1][0].id if records else None
     candidates = recent_agent_records(
         records, author_ids=author_ids, fallback_any_agent=fallback_any_agent
     )
+    if reply_to is not None:
+        candidates = [
+            (prev, ext_id) for prev, ext_id in candidates if prev.reply_to == reply_to
+        ]
+    if not candidates:
+        return None
+    norm_new = _normalize(text)
+    if not _meets_effective_length(norm_new, MIN_NEW_EFFECTIVE_LEN):
+        return None
+    tail_id = records[-1][0].id if records else None
+    latest_id: str | None = None
+    new_shingles: Counter[str] | None = None
     best: tuple[Message, bool, float] | None = None
     for prev, ext_id in candidates:
-        if reply_to is not None and prev.reply_to != reply_to:
-            continue
         norm_prev = _normalize(prev.text)
-        if _effective_length(norm_prev) < MIN_PREV_EFFECTIVE_LEN:
+        if not _meets_effective_length(norm_prev, MIN_PREV_EFFECTIVE_LEN):
             continue
+        if new_shingles is None:
+            new_shingles = _shingles(norm_new)
+            latest = select_last_agent_record(
+                records, author_ids=author_ids, fallback_any_agent=fallback_any_agent
+            )
+            latest_id = latest[0].id if latest is not None else None
         dice, old_covered = _score_shingles(_shingles(norm_prev), new_shingles)
         if not (
             dice >= DICE_THRESHOLD
