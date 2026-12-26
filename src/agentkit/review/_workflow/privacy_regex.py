@@ -85,6 +85,8 @@ def privacy_rules_digest(
         "rules_text": spec.rules_text,
         "secrets_only": secrets_only,
     }
+    if spec.tie_priority:
+        payload["tie_priority"] = sorted(spec.tie_priority)
     if gitleaks:
         payload["gitleaks"] = True
     raw = json.dumps(

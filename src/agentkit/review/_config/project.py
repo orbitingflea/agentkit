@@ -85,6 +85,7 @@ class ClassifierSpec:
     choices: tuple[ClassifyChoice, ...]
     rules_text: str = ""
     rules_files: tuple[ConfigFileDigest, ...] = ()
+    tie_priority: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

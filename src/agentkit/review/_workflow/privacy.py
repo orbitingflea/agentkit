@@ -83,7 +83,7 @@ def _policy_for_slug(
 ) -> tuple[ClassifierSpec, str]:
     pc = host.privacy_check
     is_secrets = pc.is_secrets_only(repo_slug)
-    spec = pc.spec_for_repo(repo_slug)
+    spec = pc.gate_spec(repo_slug)
     classifiers, min_classifiers = pc.effective_classifiers(
         host.panel.classifiers, host.panel.min_classifiers
     )
@@ -339,6 +339,12 @@ def execute_privacy_check(
                     ws,
                     scrubber,
                 )
+                vid = stored.verdict_id
+                current = _db_op(lambda: read_privacy_verdict_by_id(runs_db, vid))
+                if current is not None:
+                    stored = current
+            if stored.stage == "recheck":
+                delete_recheck_snapshot(runs_db, stored.verdict_id)
             if stored.run_id == run_id:
                 result = replace(
                     result,
@@ -398,6 +404,7 @@ def execute_privacy_recheck(
             "host.toml [privacy_check].recheck_classifier or recheck_classifiers must be set for privacy-recheck"
         )
 
+    scrubber = initial_scrubber(host.harnesses)
     existing: PrivacyVerdict | None = None
     if verdict_id is not None:
         vid = verdict_id
@@ -417,6 +424,7 @@ def execute_privacy_recheck(
                 existing,
                 spec=spec,
                 host_config=host_config,
+                scrubber=scrubber,
             )
         loaded = load_recheck_snapshot(runs_db, existing.verdict_id)
         if loaded is None:
@@ -440,7 +448,6 @@ def execute_privacy_recheck(
 
     preflight_runners(flatten_seat_chains(recheck_seats), host.runners, runner_override)
     slug_key = resolved_slug or ""
-    scrubber = initial_scrubber(host.harnesses)
 
     with freeze_workspace(
         resolved,

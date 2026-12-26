@@ -147,7 +147,7 @@ def _save_verdict(
     if host.runs_database is None:
         return verdict
     return save_privacy_verdict(
-        host.runs_database, verdict, initial_scrubber(host.harnesses)
+        host.runs_database, verdict, initial_scrubber(host.harnesses), pass_choice=None
     )
 
 
@@ -171,6 +171,7 @@ def _run_one_check(
             attachments={},
             runner_override=runner_override,
             host_only=True,
+            tie_priority=check.block_choices,
             addendum=addendum,
         )
         if result.status != "ok" or result.choice is None:

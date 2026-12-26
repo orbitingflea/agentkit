@@ -136,7 +136,7 @@ def parse_git_push_args(git_args: Sequence[str]) -> ParsedPushCommand:
     m = len(push_args)
     while j < m:
         tok = push_args[j]
-        if tok == "--":
+        if tok in ("--", "--end-of-options"):
             break
         if _is_push_value_long_opt(tok):
             j += 2
@@ -170,7 +170,7 @@ def parse_git_push_args(git_args: Sequence[str]) -> ParsedPushCommand:
 def prepare_push_args(
     push_args: Sequence[str], *, force_dry_run: bool
 ) -> tuple[list[str], bool]:
-    """Strip verify/dry-run flags outside option values and append --verify before --."""
+    """Strip verify/dry-run flags outside option values and insert --verify before positionals."""
     out: list[str] = ["--dry-run"] if force_dry_run else []
     user_no_verify = False
     i = 0
@@ -178,7 +178,7 @@ def prepare_push_args(
     inserted_verify = False
     while i < n:
         tok = push_args[i]
-        if tok == "--":
+        if tok in ("--", "--end-of-options"):
             out.append("--verify")
             inserted_verify = True
             out.extend(push_args[i:])

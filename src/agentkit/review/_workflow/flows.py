@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from fractions import Fraction
 from pathlib import PurePosixPath
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from agentkit.review import (
     ClassifyResult,
@@ -95,7 +95,7 @@ def _seed_shuffle(items: list[tuple[str, str]], input_id: str) -> list[Finding]:
 def _tally_classify_reports(
     slot_reports: Sequence[Sequence[SeatReport[tuple[str, str]]]],
     *,
-    choice_order: Mapping[str, int],
+    choice_order: Mapping[str, tuple[bool, int]],
     req_classifiers: int,
 ) -> tuple[
     Literal["ok", "partial", "failed"],
@@ -103,21 +103,25 @@ def _tally_classify_reports(
     str,
     dict[str, str],
     list[StepFailure],
+    bool,
 ]:
     votes: list[tuple[int, str, str, str]] = []
     failures: list[StepFailure] = []
+    failed_size = False
     for idx, reps in enumerate(slot_reports, start=1):
+        oversized = False
         for rep in reps:
             if isinstance(rep.outcome, Ok):
                 ch, rsn = rep.outcome.value
                 votes.append((idx, rep.seat.name, ch, rsn))
-            else:
-                failures.append(
-                    StepFailure("classify", rep.seat.name, rep.outcome.error)
-                )
+                break
+            failures.append(StepFailure("classify", rep.seat.name, rep.outcome.error))
+            oversized |= rep.outcome.error.startswith("input_too_large")
+        else:
+            failed_size |= oversized
     if not votes:
         reason = "; ".join(f"{f.seat}: {f.error}" for f in failures)
-        return "failed", None, reason, {}, failures
+        return "failed", None, reason, {}, failures, failed_size
     name_counts = Counter(name for _, name, _, _ in votes)
     keys = [
         name if name_counts[name] == 1 else f"{name}#{idx}" for idx, name, _, _ in votes
@@ -131,7 +135,7 @@ def _tally_classify_reports(
     status: Literal["ok", "partial", "failed"] = (
         "ok" if len(votes) >= req_classifiers else "partial"
     )
-    return status, choice, reason, ballots, failures
+    return status, choice, reason, ballots, failures, failed_size
 
 
 def _choice_reminder(
@@ -145,6 +149,11 @@ def _choice_reminder(
     return None
 
 
+class Classification(NamedTuple):
+    result: ClassifyResult
+    failed_size: bool
+
+
 def _run_classify(
     run_id: str,
     spec: ClassifierSpec,
@@ -156,7 +165,7 @@ def _run_classify(
     repo_slug: str | None = None,
     prompt: str | None = None,
     commits_mount: PurePosixPath | None = None,
-) -> ClassifyResult:
+) -> Classification:
     resolved_prompt = (
         prompt
         if prompt is not None
@@ -165,18 +174,20 @@ def _run_classify(
         )
     )
     allowed = {c.name for c in spec.choices}
-    choice_order = {c.name: i for i, c in enumerate(spec.choices)}
+    choice_order = {
+        c.name: (c.name not in spec.tie_priority, i) for i, c in enumerate(spec.choices)
+    }
     req_classifiers = len(profiles) if min_classifiers is None else min_classifiers
 
     reports = seats.ask_all(
         "classify", profiles, resolved_prompt, lambda s: _parse_classify(s, allowed)
     )
-    status, choice, reason, ballots, failures = _tally_classify_reports(
+    status, choice, reason, ballots, failures, failed_size = _tally_classify_reports(
         reports,
         choice_order=choice_order,
         req_classifiers=req_classifiers,
     )
-    return ClassifyResult(
+    result = ClassifyResult(
         run_id=run_id,
         command=spec.name,
         input_id=ws.input_id,
@@ -188,6 +199,7 @@ def _run_classify(
         call_ids=tuple(seats.call_ids),
         reminder=_choice_reminder(spec, status, choice),
     )
+    return Classification(result, failed_size)
 
 
 def _run_find_vote(

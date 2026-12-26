@@ -203,7 +203,7 @@ def run_sandbox_classify(
         seats = stack.enter_context(
             SeatRunner(run_id, command, host, ws, scrubber, runner_override)
         )
-        result = _run_classify(
+        result, _ = _run_classify(
             run_id,
             spec,
             ws,
@@ -259,7 +259,7 @@ def run_fast_privacy_stage(
                 tool_free=True,
                 max_prompt_bytes=max(MAX_PROMPT_BYTES, len(prompt.encode()) + 32_768),
             ) as inline_seats:
-                res = _run_classify(
+                res, failed_size = _run_classify(
                     run_id,
                     spec,
                     ws,
@@ -268,9 +268,7 @@ def run_fast_privacy_stage(
                     min_classifiers=min_classifiers,
                     prompt=prompt,
                 )
-            if res.status == "ok" or not any(
-                f.error.startswith("input_too_large") for f in res.step_failures
-            ):
+            if res.status == "ok" or not failed_size:
                 return res, inline_seats, stage
             inline_failures = res.step_failures
         if privacy.recheck_classifiers:

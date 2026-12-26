@@ -12,7 +12,7 @@ from pathlib import Path
 from agentkit._markdown import render
 from agentkit.review import GitTarget, InputError, PathTarget
 from agentkit.review._egress.git_push_args import classify_git_remote
-from agentkit.review._git import clean_env, discover_repo, resolve_commit, run_git
+from agentkit.review._git import COMMIT_HEX, clean_env, discover_repo, run_git
 from agentkit.review._workflow.privacy_regex import extract_added_diff
 
 _DIFF_TREE_ARGS = (
@@ -248,10 +248,10 @@ def _full_commit_messages(repo_path: Path, commits: Sequence[str]) -> str:
 def _format_push_meta(
     remote_ref: str,
     commit_messages: str,
-    tag_text: str | None,
+    tags: Sequence[str],
 ) -> str:
     parts = [render("review/push#ref", remote_ref=remote_ref)]
-    if tag_text is not None:
+    for tag_text in tags:
         parts.append(render("review/push#tag", tag=tag_text.strip()))
     parts.append(render("review/push#commits", body=commit_messages))
     return "\n\n".join(parts) + "\n"
@@ -266,23 +266,26 @@ def prepare_ref_update(
     check_branch: bool,
 ) -> tuple[PathTarget, GitTarget | None]:
     """Prepare the privacy-check directory and branch diff range for one pushed ref."""
-    obj_type = (
-        run_git(repo_path, "cat-file", "-t", update.local_sha)
-        .stdout.decode("ascii", "replace")
-        .strip()
-    )
-    tag_text: str | None = None
-    if obj_type == "tag":
-        tag_text = run_git(repo_path, "cat-file", "-p", update.local_sha).stdout.decode(
-            "utf-8", "replace"
-        )
-        head_commit = resolve_commit(repo_path, f"{update.local_sha}^{{commit}}")
-    elif obj_type == "commit":
-        head_commit = update.local_sha
-    else:
-        raise InputError(
-            f"unsupported pushed git object type {obj_type!r} for {update.remote_ref}"
-        )
+    head_commit = update.local_sha
+    tags: list[str] = []
+    while True:
+        obj_type = run_git(
+            repo_path, "--no-replace-objects", "cat-file", "-t", head_commit
+        ).stdout.strip()
+        if obj_type == b"commit":
+            break
+        if obj_type != b"tag":
+            raise InputError(
+                f"unsupported pushed git object type {obj_type!r} for {update.remote_ref}"
+            )
+        tag = run_git(
+            repo_path, "--no-replace-objects", "cat-file", "tag", head_commit
+        ).stdout.decode("utf-8", "replace")
+        tags.append(tag)
+        header = tag.partition("\n")[0]
+        head_commit = header.removeprefix("object ")
+        if not header.startswith("object ") or not COMMIT_HEX.fullmatch(head_commit):
+            raise InputError(f"invalid tag target for {update.remote_ref}")
 
     commits, boundary = _unpublished_commits(published, head_commit)
     target = None
@@ -290,12 +293,12 @@ def prepare_ref_update(
         check_branch
         and commits
         and not published.remote_is_empty
-        and obj_type == "commit"
+        and not tags
         and update.remote_ref.startswith("refs/heads/")
     ):
         target = _branch_target(repo_path, head_commit, boundary, published.repo)
     meta = _format_push_meta(
-        update.remote_ref, _full_commit_messages(repo_path, commits), tag_text
+        update.remote_ref, _full_commit_messages(repo_path, commits), tags
     )
     diff_patch: bytes | None = None
     if commits:
