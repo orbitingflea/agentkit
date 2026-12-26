@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -70,12 +71,19 @@ def _git_env() -> dict[str, str]:
 
 
 def _run_git(
-    repo_path: Path, args: Sequence[str], *, check: bool = True
+    repo_path: Path,
+    args: Sequence[str],
+    *,
+    check: bool = True,
+    extra_env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    env = _git_env()
+    if extra_env:
+        env.update(extra_env)
     proc = subprocess.run(
         ["git", "-C", str(repo_path), *args],
         stdin=subprocess.DEVNULL,
-        env=_git_env(),
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -275,14 +283,51 @@ def _resolve_folder(root: Path, folder: str) -> str:
     return target.relative_to(root).as_posix()
 
 
+def _is_folder_ignored(
+    root: Path, resolved: str, pathspec: tuple[str, ...], has_ignore: bool
+) -> bool:
+    if resolved != ".":
+        proc = _run_git(root, ["check-ignore", "-q", "--", f"{resolved}/"], check=False)
+        if proc.returncode == 0:
+            return True
+        if proc.returncode != 1:
+            detail = (
+                proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+            )
+            raise DocError(f"git check-ignore failed in {root}: {detail}")
+    if not has_ignore:
+        return False
+    empty_blob = _run_git(
+        root, ["hash-object", "-t", "blob", "/dev/null"]
+    ).stdout.strip()
+    probe = "agentkit-probe" if resolved == "." else f"{resolved}/agentkit-probe"
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        index_env = {"GIT_INDEX_FILE": str(Path(tmp_dir) / "index")}
+        _run_git(
+            root,
+            ["update-index", "--add", "--cacheinfo", "100644", empty_blob, probe],
+            extra_env=index_env,
+        )
+        out = _run_git(
+            root,
+            ["ls-files", "-z", "--cached", *pathspec],
+            extra_env=index_env,
+        ).stdout
+    return not out
+
+
 def resolve_repo_folder(repo: RepoConfig, folder: str) -> str:
     """Normalize a repository-relative folder and verify it is in the documentation tree."""
-    root, subdir, _ = _doc_tree(repo)
+    root, subdir, pathspec = _doc_tree(repo)
     resolved = _resolve_folder(root, folder)
     if not PurePosixPath(resolved).is_relative_to(subdir):
         raise DocError(f"folder {resolved!r} is outside subdir {subdir!r}")
-    if resolved not in discover_folders(repo):
-        raise DocError(f"folder {resolved!r} has no in-scope Markdown pages")
+    if _is_hidden(resolved, subdir):
+        raise DocError(f"folder {resolved!r} is hidden")
+    if resolved not in discover_folders(repo) and _is_folder_ignored(
+        root, resolved, pathspec, bool(repo.ignore)
+    ):
+        raise DocError(f"folder {resolved!r} is ignored")
     return resolved
 
 
