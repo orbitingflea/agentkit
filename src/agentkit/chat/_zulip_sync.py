@@ -358,6 +358,8 @@ def catch_up_streams(
     state: RealmState,
     stop: threading.Event,
     on_message: MessageHandler,
+    *,
+    marks: Mapping[int, int] | None = None,
 ) -> None:
     """Read the messages the bridge missed, then handle them in ID order.
 
@@ -365,15 +367,20 @@ def catch_up_streams(
     starts after the newest message saved for any stream. That is safe because no
     message is handled before every stream is read.
     """
-    marks = {
-        sid: state.highest_user_ext_id(core, stream_project(settings.project, sid)) or 0
+    resolved_marks = {
+        sid: (
+            marks[sid]
+            if marks is not None and sid in marks
+            else state.highest_user_ext_id(core, stream_project(settings.project, sid))
+            or 0
+        )
         for sid in sorted(state.allowed_stream_ids(settings))
     }
-    newest = max(marks.values(), default=0)
+    newest = max(resolved_marks.values(), default=0)
     if not newest:
         return
     missed: list[Mapping[str, Any]] = []
-    for sid, mark in marks.items():
+    for sid, mark in resolved_marks.items():
         try:
             missed += _missed_messages(client, settings, sid, mark or newest, stop)
         except ZulipApiError as exc:

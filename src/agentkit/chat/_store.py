@@ -429,6 +429,15 @@ class ThreadStore:
             cached = self._get_log(p, tid)
             return None if cached is None else cached.find_ext(ext_id, live_only=False)
 
+    def has_exact_live_ext_id(self, p: str, tid: str, ext_id: str) -> bool:
+        """Return whether a live message in `(p, tid)` has exact non-empty `ext_id`."""
+        with self._cache_lock:
+            cached = self._get_log(p, tid)
+            return (
+                cached is not None
+                and cached.find_ext(ext_id, live_only=True, exact_only=True) is not None
+            )
+
     def log(self, p: str, tid: str) -> ThreadLog:
         with self._cache_lock:
             cached = self._get_log(p, tid)
