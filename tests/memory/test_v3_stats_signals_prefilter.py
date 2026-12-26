@@ -50,11 +50,8 @@ def test_selector_prefilter_handles_unicode_escapes_duplicate_keys_and_nested_ar
     id_empty_then_uni_dup = "s-3fkab1a0007"
 
     raw_lines = [
-        # Clearly skippable lines: no newly_injected key, or single unambiguous empty array.
-        f'{{"ts": "{ts_deliv}", "session": "s-skip", "status": "ok", "selected": ["{id_uni_key}"]}}',
-        f'{{"ts": "{ts_deliv}", "session": "s-skip", "status": "ok", "newly_injected": []}}',
-        f'{{"ts": "{ts_deliv}", "session": "s-skip", "status": "ok", "newly_injected":[]}}',
-        f'{{"ts": "{ts_deliv}", "session": "s-skip", "status": "ok", "newly_injected" : [ \t ] }}',
+        # Matching edge-case lines placed earlier in the file so reverse scans must
+        # traverse all trailing skippable lines before finding these deliveries.
         # Unicode-escaped key name (\u006e = 'n')
         f'{{"ts": "{ts_deliv}", "session": "s-uni-key", "status": "ok", "\\u006eewly_injected": ["{id_uni_key}"]}}',
         # Empty literal key followed by Unicode-escaped duplicate key
@@ -69,14 +66,19 @@ def test_selector_prefilter_handles_unicode_escapes_duplicate_keys_and_nested_ar
         f'{{"ts": "{ts_deliv}", "session": "s-nested-arr", "status": "ok", "newly_injected": [[], "{id_nested_arr}"]}}',
         # Quoted string containing newly_injected: [] before real key
         f'{{"ts": "{ts_deliv}", "session": "s-str", "status": "ok", "note": "\\"newly_injected\\": []", "newly_injected": ["{id_str_mention}"]}}',
+        # Clearly skippable lines at the tail so reverse=True scans visit them first.
+        f'{{"ts": "{ts_deliv}", "session": "s-skip", "status": "ok", "selected": ["{id_uni_key}"]}}',
+        f'{{"ts": "{ts_deliv}", "session": "s-skip", "status": "ok", "newly_injected": []}}',
+        f'{{"ts": "{ts_deliv}", "session": "s-skip", "status": "ok", "newly_injected":[]}}',
+        f'{{"ts": "{ts_deliv}", "session": "s-skip", "status": "ok", "newly_injected" : [ \t ] }}',
     ]
     (state / "selector.jsonl").write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
 
     # Verify the skippable lines are rejected by _may_have_newly_injected and never JSON-parsed.
-    for line in raw_lines[:4]:
-        assert not _may_have_newly_injected(line.encode("utf-8"))
-    for line in raw_lines[4:]:
+    for line in raw_lines[:7]:
         assert _may_have_newly_injected(line.encode("utf-8"))
+    for line in raw_lines[7:]:
+        assert not _may_have_newly_injected(line.encode("utf-8"))
 
     parsed_count = 0
     import agentkit.memory._locks as locks_mod
