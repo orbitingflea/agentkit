@@ -14,6 +14,7 @@ from agentkit.memory import (
     ConflictError,
     GateError,
     HostConfig,
+    Pool,
     RunnerFn,
     SeatProfile,
 )
@@ -42,7 +43,7 @@ from agentkit.memory._compactor_tool_state import (
     ToolTelemetrySummary,
     fold_telemetry_events,
 )
-from agentkit.memory._ids import item_sort_key
+from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._locks import sha256_bytes
 from agentkit.memory._prompts import COMPACTOR_OPERATING_GUIDE, build_compactor_prompt
 from agentkit.memory._publish import PublishRequest, publish
@@ -254,6 +255,11 @@ class Wake:
                 initial_seen_synced_revs[f"{V3_DIRNAME}/{REDIRECTS_FILENAME}"] = (
                     snap.synced_redirects_rev
                 )
+                for rec in snap.routing.conflicts:
+                    if pool_for_item_id(rec.id_b) is Pool.SYNCED:
+                        initial_seen_synced_revs.setdefault(
+                            item_rel_path(rec.id_b), None
+                        )
             CompactorToolContext(
                 pool=self.unit.pool.value,
                 pool_root=_abs(self.pool_root),

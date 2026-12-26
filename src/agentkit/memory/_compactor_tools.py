@@ -33,6 +33,7 @@ from agentkit.memory._compactor_tool_state import (
     item_to_dict,
     verify_requested_sources,
 )
+from agentkit.memory._conflicts import resolve_redirect
 from agentkit.memory._ids import item_sort_key, pool_for_item_id, validate_item_id
 from agentkit.memory._locks import sha256_bytes
 from agentkit.memory._publish import PublishRequest, publish
@@ -256,6 +257,14 @@ class CompactorToolSession:
             if rec.id_b == iid and rec.partner_snapshot is not None:
                 if snap.synced_loaded:
                     self.seen_synced_revs[item_rel_path(iid)] = None
+                    try:
+                        for tid in resolve_redirect(iid, snap.synced_redirects):
+                            t_item = snap.synced_items.get(tid)
+                            self.seen_synced_revs[item_rel_path(tid)] = (
+                                t_item.revision.sha256 if t_item is not None else None
+                            )
+                    except ValidationError:
+                        pass
                 return _ok_json(
                     {
                         "id": iid,

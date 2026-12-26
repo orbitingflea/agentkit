@@ -239,6 +239,55 @@ def test_cross_pool_resolve_conflict_blocks_concurrent_synced_deletion(
     assert load_routing(synced, local, state_dir=state).conflicts == ()
 
 
+def test_read_item_refreshes_deleted_redirect_target_synced_rev(
+    tmp_path: Path,
+) -> None:
+    synced, local, state, code, s_1, l_1, _ = _setup_cross_pool_conflict(tmp_path)
+    src_s2 = make_src(code, "s2.txt", "Synced redirect target\n")
+    s_2, _ = append_nocommit(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        keywords="k",
+        summary="s2",
+        sources=[src_s2],
+        body="Synced target.",
+    )
+    put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(f"v3/items/{s_1}.md", None),
+        FileOp(
+            "v3/redirects.tsv",
+            format_redirects([RedirectEntry(s_1, (s_2,), "2026-12-26")]).encode(
+                "utf-8"
+            ),
+        ),
+    )
+
+    sess = _make_local_tool_session(
+        local=local,
+        synced=synced,
+        state=state,
+        code=code,
+        receipt_log=tmp_path / "receipts.jsonl",
+        telemetry_log=tmp_path / "telemetry.jsonl",
+    )
+    assert not sess.read_item({"id": s_2}).is_error
+    assert not sess.verify_source({"ids": [l_1, s_2]}).is_error
+
+    put(Pool.SYNCED, synced, state, FileOp(f"v3/items/{s_2}.md", None))
+    stale = sess.apply_operations({"operations": [_resolve_op(l_1, s_1, "dismiss")]})
+    assert stale.is_error and "synced CAS mismatch" in stale.text
+
+    reread = sess.read_item({"id": s_1})
+    assert not reread.is_error and "orphaned_synced_partner" in reread.text
+    ok = sess.apply_operations({"operations": [_resolve_op(l_1, s_1, "dismiss")]})
+    assert not ok.is_error, ok.text
+    assert load_routing(synced, local, state_dir=state).conflicts == ()
+
+
 def test_compactor_wake_seeds_initial_seen_synced_revs(tmp_path: Path) -> None:
     synced, local, state, code, s_1, l_1, _ = _setup_cross_pool_conflict(tmp_path)
     src_s2 = make_src(code, "s2.txt", "Synced v2\n")
