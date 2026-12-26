@@ -25,6 +25,7 @@ from support.t3_server import (
 )
 
 from agentkit.chat import MockRuntime
+from agentkit.chat._router_engine import DeliveryEngine
 from agentkit.chat.t3code import T3FailureWatcher
 
 
@@ -161,7 +162,7 @@ def test_watcher_handles_background_tasks_bad_status_and_dropped_session(
             assert busy_of(adapter, 1) == [("k1", True)]
             # Unhashable status must not crash the watcher; cached session clears even
             # when the session later has no subscription (e.g. it unsubscribed).
-            monkeypatch.setattr(router, "subscriptions_for", lambda _sid: [])
+            monkeypatch.setattr(DeliveryEngine, "rows", lambda _self, _k, _n: [])
             fake.shell_send(
                 shell_updated(shell_thread("sess-2", status=cast(Any, {"bad": 1})), 2),
                 shell_updated(shell_thread("sess-1", status="completed"), 3),
@@ -176,16 +177,17 @@ def test_watcher_skips_subscription_lookup_on_unrelated_updates(
     with chat(tmp_path, adapter, MockRuntime()) as (_, router):
         for key in ("k1", "k2"):
             router.on_message("p1", key, "hi")
-        real_subs = router.subscriptions_for
+        real_rows = DeliveryEngine.rows
         lookups: list[str] = []
 
-        def tracked_subs(session_id: str) -> Any:
-            lookups.append(session_id)
-            if session_id.startswith("foreign-unrelated"):
-                raise OSError("transient subscriptions.json read error")
-            return real_subs(session_id)
+        def tracked_rows(self: DeliveryEngine, kind: str, name: str) -> Any:
+            if kind == "session":
+                lookups.append(name)
+                if name.startswith("foreign-unrelated"):
+                    raise OSError("transient subscriptions.json read error")
+            return real_rows(self, kind, name)
 
-        monkeypatch.setattr(router, "subscriptions_for", tracked_subs)
+        monkeypatch.setattr(DeliveryEngine, "rows", tracked_rows)
         with T3FailureWatcher(
             router, make_t3_runtime(fake), settle_delay=0.05, reconnect_delays=(0.0,)
         ):
@@ -199,7 +201,7 @@ def test_watcher_skips_subscription_lookup_on_unrelated_updates(
             )
 
             # Active non-failing updates across foreign and subscribed threads must not
-            # query subscriptions_for or reconnect on transient foreign read errors.
+            # query membership rows or reconnect on transient foreign read errors.
             fake.shell_send(
                 shell_updated(
                     shell_thread("foreign-unrelated", status="queued", run="r1"), 2
@@ -231,7 +233,7 @@ def test_watcher_skips_subscription_lookup_on_unrelated_updates(
             lookups.clear()
 
             # Post-seed snapshot containing non-failing, stop-requested, pre-cutoff,
-            # and startup-seeded threads must not call subscriptions_for.
+            # and startup-seeded threads must not query membership rows.
             old_ts = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
             fake.shell_send(
                 shell_snapshot(

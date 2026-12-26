@@ -215,7 +215,8 @@ class T3FailureWatcher:
 
     def _subscribed_rows(self, sid: str) -> frozenset[tf.SubRow]:
         return frozenset(
-            (s.thread_id, s.sub_gen) for s in self._router.subscriptions_for(sid)
+            (r.thread_id, r.sub_gen)
+            for r in self._router._membership_rows("session", sid)
         )
 
     def _emit_busy(self, sid: str, busy: bool) -> None:
