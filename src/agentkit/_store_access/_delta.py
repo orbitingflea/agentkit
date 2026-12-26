@@ -36,7 +36,7 @@ def signature(old: BinaryIO) -> bytes:
     return proc.stdout
 
 
-def write_delta(old_signature: bytes, new: BinaryIO, delta: IO[bytes]) -> str:
+def write_delta(old_signature: bytes, new: IO[bytes], delta: IO[bytes]) -> str:
     """Write what changed since the signed version and return the SHA-256 of `new`."""
     hasher = hashlib.sha256()
     with tempfile.NamedTemporaryFile() as signed:

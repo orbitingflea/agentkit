@@ -8,13 +8,18 @@ import json
 import random
 import tempfile
 from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
-from store_helpers import upsert_bytes
+from store_helpers import serve_in_thread, upsert_bytes
 
 from agentkit._store_access import _client
 from agentkit._store_access._delta import signature, write_delta
+from agentkit._store_access._types import (
+    ENCODED_UPLOAD_PREFIX,
+    ENCODED_UPLOADS_HEADER,
+)
 from agentkit.agent import FileSessionTarget
 from agentkit.store import (
     StoreClient,
@@ -226,3 +231,116 @@ def test_the_old_version_stays_if_the_changes_do_not_give_the_declared_content(
     assert response.status == expected
     assert store.client.download_bytes(created.artifact_id) == _OLD
     assert list(store.server.store.tmp_dir.iterdir()) == []
+
+
+def test_mixed_rollout_delta_falls_back_without_storing_delta_bytes() -> None:
+    stored: list[tuple[str, str | None, bytes]] = []
+    rejected_encoded: list[tuple[str, str | None]] = []
+    with tempfile.TemporaryFile() as old_file:
+        old_file.write(_OLD)
+        old_file.flush()
+        old_signature = signature(old_file)
+
+    class MixedDeltaHandler(BaseHTTPRequestHandler):
+        def _reply(
+            self,
+            payload: dict[str, object],
+            status: int = 200,
+            *,
+            advertise: bool = False,
+        ) -> None:
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            if advertise:
+                self.send_header("Accept-Encoding", "gzip")
+                self.send_header(
+                    ENCODED_UPLOADS_HEADER, ENCODED_UPLOAD_PREFIX.rstrip("/")
+                )
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            if (
+                self.path
+                == f"{ENCODED_UPLOAD_PREFIX}aliases/signature?alias=build%3Aone"
+            ):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(old_signature)))
+                self.end_headers()
+                self.wfile.write(old_signature)
+                return
+            assert self.path == "/healthz"
+            self._reply({"status": "ok"}, advertise=True)
+
+        def do_PUT(self) -> None:
+            if self.path.startswith(ENCODED_UPLOAD_PREFIX):
+                rejected_encoded.append((self.path, self.headers["Content-Encoding"]))
+                self._reply({"error": "not found"}, 404)
+                return
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            stored.append((self.path, self.headers["Content-Encoding"], body))
+            self._reply(
+                {
+                    "artifact_id": "a" * 32,
+                    "owner": "alice",
+                    "content_type": "application/octet-stream",
+                    "size": len(body),
+                    "sha256": hashlib.sha256(body).hexdigest(),
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "aliases": ["build:one"],
+                }
+            )
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    with serve_in_thread(HTTPServer(("127.0.0.1", 0), MixedDeltaHandler)) as url:
+        client = StoreClient(url, "token")
+        updated = client.upsert_bytes_by_aliases(["build:one"], _NEW)
+
+    assert updated.sha256 == hashlib.sha256(_NEW).hexdigest()
+    assert any(enc == "rdiff, gzip" for _, enc in rejected_encoded)
+    assert stored == [("/v1/aliases?alias=build%3Aone", None, _NEW)]
+
+
+def test_legacy_v1_delta_endpoints_stay_compatible(store: _Store) -> None:
+    created = store.client.upload_file(_OLD)
+    conn = http.client.HTTPConnection("127.0.0.1", store.server.server_port, timeout=5)
+    auth = {"Authorization": f"Bearer {store.token}"}
+    try:
+        conn.request(
+            "GET", f"/v1/artifacts/{created.artifact_id}/signature", headers=auth
+        )
+        sig_resp = conn.getresponse()
+        assert sig_resp.status == 200
+        sig_bytes = sig_resp.read()
+    finally:
+        conn.close()
+
+    with tempfile.TemporaryFile() as delta_file:
+        expected_sha = write_delta(sig_bytes, io.BytesIO(_NEW), delta_file)
+        delta_file.seek(0)
+        packed = gzip.compress(delta_file.read())
+
+    conn = http.client.HTTPConnection("127.0.0.1", store.server.server_port, timeout=5)
+    try:
+        conn.request(
+            "PUT",
+            f"/v1/artifacts/{created.artifact_id}",
+            body=packed,
+            headers={
+                **auth,
+                "Content-Encoding": "rdiff, gzip",
+                "Content-SHA256": expected_sha,
+            },
+        )
+        put_resp = conn.getresponse()
+        payload = json.loads(put_resp.read())
+        assert put_resp.status == 200
+    finally:
+        conn.close()
+
+    assert payload["sha256"] == expected_sha
+    assert store.client.download_bytes(created.artifact_id) == _NEW
