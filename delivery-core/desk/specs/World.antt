@@ -2,7 +2,7 @@
 from RattleGenerated.Prelude use
     Bool, List, Option, Some, [], length, true, ℕ, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from Rattle.desk.specs.Base use
-    Any, Arrives, Claims, Closes, Fails, Finishes, Follows, In, IsJob, Joins, Leaves, Loads, Opens, Picks, PicksFirst, Posts,
+    Any, Arrives, Claims, Closes, Fails, Finishes, Follows, In, InThread, IsJob, Joins, Leaves, Loads, Opens, Picks, PicksFirst, Posts,
     Quits, Renews, Wakes, owner
 from Rattle.desk.types use Desk, Job, Owner, Row, Session, Step as Outcome, Thread, Turn, View
 from Rattle.history.specs use At, Calls, Text
@@ -144,15 +144,18 @@ pub data Step (world after : World) : Type 1 where
     → Keeps world after
     → Grows world.Settled
       (Both (Inherits world.Settled (Thread thread) (Session session))
-        (λ t who place reason. (t ≡ thread) × (who ≡ Session session) × Any (Follows thread) world.desk.rows × (reason ≡ Earlier)))
+        (λ t who place reason.
+          (t ≡ thread) × (who ≡ Session session) × Any (Follows thread) world.desk.rows × (place < length (world.logs thread)) × (reason ≡ Earlier)))
       after.Settled
     → Step world after
-  leave : (thread session : Text)
-    → Leaves thread session world.desk after.desk
+  leave : (thread session : Text) (leaves : Leaves thread session world.desk after.desk)
     → Rests world after
     → after.Stale thread
     → Keeps world after
-    → Grows world.Settled (Inherits world.Settled (Session session) (Thread thread)) after.Settled
+    → Grows world.Settled
+      (λ t who place reason.
+        (t ≡ thread) × (¬ Any (InThread thread) leaves.rest) × Inherits world.Settled (Session session) (Thread thread) t who place reason)
+      after.Settled
     → Step world after
   wake : (thread : Text)
     → Wakes thread (world.logs thread) world.desk after.desk

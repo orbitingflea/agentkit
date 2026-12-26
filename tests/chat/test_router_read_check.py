@@ -327,3 +327,53 @@ def test_corrupt_log_propagates_storage_error_instead_of_unknown_after(
                 fh.write(raw)
             with pytest.raises(exc_type, match=match):
                 session.post("reply", after=m1_id)
+
+
+def test_post_conflict_respects_replay_until_after_renew(tmp_path: Path) -> None:
+    expire_sids: set[str] = set()
+
+    def on_turn(sid: str, _prompt: str, _env: Mapping[str, str]) -> None:
+        if sid in expire_sids:
+            raise SessionInvalidError("gone")
+
+    with chat(tmp_path, RecordingAdapter(), MockRuntime(on_turn)) as (core, router):
+        router.on_message("p1", "k1", "hi k1")
+        t2, _ = core.ensure_thread("p1", "k2")
+        router.subscribe("sess-1", "k2")
+        _, m_h, _, _ = core.receive("p1", "k2", "human question")
+        m_old = router.post_for("p1", t2.id, "sess-1", "old agent reply", after=m_h.id)
+
+        expire_sids.add("sess-1")
+        router.on_message("p1", "k1", "expire")
+
+        with pytest.raises(PostConflict) as conflict:
+            router.post_for("p1", t2.id, "sess-2", "duplicate reply", after=m_h.id)
+        assert [m.id for m in conflict.value.unread] == [m_old]
+
+        m_new = router.post_for("p1", t2.id, "sess-2", "saw old reply", after=m_old)
+        assert m_new != m_old
+        m_next = router.post_for("p1", t2.id, "sess-2", "second reply", after=m_old)
+        assert m_next != m_new
+
+        t3, _ = core.ensure_thread("p1", "k3")
+        router.subscribe("sess-2", "k3")
+        m_del = core.post("p1", "k3", "temp agent note", author_id="other")
+        _, m_k3_h, _, _ = core.receive("p1", "k3", "kept human")
+        m_k3_old = router.post_for(
+            "p1", t3.id, "sess-2", "prior reply", after=m_k3_h.id
+        )
+        core.delete_by_id("p1", t3.id, m_del)
+
+        expire_sids.add("sess-2")
+        router.on_message("p1", "k1", "expire again")
+
+        with pytest.raises(PostConflict) as tomb_conflict:
+            router.post_for(
+                "p1", t3.id, "sess-3", "blind after delete", after=m_k3_h.id
+            )
+        assert [m.id for m in tomb_conflict.value.unread] == [m_k3_old]
+
+        with pytest.raises(ValueError, match="self_author_from"):
+            core.post("p1", "k2", "bad", self_author_from=-1)
+        with pytest.raises(TypeError, match="self_author_from"):
+            core.post("p1", "k2", "bad", self_author_from=True)

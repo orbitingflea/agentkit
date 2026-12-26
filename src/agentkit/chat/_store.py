@@ -429,19 +429,34 @@ class ThreadStore:
             return [(e.message, e.ext_id) for e in cached.entries if not e.deleted]
 
     def list_messages_after(
-        self, p: str, tid: str, after: str | None = None
+        self,
+        p: str,
+        tid: str,
+        after: str | None = None,
+        *,
+        skip_author: str | None = None,
+        skip_from: int = 0,
     ) -> list[Message]:
         with self._cache_lock:
             cached = self._get_log(p, tid)
             if not after:
-                return (
-                    []
-                    if cached is None
-                    else [e.message for e in cached.entries if not e.deleted]
-                )
-            if cached is None or (idx := cached.by_id.get(after)) is None:
+                if cached is None:
+                    return []
+                start = 0
+            elif cached is None or (idx := cached.by_id.get(after)) is None:
                 raise ValueError(f"Unknown message id: {after!r}")
-            return [e.message for e in cached.entries[idx + 1 :] if not e.deleted]
+            else:
+                start = idx + 1
+            return [
+                e.message
+                for pos, e in enumerate(cached.entries[start:], start)
+                if not e.deleted
+                and (
+                    skip_author is None
+                    or pos < skip_from
+                    or e.message.author_id != skip_author
+                )
+            ]
 
     def has_user_messages(self, p: str, tid: str) -> bool:
         with self._cache_lock:

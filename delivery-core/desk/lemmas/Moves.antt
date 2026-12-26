@@ -3,7 +3,7 @@ from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, false, inl, inr, length, max, min, refl, true, ℕ, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
 from Rattle.desk.specs.Base use
-    Any, Apart, Arrives, Carries, Claims, Closes, Decides, Due, Fails, Failed, Finished, Finishes, Follows, In, IsJob, IsRow, Joins, Leaves, Loads,
+    Any, Apart, Arrives, Carries, Claims, Closes, Decides, Due, Fails, Failed, Finished, Finishes, Follows, In, InThread, IsJob, IsRow, Joins, Leaves, Loads,
     Names, Opens, Picks, PicksFirst, Posts, Quits, Renews, Shows, Single, Takes, Wakes, Working, agent, idle, name, owner, owner_from, reloaded,
     running, start_of, vacant
 from Rattle.desk.specs.Lemmas.Lists use
@@ -164,7 +164,8 @@ mod _ {logs : Text → List Entry} {Stale Stale' : Text → Type 0} {Settled Set
       → Keeping
       → Grows Settled
         (Both (Inherits Settled (Thread thread) (Session session))
-          (λ t who place reason. (t ≡ thread) × (who ≡ Session session) × Any (Follows thread) desk.rows × (reason ≡ Earlier)))
+          (λ t who place reason.
+            (t ≡ thread) × (who ≡ Session session) × Any (Follows thread) desk.rows × (place < length (logs thread)) × (reason ≡ Earlier)))
         Settled'
       → After after
   joins {thread} {session} {desk} {after} sound is stale keeps grows =
@@ -181,8 +182,8 @@ mod _ {logs : Text → List Entry} {Stale Stale' : Text → Type 0} {Settled Set
           read_in = omega;
           shown_in = bound;
           tried_in = omega;
-          calls = λ p _ _ _ _. (Earlier, grown-new grows thread who p Earlier (inr (refl, refl, follows, refl)));
-          files = λ p _ _ _ _. inr (grown-new grows thread who p Earlier (inr (refl, refl, follows, refl)));
+          calls = λ p _ before _ _. (Earlier, grown-new grows thread who p Earlier (inr (refl, refl, follows, omega (before, all), refl)));
+          files = λ p _ before _ _. inr (grown-new grows thread who p Earlier (inr (refl, refl, follows, omega (before, all), refl)));
         }
       | inr (_, settles) ↦ settles-fine (kept-fine sound is.kept is.takes) carry settles
     ] in
@@ -219,10 +220,13 @@ mod _ {logs : Text → List Entry} {Stale Stale' : Text → Type 0} {Settled Set
   pub leaves
     : {thread session : Text} {desk after : Desk}
       → Before desk
-      → Leaves thread session desk after
+      → (is : Leaves thread session desk after)
       → Stale' thread
       → Keeping
-      → Grows Settled (Inherits Settled (Session session) (Thread thread)) Settled'
+      → Grows Settled
+        (λ t who place reason.
+          (t ≡ thread) × (¬ Any (InThread thread) is.rest) × Inherits Settled (Session session) (Thread thread) t who place reason)
+        Settled'
       → After after
   leaves {thread} {session} {desk} {after} sound is stale keeps grows =
     let (apart, _) = apart-out is.takes sound.apart in
@@ -241,7 +245,7 @@ mod _ {logs : Text → List Entry} {Stale Stale' : Text → Type 0} {Settled Set
           single = sound.single;
           fits = sound.fits;
           fine = all-push {P = RowFine logs Settled'} is.rest new rest-fine
-            (from-read old (λ p r settled. grown-new grows thread (Thread thread) p r (refl, settled)));
+            (from-read old (λ p r settled. grown-new grows thread (Thread thread) p r (refl, none, (refl, settled))));
           covered = all-push {P = Covered logs Stale' desk.jobs desk.is_closed} is.rest new rest-covered (λ _. inr (inl stale));
         }
     ]
