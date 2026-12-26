@@ -10,6 +10,7 @@ import secrets
 import shutil
 import sqlite3
 import tempfile
+from collections import deque
 from collections.abc import Callable, Generator, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -398,42 +399,38 @@ class LocalStore:
         self, artifact_ids: Iterable[str] | None, batch_bytes: int
     ) -> Generator[Path]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT artifact_id, sha256, size FROM artifacts")
-            known = {row[0]: row[1:] for row in rows}
+            rows = conn.execute("SELECT artifact_id, sha256 FROM artifacts")
+            known = dict(rows)
         wanted = set(known if artifact_ids is None else artifact_ids)
         if missing := wanted - known.keys():
             raise ArtifactNotFoundError(f"artifact not found: {min(missing)}")
         archived = self.cold_archive.list_blobs() if self.cold_archive else {}
-        batch: list[str] = []
-        total = 0
-        # Artifacts from the same snapshot go together, because each restore is slow.
-        for artifact_id in sorted(wanted, key=lambda i: archived.get(known[i][0], "")):
-            size = known[artifact_id][1]
-            if batch and total + size > batch_bytes:
-                with self._exported(batch) as directory:
-                    yield directory
-                batch, total = [], 0
-            batch.append(artifact_id)
-            total += size
-        if batch:
-            with self._exported(batch) as directory:
+        remaining = deque(sorted(wanted, key=lambda i: archived.get(known[i], "")))
+        while remaining:
+            with self._exported(remaining, batch_bytes) as directory:
                 yield directory
 
     @contextlib.contextmanager
-    def _exported(self, artifact_ids: Sequence[str]) -> Generator[Path]:
+    def _exported(self, remaining: deque[str], batch_bytes: int) -> Generator[Path]:
         with tempfile.TemporaryDirectory(prefix=".export-", dir=self.tmp_dir) as tmp:
             staged = Path(tmp) / "staged"
             exported = Path(tmp) / "exported"
             exported.mkdir()
             content: dict[str, str] = {}
             cold: set[str] = set()
+            total = 0
             with self._file_lock(".store.lock"), self._connect() as conn:
-                for artifact_id in artifact_ids:
-                    (sha256,) = conn.execute(
-                        "SELECT sha256 FROM artifacts WHERE artifact_id = ?",
+                while remaining:
+                    artifact_id = remaining[0]
+                    sha256, size = conn.execute(
+                        "SELECT sha256, size FROM artifacts WHERE artifact_id = ?",
                         (artifact_id,),
                     ).fetchone()
+                    if content and total + size > batch_bytes:
+                        break
+                    remaining.popleft()
                     content[artifact_id] = sha256
+                    total += size
                 for sha256 in set(content.values()):
                     link = staged / blob_relpath(sha256)
                     link.parent.mkdir(parents=True, exist_ok=True)
@@ -504,6 +501,7 @@ class LocalStore:
                 _, artifact_id, *stale = change
             dest.parent.mkdir(parents=True, exist_ok=True)
             created_blob = not dest.exists()
+            conn.execute("BEGIN")
             try:
                 os.replace(staged.path, dest)
                 _fsync_dir(dest.parent)
@@ -532,7 +530,7 @@ class LocalStore:
                 artifact = self._fetch_artifact(conn, artifact_id)
                 conn.commit()
             except BaseException:
-                if created_blob:
+                if created_blob and conn.in_transaction:
                     dest.unlink(missing_ok=True)
                 raise
             for sha256 in stale:
