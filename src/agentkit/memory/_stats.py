@@ -11,8 +11,6 @@ from pathlib import Path
 from typing import Any
 
 from agentkit.memory import (
-    DEFAULT_DRAWER_SOFT_MAX,
-    DEFAULT_DRAWER_SOFT_MIN,
     Pool,
     ValidationError,
 )
@@ -32,6 +30,10 @@ from agentkit.memory._stats_signals import (
     _selector_deliveries,
 )
 from agentkit.memory._store import load_pool_items
+from agentkit.memory._types import (
+    DEFAULT_DRAWER_SOFT_MAX,
+    DEFAULT_DRAWER_SOFT_MIN,
+)
 from agentkit.memory._write_lint import WRITE_LINT_LOG_FILENAME
 from agentkit.memory._yaml import parse_iso_epoch
 

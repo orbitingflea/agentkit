@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -27,18 +25,12 @@ from agentkit.memory._cli import main as cli_main
 from agentkit.memory._cli_ops import _resolve_store_args
 from agentkit.memory._journal import committed_tx_path
 from agentkit.memory._pool_sync import sync_shared_pool
-from tests.memory._support import append_nocommit, compact
+from tests.memory._support import append_nocommit, compact, git
 from tests.memory.test_shared_pool import (
     _SHARED,
     Machines,
     _session,
 )
-
-
-def _run_git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
-    ).stdout.strip()
 
 
 def test_copy_sync_fails_on_symlink_without_leaving_unapplicable_journal(
@@ -183,16 +175,16 @@ def test_git_sync_commit_init_and_compactor_refuse_read_only_copy(
     assert remote.layout.synced is not None
     copy_root = remote.layout.synced
     bare = machines.root / "upstream.git"
-    _run_git(machines.root, "init", "--bare", str(bare))
-    _run_git(copy_root, "init")
-    _run_git(copy_root, "config", "user.name", "test")
-    _run_git(copy_root, "config", "user.email", "test@example.com")
-    _run_git(copy_root, "add", "v3")
-    _run_git(copy_root, "commit", "-m", "initial")
-    branch = _run_git(copy_root, "rev-parse", "--abbrev-ref", "HEAD")
-    _run_git(copy_root, "remote", "add", "origin", str(bare))
-    _run_git(copy_root, "push", "-u", "origin", branch)
-    head_before = _run_git(copy_root, "rev-parse", "HEAD")
+    git(machines.root, "init", "--bare", str(bare))
+    git(copy_root, "init")
+    git(copy_root, "config", "user.name", "test")
+    git(copy_root, "config", "user.email", "test@example.com")
+    git(copy_root, "add", "v3")
+    git(copy_root, "commit", "-m", "initial")
+    branch = git(copy_root, "rev-parse", "--abbrev-ref", "HEAD")
+    git(copy_root, "remote", "add", "origin", str(bare))
+    git(copy_root, "push", "-u", "origin", branch)
+    head_before = git(copy_root, "rev-parse", "HEAD")
 
     with pytest.raises(ValidationError, match="read-only copy"):
         sync_synced_pool(copy_root, state_dir=remote.state_dir, auto_push=True)
@@ -207,4 +199,31 @@ def test_git_sync_commit_init_and_compactor_refuse_read_only_copy(
             state_dir=remote.state_dir,
             auto_push=True,
         )
-    assert _run_git(copy_root, "rev-parse", "HEAD") == head_before
+    assert git(copy_root, "rev-parse", "HEAD") == head_before
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "[]",
+        '{"card": {}, "session": null}',
+        '{"target": {}, "session": null}',
+        '{"card": {}, "target": {}}',
+        '{"card": {}, "target": {}, "session": 123}',
+        '{"card": "not-a-dict", "target": {}, "session": null}',
+    ],
+)
+def test_malformed_outbox_entry_does_not_abort_sync_for_valid_cards(
+    machines: Machines, payload: str
+) -> None:
+    machines.stop()
+    machines.extract(_session(1), ("synced", _SHARED))
+    bad = machines.root / "remote" / "state" / "outbox" / "000_bad.json"
+    bad.write_text(payload, encoding="utf-8")
+    machines.start()
+
+    (warning,) = machines.sync()
+    assert "shared card 000_bad is waiting" in warning
+    assert len(machines.cards("host")) == 1
+    assert machines.cards("remote") == machines.cards("host")
+    assert bad.exists()

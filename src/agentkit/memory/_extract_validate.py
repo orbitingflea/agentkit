@@ -11,9 +11,6 @@ from agentkit._source_hash import sanitize_source_session_id
 from agentkit.agent import ConfigError as AgentConfigError
 from agentkit.agent import FileSessionTarget, iter_native_transcripts
 from agentkit.memory import (
-    MAX_BODY_CHARS,
-    MAX_KEYWORDS_CHARS,
-    MAX_SUMMARY_CHARS,
     HostConfig,
     OrganizerResult,
     Pool,
@@ -21,16 +18,20 @@ from agentkit.memory import (
     ValidationError,
 )
 from agentkit.memory._ids import (
-    extract_local_item_id_refs,
     pool_for_item_id,
     validate_item_id,
 )
-from agentkit.memory._lint import _DEFAULT_FORBIDDEN_PATTERNS, _RELATIVE_MD_LINK_RE
+from agentkit.memory._lint import (
+    _RELATIVE_MD_LINK_RE,
+    find_forbidden_patterns,
+    find_local_item_refs,
+)
 from agentkit.memory._prompts import (
     build_hard_correction_prompt,
     build_soft_correction_prompt,
 )
 from agentkit.memory._runners import _parse_json_reply
+from agentkit.memory._store import validate_card_text_fields
 from agentkit.memory._transcript_window import (
     TranscriptWindow,
     derive_as_of_date,
@@ -92,16 +93,13 @@ def _retry_hard_correction(
 
 
 def _synced_h5_error(texts: Sequence[str]) -> str | None:
-    for pat, desc in _DEFAULT_FORBIDDEN_PATTERNS:
-        if any(pat.search(txt) for txt in texts):
-            return f"H5 synced pool rejects {desc}; use local pool or remove host path"
-    for txt in texts:
-        l_refs = extract_local_item_id_refs(txt)
-        if l_refs:
-            return (
-                f"H5 synced card cannot reference local item(s): "
-                f"{', '.join(sorted(l_refs))}"
-            )
+    if forbidden := find_forbidden_patterns(texts):
+        return (
+            f"H5 synced pool rejects {forbidden[0]}; "
+            "use local pool or remove host path"
+        )
+    if l_refs := find_local_item_refs(texts):
+        return f"H5 synced card cannot reference local item(s): {', '.join(l_refs)}"
     return None
 
 
@@ -112,35 +110,18 @@ def _validate_draft_text_fields(
     *,
     pool: Pool,
 ) -> tuple[tuple[str, str, str] | None, str]:
-    for field_name, field_val, limit in (
-        ("keywords", keywords, MAX_KEYWORDS_CHARS),
-        ("summary", summary, MAX_SUMMARY_CHARS),
-    ):
-        if (
-            not isinstance(field_val, str)
-            or not field_val.strip()
-            or "\n" in field_val
-            or "\r" in field_val
-        ):
-            return None, f"{field_name} must be a non-empty single-line string"
-        if len(field_val.strip()) > limit:
-            return None, f"{field_name} length exceeds {limit}-char limit"
-    assert isinstance(keywords, str) and isinstance(summary, str)
-    if not isinstance(body, str) or not body.strip():
-        return None, "body must be a non-empty string"
-    clean_body = body.strip()
-    if len(clean_body) > MAX_BODY_CHARS:
-        return (
-            None,
-            (
-                f"body length {len(clean_body)} exceeds {MAX_BODY_CHARS}-char limit: "
-                "split into independent atomic items, do not compress"
-            ),
+    try:
+        clean_kw, clean_sum, clean_body = validate_card_text_fields(
+            keywords,
+            summary,
+            body,
+            strip_single_line=True,
+            body_limit_suffix=": split into independent atomic items, do not compress",
         )
+    except ValidationError as exc:
+        return None, str(exc)
     if _RELATIVE_MD_LINK_RE.search(clean_body):
         return None, "H3 relative .md links are forbidden in body; use bare item IDs"
-    clean_kw = keywords.strip()
-    clean_sum = summary.strip()
     if pool is Pool.SYNCED:
         h5_err = _synced_h5_error((clean_kw, clean_sum, clean_body))
         if h5_err is not None:

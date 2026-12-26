@@ -492,8 +492,3 @@ def main(argv: Sequence[str] | None = None) -> int:
     except AgentKitMemoryError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-
-
-def entrypoint() -> None:
-    """Console script entrypoint."""
-    raise SystemExit(main())

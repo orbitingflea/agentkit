@@ -19,7 +19,6 @@ from agentkit.memory import (
     OrganizerRequest,
     OrganizerResult,
     RunnerFn,
-    RunnerSpec,
     SeatProfile,
 )
 from agentkit.memory._types import OrganizerMcpServer
@@ -127,11 +126,6 @@ def _scrub_secret_text(text: str, extra_secrets: Sequence[str] = ()) -> str:
     return scrubbed
 
 
-def load_custom_runner(spec: RunnerSpec) -> RunnerFn:
-    """Dynamically load a trusted custom Python runner callable via file + func."""
-    return _load_custom_runner(spec, error_cls=ConfigError)
-
-
 class _WindowRunner(ABC):
     @abstractmethod
     def open_window(self, req: OrganizerRequest) -> Callable[[str], OrganizerResult]:
@@ -149,7 +143,9 @@ def _resolve_seat_runner(
     if runner_override and runner_name in runner_override:
         return runner_override[runner_name]
     if runner_name in config.custom_runners:
-        return load_custom_runner(config.custom_runners[runner_name])
+        return _load_custom_runner(
+            config.custom_runners[runner_name], error_cls=ConfigError
+        )
     # Load the agent runtime only for built-in passes.
     from agentkit.memory._builtin_runner import _BuiltinPassRunner
 

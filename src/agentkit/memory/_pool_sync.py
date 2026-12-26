@@ -128,16 +128,30 @@ def _is_refused(exc: Exception) -> bool:
     return isinstance(exc, StoreValidationError)
 
 
+def _load_outbox_entry(path: Path) -> Mapping[str, Any]:
+    raw = json.loads(path.read_bytes())
+    if not isinstance(raw, Mapping):
+        raise TypeError("outbox entry must be a JSON object")
+    missing = [key for key in ("card", "session", "target") if key not in raw]
+    if missing:
+        raise ValueError(f"outbox entry missing required key(s): {', '.join(missing)}")
+    if raw["session"] is not None and not isinstance(raw["session"], str):
+        raise TypeError("outbox entry 'session' must be a string or null")
+    if not isinstance(raw["card"], Mapping):
+        raise TypeError("outbox entry 'card' must be a JSON object")
+    return raw
+
+
 def _send_waiting_cards(client: StoreClient, state_dir: Path, result: PoolSync) -> bool:
     has_sent = False
     uploaded: set[str] = set()
     for path in sorted((state_dir / _OUTBOX_DIRNAME).glob("*.json")):
-        entry: dict[str, Any] = {}
+        entry: Mapping[str, Any] = {}
         try:
-            entry = json.loads(path.read_bytes())
+            entry = _load_outbox_entry(path)
             _send_card(client, entry, uploaded)
             has_sent = True
-        except (AgentKitAgentError, OSError, StoreError, ValueError) as exc:
+        except (AgentKitAgentError, OSError, StoreError, TypeError, ValueError) as exc:
             if not _is_refused(exc):
                 result.warnings.append(f"shared card {path.stem} is waiting: {exc}")
                 continue

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -23,10 +22,9 @@ from agentkit.agent import ResolvedSessionExcerpt, resolve_session_source_excerp
 from agentkit.memory import AgentKitMemoryError, ValidationError
 from agentkit.memory._locks import (
     HEX64_RE,
-    ensure_safe_dir,
-    file_lock,
     iter_jsonl,
 )
+from agentkit.memory._session_state import _append_jsonl
 
 DEFAULT_MAX_EXCERPT_CHARS: int = 4000
 
@@ -219,24 +217,13 @@ def append_receipt(
         )
     if receipt_log.is_symlink():
         raise AgentKitMemoryError(f"receipt log cannot be a symlink: {receipt_log}")
-    ensure_safe_dir(receipt_log.parent)
     receipt = SourceReceipt(
         item_id=item_id,
         item_rev=item_rev,
         source_ref=resolved.ref,
         excerpt_sha256=resolved.excerpt_sha256,
     )
-    line = (
-        json.dumps(asdict(receipt), ensure_ascii=False, sort_keys=True) + "\n"
-    ).encode("utf-8")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC
-    with file_lock(receipt_log.with_suffix(receipt_log.suffix + ".lock")):
-        fd = os.open(receipt_log, flags, 0o600)
-        try:
-            os.write(fd, line)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+    _append_jsonl(receipt_log.parent, receipt_log.name, asdict(receipt))
 
 
 def load_receipts(receipt_log: Path | None) -> tuple[SourceReceipt, ...]:
