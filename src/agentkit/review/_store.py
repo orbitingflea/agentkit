@@ -289,10 +289,6 @@ def read_latest_ok_review(
     return None if row is None else _row_to_run(row)
 
 
-def _row_to_verdict(row: tuple[Any, ...]) -> PrivacyVerdict:
-    return PrivacyVerdict(*row)
-
-
 def _has_table(con: sqlite3.Connection, table_name: str) -> bool:
     return (
         con.execute(
@@ -361,7 +357,7 @@ def read_privacy_verdict(
         "WHERE payload_hash = ? AND rules_digest = ? AND repo_slug = ?",
         (payload_hash, rules_digest, repo_slug),
     )
-    return None if row is None else _row_to_verdict(row)
+    return None if row is None else PrivacyVerdict(*row)
 
 
 def read_privacy_verdict_by_id(db_path: Path, verdict_id: str) -> PrivacyVerdict | None:
@@ -372,7 +368,7 @@ def read_privacy_verdict_by_id(db_path: Path, verdict_id: str) -> PrivacyVerdict
         f"SELECT {_VERDICT_COLS} FROM privacy_verdict WHERE verdict_id = ?",
         (verdict_id,),
     )
-    return None if row is None else _row_to_verdict(row)
+    return None if row is None else PrivacyVerdict(*row)
 
 
 def save_privacy_verdict(
@@ -416,7 +412,7 @@ def save_privacy_verdict(
             (verdict.payload_hash, verdict.rules_digest, verdict.repo_slug),
         ).fetchone()
     assert row is not None
-    return _row_to_verdict(row)
+    return PrivacyVerdict(*row)
 
 
 def _row_to_publication(row: tuple[Any, ...]) -> PrPublication:

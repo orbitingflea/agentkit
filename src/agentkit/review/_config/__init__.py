@@ -5,7 +5,6 @@ from __future__ import annotations
 from agentkit.review._config.host import (
     DEFAULT_HOST_CONFIG,
     HostConfig,
-    HostLimits,
     SeatChain,
     check_boundaries,
     flatten_seat_chains,
@@ -55,7 +54,6 @@ __all__ = [
     "ClassifyChoice",
     "CodeReviewSpec",
     "HostConfig",
-    "HostLimits",
     "PrPublishConfig",
     "PrivacyMode",
     "PrivacyRegexRule",

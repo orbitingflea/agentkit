@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 import stat
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,42 @@ from agentkit.review import (
 from agentkit.review._workspace import FrozenWorkspace, resolve_inputs
 from agentkit.review._workspace import reflink as reflink_mod
 from agentkit.review._workspace import tree as tree_mod
+
+
+def _hash_file(path: Path, update: Callable[[bytes], object]) -> None:
+    try:
+        with path.open("rb") as fh:
+            while chunk := fh.read(65536):
+                update(chunk)
+    except OSError as exc:
+        raise InputError(f"cannot read {path}: {exc}") from exc
+
+
+def _digest_tree(path: Path) -> str:
+    h = hashlib.sha256()
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        raise InputError(f"cannot stat {path}: {exc}") from exc
+    if stat.S_ISREG(st.st_mode):
+        h.update(b"F\0")
+        _hash_file(path, h.update)
+        return h.hexdigest()
+    if not stat.S_ISDIR(st.st_mode):
+        raise InputError(f"unsupported file kind: {path}")
+    h.update(b"D\0.\0")
+    for entry in tree_mod.walk_tree(path):
+        rel = entry.rel.as_posix()
+        if entry.kind == "dir":
+            h.update(f"D\0{rel}\0".encode("utf-8", "surrogateescape"))
+        elif entry.kind == "symlink":
+            h.update(
+                f"L\0{rel}\0{entry.link_target}\0".encode("utf-8", "surrogateescape")
+            )
+        elif entry.kind == "file":
+            h.update(f"F\0{rel}\0{entry.size}\0".encode("utf-8", "surrogateescape"))
+            _hash_file(entry.path, h.update)
+    return h.hexdigest()
 
 
 @contextmanager
@@ -273,7 +310,7 @@ def test_in_process_copy_preserves_metadata_and_matches_digest_tree(
     files, digest, _ = tree_mod._copy_plain_tree(
         src, dst, max_bytes=10_000_000, allow_git_skip=True
     )
-    assert digest == tree_mod._digest_tree(dst) and ".git/HEAD" not in files
+    assert digest == _digest_tree(dst) and ".git/HEAD" not in files
     assert not (dst / ".git").exists()
     exe_st = os.lstat(dst / "sub" / "run.sh")
     assert stat.S_IMODE(exe_st.st_mode) == 0o755 and exe_st.st_mtime_ns == ts[1]
@@ -288,19 +325,17 @@ def test_in_process_copy_preserves_metadata_and_matches_digest_tree(
     s_files, s_digest, _ = tree_mod._copy_plain_tree(
         exe, single_dst, max_bytes=10_000, allow_git_skip=True
     )
-    assert s_files == ["run.sh"] and s_digest == tree_mod._digest_tree(single_dst)
+    assert s_files == ["run.sh"] and s_digest == _digest_tree(single_dst)
 
     att_file, att_dst = tmp_path / "att.bin", tmp_path / "att_copied.bin"
     att_file.write_bytes(b"\x00\xffhello\n")
-    assert tree_mod._copy_file_reflink(att_file, att_dst) == tree_mod._digest_tree(
-        att_dst
-    )
+    assert tree_mod._copy_file_reflink(att_file, att_dst) == _digest_tree(att_dst)
     with _freeze(
         tmp_path, src, {"bin": att_file, "note": "inline text", "tree": single_dst}
     ) as ws:
-        assert tree_mod._digest_tree(ws.mounts[CODE_MOUNT]) == digest
+        assert _digest_tree(ws.mounts[CODE_MOUNT]) == digest
         for key in ("bin", "note", "tree"):
-            assert ws.attachment_digests[key] == tree_mod._digest_tree(
+            assert ws.attachment_digests[key] == _digest_tree(
                 ws.mounts[ws.attachments[key]]
             )
         assert (
@@ -363,7 +398,7 @@ def test_ficlone_used_cached_on_unsupported_and_transient_fallback(
     )
     assert reflinked is True and partial_calls == 3
     assert (dst_partial / "a.txt").read_bytes() == b"alpha\n"
-    assert dig == tree_mod._digest_tree(dst_partial)
+    assert dig == _digest_tree(dst_partial)
 
 
 def test_max_bytes_fifo_rejection_and_size_change_digest_parity(
@@ -420,7 +455,7 @@ def test_max_bytes_fifo_rejection_and_size_change_digest_parity(
     _, race_digest, _ = tree_mod._copy_plain_tree(
         race_src, race_dst, max_bytes=1000, allow_git_skip=True
     )
-    assert race_digest == tree_mod._digest_tree(race_dst)
+    assert race_digest == _digest_tree(race_dst)
     grew = False
     target.write_bytes(b"12345")
     with pytest.raises(InputError, match="exceeds max_bytes"):
@@ -428,3 +463,35 @@ def test_max_bytes_fifo_rejection_and_size_change_digest_parity(
             race_src, tmp_path / "race_cap", max_bytes=10, allow_git_skip=True
         )
     assert not (tmp_path / "race_cap" / "changing.txt").exists()
+
+
+def test_copy_and_lock_readonly_mask_special_mode_bits(tmp_path: Path) -> None:
+    src = tmp_path / "special_src"
+    (src / "sub").mkdir(parents=True)
+    src_file = src / "sub" / "tool.sh"
+    src_file.write_text("#!/bin/sh\n", encoding="utf-8")
+    os.chmod(src_file, 0o7755)
+    assert stat.S_IMODE(os.lstat(src_file).st_mode) & 0o7000
+
+    dst = tmp_path / "special_dst"
+    tree_mod._copy_plain_tree(src, dst, max_bytes=10_000, allow_git_skip=True)
+    assert stat.S_IMODE(os.lstat(dst / "sub" / "tool.sh").st_mode) == 0o755
+
+    single_dst = tmp_path / "single" / "tool.sh"
+    tree_mod._copy_file_reflink(src_file, single_dst)
+    assert stat.S_IMODE(os.lstat(single_dst).st_mode) == 0o755
+
+    lock_root = tmp_path / "lock_tree"
+    lock_sub = lock_root / "sub"
+    lock_sub.mkdir(parents=True)
+    lock_file = lock_sub / "bin.sh"
+    lock_file.write_text("#!/bin/sh\n", encoding="utf-8")
+    for p in (lock_file, lock_sub, lock_root):
+        os.chmod(p, 0o7755)
+    try:
+        tree_mod._lock_readonly(lock_root)
+        for p in (lock_root, lock_sub, lock_file):
+            assert stat.S_IMODE(os.lstat(p).st_mode) == 0o555
+    finally:
+        for p in (lock_root, lock_sub, lock_file):
+            os.chmod(p, 0o700)

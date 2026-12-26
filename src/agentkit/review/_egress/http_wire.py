@@ -42,7 +42,7 @@ _SSL_CONTEXT_CACHE: (
 ) = None
 
 
-def _path_stat_sig(path: str) -> _StatSig | None:
+def _path_stat_sig(path: str | os.PathLike[str]) -> _StatSig | None:
     try:
         st = os.stat(path)
     except (OSError, ValueError):
@@ -209,7 +209,9 @@ def _read_body(
             if chunk_size == 0:
                 while True:
                     trailer: bytes = rfile.readline(4096)
-                    if not trailer or trailer in (b"\r\n", b"\n"):
+                    if not trailer.endswith(b"\n"):
+                        raise BadHttpRequest(400, "truncated chunked trailer")
+                    if trailer in (b"\r\n", b"\n"):
                         break
                 break
             total += chunk_size
@@ -221,7 +223,7 @@ def _read_body(
             if len(data) != chunk_size:
                 raise BadHttpRequest(400, "truncated chunked body")
             crlf: bytes = rfile.read(2)
-            if crlf not in (b"\r\n", b"\n"):
+            if crlf != b"\r\n":
                 raise BadHttpRequest(400, "missing chunk terminator")
             chunks.append(data)
         return b"".join(chunks)

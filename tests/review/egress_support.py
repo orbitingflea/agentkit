@@ -22,6 +22,7 @@ from agentkit.review._egress import (
     render_git_wrapper,
     run_git_push_gate,
 )
+from agentkit.review._git import run_git
 
 INLINE_CHECK = '[privacy_check]\nmode = "inline"\nclassifier = "fast"\n'
 GATE_ALL_REMOTES = INLINE_CHECK + "gate_all_git_remotes = true\n"
@@ -45,9 +46,17 @@ def commit(repo: Path, filename: str, content: str, message: str) -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
-def init_bare(path: Path) -> Path:
-    subprocess.run(
-        ["git", "init", "--bare", str(path)], check=True, capture_output=True
+def init_bare(path: Path, *, object_format: str = "sha1") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    run_git(
+        path.parent,
+        "init",
+        "-q",
+        "--bare",
+        f"--object-format={object_format}",
+        "--template=",
+        str(path),
+        safe_config=False,
     )
     return path
 

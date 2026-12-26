@@ -6,11 +6,18 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from agentkit._markdown import render
 from agentkit.review import ATTACHMENTS_ROOT, CODE_MOUNT
-from agentkit.review._pr.models import PrMetadata
+from agentkit.review._pr.models import (
+    PrMetadata,
+    PrPublishSummary,
+    PublishedItem,
+    PublishSummaryStatus,
+)
+from agentkit.review._store import PublicationKind
 
 _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _LOCATION_LINE_RE = re.compile(r"^(.*?):(\d+)(?:-(\d+))?(?::\d+)?$")
@@ -272,4 +279,102 @@ def format_pr_attachment(pr: PrMetadata) -> str:
             ),
         )
         + "\n"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PublishCandidate:
+    """Rendered PR comment or GitHub issue candidate ready for privacy checks and posting."""
+
+    kind: PublicationKind
+    title: str
+    body: str
+    inline_target: tuple[str, int, int | None] | None
+    privacy_payload: str
+
+
+def render_candidate(
+    pr_state: str,
+    pr_number: int,
+    verdict: str,
+    location: str,
+    problem: str,
+    diff_hunks: Mapping[str, Sequence[frozenset[int]]],
+    *,
+    force_fallback: bool = False,
+) -> PublishCandidate:
+    """Render one finding as an inline PR comment, PR fallback comment, or GitHub issue."""
+    if pr_state == "open":
+        inline = None if force_fallback else resolve_inline_target(location, diff_hunks)
+        if inline is not None:
+            body = format_inline_comment(verdict, problem)
+            return PublishCandidate("review_comment", "", body, inline, body)
+        body = format_pr_comment(verdict, location, problem)
+        return PublishCandidate("issue_comment", "", body, None, body)
+    title = format_issue_title(location, problem)
+    body = format_issue_body(verdict, location, problem, pr_number)
+    raw_verdict = verdict.strip()
+    label_line = f"Labels: {raw_verdict}\n" if raw_verdict else ""
+    return PublishCandidate(
+        "issue", title, body, None, f"Title: {title}\n{label_line}\n{body}"
+    )
+
+
+def summarize_publish(
+    live_pr: PrMetadata,
+    policy_reason: str,
+    items: Sequence[PublishedItem],
+    *,
+    recorded_locally: bool,
+) -> PrPublishSummary:
+    """Aggregate per-finding publication outcomes into one PR publish summary."""
+    pub_n = sum(1 for i in items if i.status == "published")
+    dup_n = sum(1 for i in items if i.status == "skipped_duplicate")
+    blk_n = sum(1 for i in items if i.status == "blocked_privacy")
+    fail_n = sum(1 for i in items if i.status == "failed")
+    total = len(items)
+    pr_tag = f"{live_pr.repo_slug}#{live_pr.number}"
+    noun = "PR comments" if live_pr.state == "open" else "GitHub issues"
+    local_note = " and recorded locally" if recorded_locally else ""
+
+    if blk_n == 0 and fail_n == 0:
+        if pub_n > 0:
+            status: PublishSummaryStatus = "published"
+            extra = f" ({dup_n} already published)" if dup_n else ""
+            msg = f"Published {pub_n} finding(s) as {noun} on {pr_tag}{extra}."
+        else:
+            status = "nothing_to_publish"
+            msg = f"All {dup_n} finding(s) were already published for {pr_tag}; nothing new posted."
+    elif pub_n > 0 or dup_n > 0:
+        status = "partial"
+        parts = [f"Published {pub_n} of {total} finding(s) as {noun} on {pr_tag}"]
+        if dup_n:
+            parts.append(f"{dup_n} already published")
+        if blk_n:
+            parts.append(f"{blk_n} blocked by privacy policy{local_note}")
+        if fail_n:
+            parts.append(f"{fail_n} failed to post")
+        msg = "; ".join(parts) + "."
+    elif blk_n > 0 and fail_n == 0:
+        status = "blocked"
+        msg = f"Blocked {blk_n} finding(s) for {pr_tag} by privacy policy{local_note}."
+    else:
+        status = "failed"
+        parts = []
+        if fail_n:
+            parts.append(f"{fail_n} failed to post")
+        if blk_n:
+            parts.append(f"{blk_n} blocked by privacy policy{local_note}")
+        msg = f"Could not publish findings for {pr_tag}: " + "; ".join(parts) + "."
+
+    return PrPublishSummary(
+        eligible=True,
+        policy_reason=policy_reason,
+        pr_state=live_pr.state,
+        status=status,
+        published_count=pub_n,
+        skipped_duplicate_count=dup_n,
+        blocked_privacy_count=blk_n,
+        failed_count=fail_n,
+        message=msg,
     )

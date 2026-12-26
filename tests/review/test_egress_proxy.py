@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import io
 import json
 import os
 import socket
@@ -25,6 +26,7 @@ from agentkit.review._egress import (
     inspect_github_request,
     is_graphql_mutation,
 )
+from agentkit.review._egress.http_wire import BadHttpRequest, read_http_request
 
 _JSON = {"Content-Type": "application/json"}
 
@@ -495,3 +497,28 @@ def test_graphql_repo_slug_ignores_unverified_variables_and_unknown_ids() -> Non
     )
     assert plan_mixed is not None
     assert plan_mixed.repo_slug is None
+
+
+def test_chunked_request_rejects_trailer_eof_and_lf_only_chunk_terminator() -> None:
+    hdr = (
+        b"POST /repos/acme/app/issues HTTP/1.1\r\n"
+        b"Host: api.github.com\r\n"
+        b"Transfer-Encoding: chunked\r\n\r\n"
+    )
+    ok = read_http_request(
+        io.BytesIO(hdr + b"2\r\nhi\r\n0\r\nX-Trailer: ok\r\n\r\n"),
+        io.BytesIO(),
+        1024,
+    )
+    assert ok is not None and ok[5] == b"hi"
+
+    for bad_body in (
+        b"2\r\nhi\r\n0\r\n",
+        b"2\r\nhi\r\n0\r\nX-Trailer: ok\r\n",
+        b"2\r\nhi\r\n0\r\nX-Trailer: truncated",
+        b"2\r\nhi\n0\r\n\r\n",
+        b"2\r\nhi\n",
+    ):
+        with pytest.raises(BadHttpRequest) as exc_info:
+            read_http_request(io.BytesIO(hdr + bad_body), io.BytesIO(), 1024)
+        assert exc_info.value.status == 400

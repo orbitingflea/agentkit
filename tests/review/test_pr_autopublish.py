@@ -16,6 +16,7 @@ from agentkit.review._cli import (
     EXIT_USAGE_OR_ERROR,
     main,
 )
+from agentkit.review._pr.format import finding_fingerprint
 from agentkit.review._pr.models import (
     InlineCommentUnsupportedError,
     PrivacyGateBlockedError,
@@ -25,7 +26,12 @@ from agentkit.review._pr.models import (
     serialize_pr_outcome,
 )
 from agentkit.review._pr.redact import PRIVACY_REDACTION_PROMPT
-from agentkit.review._store import read_pr_publication
+from agentkit.review._store import (
+    PrPublication,
+    now_utc_iso,
+    read_pr_publication,
+    save_pr_publication,
+)
 from tests.review.conftest import ScriptedRunner
 
 _finding_lines = ScriptedRunner.finding_lines
@@ -1019,3 +1025,86 @@ def test_since_pins_review_md_to_trusted_merge_base(
     assert len(finder_prompts) == 1
     assert "TRUSTED_BASE_RULE" in finder_prompts[0]
     assert "UNTRUSTED_PR_RULE" not in finder_prompts[0]
+
+
+def test_concurrent_published_row_returns_stored_redacted(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    from agentkit.agent import SecretScrubber
+
+    base_sha, head_sha = _seed_pr_repo(git_repo)
+    host_path, runs_db = _host_with_pr_publish(host_config_writer, tmp_path)
+    meta = _make_pr(base_sha, head_sha, state="open")
+    concurrent_url = "https://github.com/alice/demo/pull/12#issuecomment-999"
+
+    class _RacingGitHubClient(FakeGitHubClient):
+        def create_review_comment(self, ref: PrRef, **kw: Any) -> tuple[str, str]:
+            fkey = finding_fingerprint("app.py:2", "Raced finding.")
+            now = now_utc_iso()
+            save_pr_publication(
+                runs_db,
+                PrPublication(
+                    repo_slug=ref.repo_slug,
+                    pr_number=ref.number,
+                    finding_key=fkey,
+                    status="published",
+                    kind="issue_comment",
+                    verdict="important",
+                    location="app.py:2",
+                    problem="Sanitized finding.",
+                    published_body="**Important** (`app.py:2`): Sanitized finding.",
+                    remote_id="999",
+                    remote_url=concurrent_url,
+                    redacted=True,
+                    privacy_reason="",
+                    error="",
+                    run_id="other-run",
+                    head_sha=head_sha,
+                    created_at=now,
+                    updated_at=now,
+                ),
+                SecretScrubber([]),
+            )
+            return super().create_review_comment(ref, **kw)
+
+    gh = _RacingGitHubClient(
+        repo_path=git_repo.path, pr_states=[meta, meta], viewer="alice"
+    )
+
+    def _run_seat(req: SeatRequest) -> SeatResult:
+        if req.seat.name == "finder":
+            return SeatResult(
+                reply='{"issues": [{"location": "app.py:2", "problem": "Raced finding."}]}'
+            )
+        if req.seat.name == "voter":
+            items = _finding_lines(req.prompt)
+            return SeatResult(
+                reply=json.dumps(
+                    {
+                        "votes": [
+                            {
+                                "id": items[0]["id"],
+                                "verdict": "important",
+                                "reason": "ok",
+                            }
+                        ]
+                    }
+                )
+            )
+        if req.seat.name == "priv":
+            return SeatResult(reply='{"choice": "clean", "reason": "ok"}')
+        raise AssertionError(req.seat.name)
+
+    res = pr_review(
+        meta.url,
+        host_config=host_path,
+        runner_override={"fake": _run_seat},
+        github_client=gh,
+    )
+    assert res.status == "ok"
+    assert len(res.findings) == 1
+    item = res.publications[res.findings[0].finding.id]
+    assert item.status == "published"
+    assert item.kind == "issue_comment"
+    assert item.url == concurrent_url
+    assert item.redacted is True

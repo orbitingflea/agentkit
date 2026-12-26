@@ -36,6 +36,7 @@ from agentkit.review._pr.models import PrReviewResult, scrub_pr_result
 from agentkit.review._pr.publish import publish_pr_findings
 from agentkit.review._runner import initial_scrubber
 from agentkit.review._workflow.run import execute_review
+from agentkit.review._workspace.inputs import repo_roots
 
 
 def _infer_local_repo_and_slug(
@@ -49,12 +50,6 @@ def _infer_local_repo_and_slug(
             raise
         return None, None, None
     return candidate, info, infer_github_repo_slug(info.git_dir)
-
-
-def _repo_roots(info: RepoInfo) -> tuple[Path, ...]:
-    if info.work_tree is not None:
-        return (info.given, info.git_dir, info.common_dir, info.work_tree)
-    return (info.given, info.git_dir, info.common_dir)
 
 
 def _pr_attachment_name(existing: Mapping[str, AttachmentInput]) -> str:
@@ -106,7 +101,7 @@ def execute_pr_review(
         local_info = None
 
     if local_info is not None:
-        check_boundaries(host, None, _repo_roots(local_info))
+        check_boundaries(host, None, repo_roots(local_info))
     host.limits.staging_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix="agentkit-review-pr-repo-", dir=host.limits.staging_dir
