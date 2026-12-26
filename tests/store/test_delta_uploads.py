@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from store_helpers import upsert_bytes
 
 from agentkit._store_access import _client
 from agentkit._store_access._delta import signature, write_delta
@@ -137,8 +138,7 @@ def test_a_version_that_changed_after_the_signature_gives_a_full_upload(
     local = store.server.store
 
     def replace_then_write_delta(*args) -> str:
-        with local.stage_upload(io.BytesIO(other).read) as staged:
-            local.upsert_by_aliases("alice", "text/plain", staged, ["build:one"])
+        upsert_bytes(local, "alice", other, ["build:one"])
         return write_delta(*args)
 
     monkeypatch.setattr(_client, "write_delta", replace_then_write_delta)

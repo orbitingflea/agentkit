@@ -94,13 +94,26 @@ class ResticArchive:
         """Return the snapshot ID holding each blob, from complete snapshots only."""
         proc = self._run("snapshots", "--json", "--no-lock")
         blobs: dict[str, str] = {}
-        for snapshot in json.loads(proc.stdout):
-            # Restic keeps a snapshot, and exits with an error, when it cannot read a file.
-            if snapshot["summary"]["total_files_processed"] != len(snapshot["paths"]):
-                continue
-            for path in snapshot["paths"]:
-                if match := _BLOB_PATH_RE.search(path):
-                    blobs[match[1]] = snapshot["id"]
+        try:
+            snapshots = json.loads(proc.stdout)
+            if not isinstance(snapshots, list):
+                raise TypeError("expected snapshot list")
+            for snapshot in snapshots:
+                if not isinstance(snapshot, dict):
+                    raise TypeError("expected snapshot object")
+                paths = snapshot["paths"]
+                if not isinstance(paths, list):
+                    raise TypeError("expected snapshot paths list")
+                if snapshot["summary"]["total_files_processed"] != len(paths):
+                    continue
+                snapshot_id = snapshot["id"]
+                if not isinstance(snapshot_id, str) or not snapshot_id:
+                    raise TypeError("expected snapshot id string")
+                for path in paths:
+                    if match := _BLOB_PATH_RE.search(path):
+                        blobs[match[1]] = snapshot_id
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise StoreError(f"malformed restic snapshots output: {exc}") from exc
         with self._lock:
             self.snapshot_by_blob = {**self.snapshot_by_blob, **blobs}
         return blobs
@@ -119,7 +132,15 @@ class ResticArchive:
             cwd=root,
             stdin=b"".join(os.fsencode(path) + b"\0" for path in files),
         )
-        snapshot = json.loads(proc.stdout.splitlines()[-1])["snapshot_id"]
+        try:
+            summary = json.loads(proc.stdout.splitlines()[-1])
+            if not isinstance(summary, dict):
+                raise TypeError("expected backup summary object")
+            snapshot = summary["snapshot_id"]
+            if not isinstance(snapshot, str) or not snapshot:
+                raise TypeError("expected snapshot_id string")
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise StoreError(f"malformed restic backup output: {exc}") from exc
         added: dict[str, str] = {}
         for path in files:
             if match := _BLOB_PATH_RE.search(f"/{path}"):

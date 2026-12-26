@@ -88,6 +88,14 @@ def _pack(source: IO[bytes], packed: IO[bytes]) -> None:
     packed.seek(0)
 
 
+def _artifact_path(artifact_id: str) -> str:
+    try:
+        encoded = urllib.parse.quote(artifact_id, safe="")
+    except UnicodeEncodeError as exc:
+        raise StoreError(f"invalid artifact id: {exc}") from exc
+    return f"/v1/artifacts/{encoded}"
+
+
 def _alias_query(
     aliases: Sequence[str],
     *,
@@ -340,7 +348,7 @@ class StoreClient:
         content_type: str = "application/octet-stream",
     ) -> Artifact:
         """Overwrite an existing artifact owned by this token from a local file or bytes."""
-        return self._upload("PUT", f"/v1/artifacts/{artifact_id}", path, content_type)
+        return self._upload("PUT", _artifact_path(artifact_id), path, content_type)
 
     def upsert_bytes_by_aliases(
         self,
@@ -382,7 +390,7 @@ class StoreClient:
         """Bind additional external aliases to an existing artifact owned by this token."""
         payload = self.request_json(
             "POST",
-            f"/v1/artifacts/{artifact_id}/aliases",
+            f"{_artifact_path(artifact_id)}/aliases",
             {"aliases": list(aliases)},
         )
         return Artifact.from_dict(payload)
@@ -447,15 +455,15 @@ class StoreClient:
 
     def download_with_content_type(self, artifact_id: str) -> tuple[bytes, str]:
         """Download an artifact's raw bytes and Content-Type header by ID."""
-        return self._download_with_content_type(f"/v1/artifacts/{artifact_id}")
+        return self._download_with_content_type(_artifact_path(artifact_id))
 
     def download_bytes(self, artifact_id: str) -> bytes:
         """Download an artifact's raw bytes by ID."""
-        return self._download_with_content_type(f"/v1/artifacts/{artifact_id}")[0]
+        return self._download_with_content_type(_artifact_path(artifact_id))[0]
 
     def download_file(self, artifact_id: str, out_path: Path) -> int:
         """Stream an artifact into out_path atomically and return bytes written."""
-        return self._download_file(f"/v1/artifacts/{artifact_id}", out_path)
+        return self._download_file(_artifact_path(artifact_id), out_path)
 
     def download_with_content_type_by_alias(self, alias: str) -> tuple[bytes, str]:
         """Download an artifact's raw bytes and Content-Type header by external alias."""

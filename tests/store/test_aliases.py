@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import io
 import sqlite3
 from pathlib import Path
 
 import pytest
+from store_helpers import stage_bytes, upsert_bytes
 
 from agentkit.store import (
     Artifact,
@@ -14,10 +14,6 @@ from agentkit.store import (
     StoreValidationError,
     validate_alias,
 )
-
-
-def _stage_bytes(store: LocalStore, data: bytes):
-    return store.stage_upload(io.BytesIO(data).read)
 
 
 def test_validate_alias_and_artifact_payload_rules() -> None:
@@ -50,18 +46,12 @@ def test_alias_crud_ownership_conflicts_and_rollback(
 ) -> None:
     store = LocalStore(tmp_path / "data")
 
-    with _stage_bytes(store, b"v1") as staged:
-        first = store.upsert_by_aliases(
-            "alice", "text/plain", staged, ("t3:t1", "claude:c1")
-        )
+    first = upsert_bytes(store, "alice", b"v1", ("t3:t1", "claude:c1"))
     assert first.aliases == ("claude:c1", "t3:t1")
     assert store.get_artifact_by_alias("t3:t1") == first
     assert store.get_artifact_by_alias("t3:missing") is None
 
-    with _stage_bytes(store, b"v2") as staged:
-        second = store.upsert_by_aliases(
-            "alice", "text/plain", staged, ("t3:t1", "claude:c1", "codex:x2")
-        )
+    second = upsert_bytes(store, "alice", b"v2", ("t3:t1", "claude:c1", "codex:x2"))
     assert second.artifact_id == first.artifact_id
     assert second.created_at == first.created_at
     assert second.aliases == ("claude:c1", "codex:x2", "t3:t1")
@@ -70,11 +60,10 @@ def test_alias_crud_ownership_conflicts_and_rollback(
     bound = store.bind_aliases(first.artifact_id, "alice", ("chat:room/1", "t3:t1"))
     assert bound.aliases == ("chat:room/1", "claude:c1", "codex:x2", "t3:t1")
 
-    with _stage_bytes(store, b"other") as staged:
-        other = store.upsert_by_aliases("alice", "text/plain", staged, ("c:9",))
+    other = upsert_bytes(store, "alice", b"other", ("c:9",))
     assert other.artifact_id != first.artifact_id
 
-    with pytest.raises(ArtifactNotFoundError), _stage_bytes(store, b"miss") as s:
+    with pytest.raises(ArtifactNotFoundError), stage_bytes(store, b"miss") as s:
         store.replace_artifact("f" * 32, "alice", "text/plain", s)
     with pytest.raises(ArtifactNotFoundError):
         store.bind_aliases("f" * 32, "alice", ("t3:missing",))
@@ -89,7 +78,7 @@ def test_alias_crud_ownership_conflicts_and_rollback(
     monkeypatch.setattr(store, "_insert_aliases", fail_aliases)
     with (
         pytest.raises(sqlite3.OperationalError),
-        _stage_bytes(store, b"rollback-after-blob-place") as staged,
+        stage_bytes(store, b"rollback-after-blob-place") as staged,
     ):
         failed_sha = staged.sha256
         store.replace_artifact(first.artifact_id, "alice", "text/plain", staged)

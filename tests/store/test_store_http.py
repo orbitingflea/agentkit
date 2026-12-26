@@ -13,9 +13,16 @@ from pathlib import Path
 from typing import BinaryIO, Self
 
 import pytest
-from store_helpers import raw_request, run_store_cli, serve_in_thread
+from store_helpers import (
+    create_bytes,
+    raw_request,
+    run_store_cli,
+    serve_in_thread,
+    stage_bytes,
+    upsert_bytes,
+)
 
-from agentkit._store_access import _core
+from agentkit._store_access import _core, _http
 from agentkit.store import (
     ArtifactOwnershipError,
     LocalStore,
@@ -23,7 +30,9 @@ from agentkit.store import (
     StoreError,
     StoreHttpError,
     StoreServer,
+    issue_token,
     revoke_token,
+    serve,
 )
 from agentkit.store._server import StoreRequestHandler
 
@@ -294,13 +303,12 @@ def test_download_file_rejects_truncated_body(tmp_path: Path) -> None:
 def test_replace_rejects_foreign_owner_without_modifying_blob(tmp_path: Path) -> None:
     store = LocalStore(tmp_path / "data")
 
-    with store.stage_upload(io.BytesIO(b"original content").read) as staged:
-        created = store.create_artifact("alice", "text/plain", staged)
+    created = create_bytes(store, "alice", b"original content")
     artifact_id = created.artifact_id
 
     with (
         pytest.raises(ArtifactOwnershipError),
-        store.stage_upload(io.BytesIO(b"hijack content").read) as staged,
+        stage_bytes(store, b"hijack content") as staged,
     ):
         hijack_sha = staged.sha256
         store.replace_artifact(artifact_id, "bob", "text/plain", staged)
@@ -331,8 +339,7 @@ def test_upload_is_on_disk_before_the_catalog_names_it(
         synced.add(info.st_ino)
 
     monkeypatch.setattr(os, "fsync", record_fsync)
-    with store.stage_upload(io.BytesIO(b"payload").read) as staged:
-        store.upsert_by_aliases("alice", "text/plain", staged, ["test:1"])
+    upsert_bytes(store, "alice", b"payload", ["test:1"])
 
     assert blob.read_bytes() == b"payload"
     assert synced == {p.stat().st_ino for p in (blob, blob.parent, store.blobs_dir)}
@@ -681,3 +688,126 @@ def test_non_seekable_pipe_upload_works_with_gzip(
     with os.fdopen(read_fd, "rb") as pipe:
         created = client.upsert_file_by_aliases(["doc:pipe"], pipe)
     assert client.download_bytes(created.artifact_id) == payload
+
+
+def test_client_percent_encodes_artifact_id_paths(
+    running_server: dict[str, object], tmp_path: Path
+) -> None:
+    alice = StoreClient(str(running_server["url"]), str(running_server["alice"]))
+    created = alice.upsert_bytes_by_aliases(["doc:secret"], b"secret payload")
+
+    for bad_id in (
+        f"{created.artifact_id}/signature",
+        "../aliases?alias=doc:secret",
+        f"{created.artifact_id}?alias=doc:secret",
+    ):
+        with pytest.raises(StoreHttpError) as exc_info:
+            alice.download_bytes(bad_id)
+        assert exc_info.value.status == 400
+    with pytest.raises(StoreError, match="invalid artifact id"):
+        alice.download_bytes("\ud800")
+
+    seen: list[tuple[str, str]] = []
+
+    class RecordingHandler(BaseHTTPRequestHandler):
+        def _record(self) -> None:
+            seen.append((self.command, self.path))
+            length = int(self.headers.get("Content-Length", "0"))
+            if length:
+                self.rfile.read(length)
+            body = json.dumps({"error": "invalid artifact id"}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = _record
+        do_POST = _record
+        do_PUT = _record
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    tricky_id = "../aliases?alias=doc:a#frag"
+    encoded = "..%2Faliases%3Falias%3Ddoc%3Aa%23frag"
+    with serve_in_thread(HTTPServer(("127.0.0.1", 0), RecordingHandler)) as url:
+        client = StoreClient(url, "token")
+        for call in (
+            lambda: client.download_bytes(tricky_id),
+            lambda: client.download_with_content_type(tricky_id),
+            lambda: client.download_file(tricky_id, tmp_path / "out.bin"),
+            lambda: client.bind_aliases(tricky_id, ["doc:a"]),
+            lambda: client.replace_file(tricky_id, b"data"),
+        ):
+            with pytest.raises(StoreHttpError) as exc_info:
+                call()
+            assert exc_info.value.status == 400
+
+    assert ("GET", f"/v1/artifacts/{encoded}") in seen
+    assert ("POST", f"/v1/artifacts/{encoded}/aliases") in seen
+    assert ("PUT", f"/v1/artifacts/{encoded}") in seen
+    assert all("/v1/aliases" not in path and "?" not in path for _, path in seen)
+
+
+def test_server_binds_and_serves_over_ipv6_loopback(tmp_path: Path) -> None:
+    if not socket.has_ipv6:
+        pytest.skip("IPv6 not supported")
+    tokens_path = tmp_path / "tokens.json"
+    token = issue_token(tokens_path, "alice")
+    try:
+        server = serve(
+            data_dir=tmp_path / "data",
+            tokens_path=tokens_path,
+            host="::1",
+            port=0,
+        )
+    except OSError as exc:
+        pytest.skip(f"IPv6 loopback unavailable: {exc}")
+    assert server.address_family == socket.AF_INET6
+    with serve_in_thread(server) as url:
+        assert url.startswith("http://[::1]:")
+        client = StoreClient(url, token)
+        created = client.upload_file(b"ipv6 payload", content_type="text/plain")
+        assert client.download_bytes(created.artifact_id) == b"ipv6 payload"
+
+
+def test_dual_stack_hostname_prefers_ipv4_and_ipv6_only_uses_ipv6(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_getaddrinfo = socket.getaddrinfo
+
+    def fake_getaddrinfo(
+        host: bytes | str | None,
+        port: bytes | str | int | None,
+        family: int = 0,
+        type: int = 0,
+        proto: int = 0,
+        flags: int = 0,
+    ):
+        if host == "localhost":
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 0, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
+            ]
+        if host == "ipv6-only.invalid":
+            return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 0, 0, 0))]
+        return real_getaddrinfo(host, port, family, type, proto, flags)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    assert _http._address_family("ipv6-only.invalid", 0) == socket.AF_INET6
+
+    tokens_path = tmp_path / "tokens.json"
+    token = issue_token(tokens_path, "alice")
+    server = serve(
+        data_dir=tmp_path / "data",
+        tokens_path=tokens_path,
+        host="localhost",
+        port=0,
+    )
+    assert server.address_family == socket.AF_INET
+    with serve_in_thread(server):
+        port = server.server_address[1]
+        client = StoreClient(f"http://127.0.0.1:{port}", token)
+        created = client.upload_file(b"ipv4 fallback", content_type="text/plain")
+        assert client.download_bytes(created.artifact_id) == b"ipv4 fallback"

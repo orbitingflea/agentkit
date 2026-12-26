@@ -7,16 +7,15 @@ import fcntl
 import hashlib
 import os
 import secrets
-import shutil
 import sqlite3
 import tempfile
-from collections import deque
 from collections.abc import Callable, Generator, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
+from agentkit._slots import fsync_dir
 from agentkit._store_access._core import ask, unknown_answer
 from agentkit._store_access._types import (
     AliasConflictError,
@@ -31,10 +30,14 @@ from agentkit._store_access._types import (
     validate_alias,
 )
 from agentkit.store._archive import ResticArchive, blob_relpath
+from agentkit.store._export import (
+    EXPORT_BATCH_BYTES,
+    export_artifacts,
+    remove_leftovers,
+)
 from agentkit.store._sync import sha256_file, sync
 
 _CHUNK_SIZE = 64 * 1024
-_EXPORT_BATCH_BYTES = 1 << 30
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -65,14 +68,6 @@ FROM artifacts AS t
 
 def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _fsync_dir(directory: Path) -> None:
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,24 +250,6 @@ class LocalStore:
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
-    def _remove_leftovers(self, *patterns: str) -> None:
-        for pattern in patterns:
-            for leftover in self.tmp_dir.glob(pattern):
-                if leftover.is_symlink() or not leftover.is_dir():
-                    leftover.unlink(missing_ok=True)
-                    continue
-                shutil.rmtree(leftover, ignore_errors=True)
-                if leftover.exists():
-                    with contextlib.suppress(OSError):
-                        os.chmod(leftover, 0o700)
-                    for root, dirs, _ in os.walk(leftover, topdown=True):
-                        for name in dirs:
-                            subdir = os.path.join(root, name)
-                            if not os.path.islink(subdir):
-                                with contextlib.suppress(OSError):
-                                    os.chmod(subdir, 0o700)
-                    shutil.rmtree(leftover, ignore_errors=True)
-
     def _clean_stale_tmp(self) -> None:
         for lock_name, patterns in (
             (".export.lock", (".export-*",)),
@@ -281,7 +258,7 @@ class LocalStore:
             if any(any(self.tmp_dir.glob(p)) for p in patterns):
                 with self._file_lock(lock_name, wait=False) as locked:
                     if locked:
-                        self._remove_leftovers(*patterns)
+                        remove_leftovers(self.tmp_dir, *patterns)
 
     def _open_resolved(
         self, lookup: Callable[[], Artifact | None]
@@ -383,7 +360,7 @@ class LocalStore:
         self,
         artifact_ids: Iterable[str] | None = None,
         *,
-        batch_bytes: int = _EXPORT_BATCH_BYTES,
+        batch_bytes: int = EXPORT_BATCH_BYTES,
     ) -> Generator[Path]:
         """Yield directories with one file for each artifact, named by its ID.
 
@@ -391,65 +368,7 @@ class LocalStore:
         asks for the next one. Local files and their order of eviction stay the same.
         Only one export runs at a time.
         """
-        with self._file_lock(".export.lock"):
-            self._remove_leftovers(".export-*")
-            yield from self._export_batches(artifact_ids, batch_bytes)
-
-    def _export_batches(
-        self, artifact_ids: Iterable[str] | None, batch_bytes: int
-    ) -> Generator[Path]:
-        with self._connect() as conn:
-            rows = conn.execute("SELECT artifact_id, sha256 FROM artifacts")
-            known = dict(rows)
-        wanted = set(known if artifact_ids is None else artifact_ids)
-        if missing := wanted - known.keys():
-            raise ArtifactNotFoundError(f"artifact not found: {min(missing)}")
-        archived = self.cold_archive.list_blobs() if self.cold_archive else {}
-        remaining = deque(sorted(wanted, key=lambda i: archived.get(known[i], "")))
-        while remaining:
-            with self._exported(remaining, batch_bytes) as directory:
-                yield directory
-
-    @contextlib.contextmanager
-    def _exported(self, remaining: deque[str], batch_bytes: int) -> Generator[Path]:
-        with tempfile.TemporaryDirectory(prefix=".export-", dir=self.tmp_dir) as tmp:
-            staged = Path(tmp) / "staged"
-            exported = Path(tmp) / "exported"
-            exported.mkdir()
-            content: dict[str, str] = {}
-            cold: set[str] = set()
-            total = 0
-            with self._file_lock(".store.lock"), self._connect() as conn:
-                while remaining:
-                    artifact_id = remaining[0]
-                    sha256, size = conn.execute(
-                        "SELECT sha256, size FROM artifacts WHERE artifact_id = ?",
-                        (artifact_id,),
-                    ).fetchone()
-                    if content and total + size > batch_bytes:
-                        break
-                    remaining.popleft()
-                    content[artifact_id] = sha256
-                    total += size
-                for sha256 in set(content.values()):
-                    link = staged / blob_relpath(sha256)
-                    link.parent.mkdir(parents=True, exist_ok=True)
-                    try:
-                        os.link(self.blob_path(sha256), link)
-                    except FileNotFoundError:
-                        cold.add(sha256)
-            if cold:
-                if self.cold_archive is None:
-                    raise StoreError(f"local blob not found: {min(cold)}")
-                self.cold_archive.restore(cold, staged)
-            for artifact_id, sha256 in content.items():
-                # A copy, so that the caller cannot change the store through a link.
-                copy = exported / artifact_id
-                shutil.copyfile(staged / blob_relpath(sha256), copy)
-                if sha256_file(copy) != sha256:
-                    raise StoreError(f"blob integrity mismatch for {sha256}")
-            shutil.rmtree(staged)
-            yield exported
+        return export_artifacts(self, artifact_ids, batch_bytes=batch_bytes)
 
     @contextlib.contextmanager
     def stage_upload(
@@ -504,8 +423,8 @@ class LocalStore:
             conn.execute("BEGIN")
             try:
                 os.replace(staged.path, dest)
-                _fsync_dir(dest.parent)
-                _fsync_dir(self.blobs_dir)
+                fsync_dir(dest.parent)
+                fsync_dir(self.blobs_dir)
                 if change == ["insert"]:
                     conn.execute(
                         "INSERT INTO artifacts "
