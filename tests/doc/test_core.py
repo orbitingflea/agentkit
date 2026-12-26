@@ -228,17 +228,34 @@ def test_subdir_and_ignore_scope_changes_and_folders(tmp_path: Path) -> None:
         name="app",
         path=repo_dir,
         subdir="docs",
-        ignore=("**/[!a]*.md", "**/*-*"),
+        ignore=("**/[!a]*.md", "**/*-*", "*", "docs/*", "docs/draft*"),
     )
     assert resolve_repo_folder(file_only, "docs/guides") == "docs/guides"
     (repo_dir / "docs/empty").mkdir()
+    (repo_dir / "docs/my-guides").mkdir()
     assert resolve_repo_folder(repo, "docs/empty") == "docs/empty"
     assert resolve_repo_folder(file_only, "docs/empty") == "docs/empty"
-    deep_ignore = RepoConfig(
-        name="app", path=repo_dir, subdir="docs", ignore=("**/drafts/**",)
+    assert resolve_repo_folder(file_only, "docs/my-guides") == "docs/my-guides"
+    assert resolve_repo_folder(file_only, "docs/drafts") == "docs/drafts"
+    single_level = RepoConfig(
+        name="app", path=repo_dir, subdir="docs", ignore=("docs/drafts/*",)
     )
     with pytest.raises(DocError, match="is ignored"):
-        resolve_repo_folder(deep_ignore, "docs/drafts/nested")
+        resolve_repo_folder(single_level, "docs/drafts")
+    assert (
+        resolve_repo_folder(single_level, "docs/drafts/nested") == "docs/drafts/nested"
+    )
+    deep_ignore = RepoConfig(
+        name="app",
+        path=repo_dir,
+        subdir="docs",
+        ignore=("docs/**/drafts/**", "docs/deep/**/*"),
+    )
+    (repo_dir / "docs/a/b/drafts").mkdir(parents=True)
+    (repo_dir / "docs/deep").mkdir()
+    for ignored_dir in ("docs/drafts", "docs/a/b/drafts", "docs/deep"):
+        with pytest.raises(DocError, match="is ignored"):
+            resolve_repo_folder(deep_ignore, ignored_dir)
     with pytest.raises(DocError, match="does not exist"):
         inspect_repo_status(RepoConfig("app", repo_dir, subdir="missing"), None)
 

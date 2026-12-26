@@ -276,28 +276,39 @@ def _resolve_folder(root: Path, folder: str) -> str:
     return target.relative_to(root).as_posix()
 
 
+def _glob_parts_match(path: tuple[str, ...], pat: tuple[str, ...]) -> bool:
+    states = {0}
+    for token in pat:
+        if token == "**":
+            states = set(range(min(states), len(path) + 1))
+        else:
+            states = {
+                i + 1
+                for i in states
+                if i < len(path) and fnmatch.fnmatchcase(path[i], token)
+            }
+        if not states:
+            return False
+    return len(path) in states
+
+
 def _matches_ignore(resolved: str, patterns: tuple[str, ...]) -> bool:
     parts = () if resolved == "." else PurePosixPath(resolved).parts
     for raw in patterns:
-        pat = raw.rstrip("/")
-        for suffix in ("/**", "/*"):
-            if pat.endswith(suffix):
-                pat = pat[: -len(suffix)]
-                break
-        if not pat or pat == "**":
+        if not any(ch in raw for ch in "*?["):
+            base = () if raw.rstrip("/") in ("", ".") else PurePosixPath(raw).parts
+            if parts[: len(base)] == base:
+                return True
+            continue
+        if raw.endswith("/"):
+            continue
+        pat_parts = tuple(p for p in raw.split("/") if p not in ("", "."))
+        if (
+            pat_parts
+            and pat_parts[-1] in ("*", "**", "*.md")
+            and _glob_parts_match((*parts, ".md"), pat_parts)
+        ):
             return True
-        if pat.startswith("**/"):
-            sub = pat[3:]
-            if any(
-                PurePosixPath(*parts[:i]).match(sub) for i in range(1, len(parts) + 1)
-            ):
-                return True
-        else:
-            base = PurePosixPath(pat).parts
-            if len(parts) >= len(base) and all(
-                fnmatch.fnmatchcase(p, b) for p, b in zip(parts, base)
-            ):
-                return True
     return False
 
 
