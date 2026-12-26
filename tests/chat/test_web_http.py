@@ -436,3 +436,44 @@ def test_rename_keeps_the_key_and_the_attachments(env: Env, tmp_path: Path) -> N
         [stored] = page["messages"][-1]["files"]
         got = env.call("GET", f"{threads}/k1/files/{stored}")
         assert got[:2] == (200, b"\x89PNG-keep")
+
+
+def test_single_thread_views_avoid_list_threads_scan(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.router.bind_thread(P, "k1", "s1", title="First")
+    env.router.bind_thread(P, "k2", "s2", title="Second")
+
+    def forbid_list_threads(*_: object, **__: object) -> list[Any]:
+        raise AssertionError("single-thread endpoint must not scan list_threads")
+
+    monkeypatch.setattr(env.core, "list_threads", forbid_list_threads)
+    threads = f"/v1/projects/{P}/threads"
+
+    status, page, _ = env.call("GET", f"{threads}/k1/messages")
+    assert (status, page["thread"]) == (
+        200,
+        {"key": "k1", "title": "First", "status": "open", "busy": False},
+    )
+    status, virtual_page, _ = env.call("GET", f"{threads}/missing/messages")
+    assert (status, virtual_page["thread"]) == (
+        200,
+        {"key": "missing", "title": "missing", "status": "open", "busy": False},
+    )
+    status, renamed, _ = env.call("POST", threads, {"key": "k1", "title": "Updated"})
+    assert (status, renamed) == (
+        200,
+        {"key": "k1", "title": "Updated", "status": "open", "busy": False},
+    )
+    status, patched, _ = env.call("PATCH", f"{threads}/k1", {"status": "done"})
+    assert (status, patched) == (
+        200,
+        {"key": "k1", "title": "Updated", "status": "done", "busy": False},
+    )
+    assert env.call("PATCH", f"{threads}/missing", {"status": "done"})[0] == 404
+    env.replies = ["pong"]
+    status, posted, _ = env.call("POST", f"{threads}/k2/messages", {"text": "ping"})
+    assert (status, posted["thread"]) == (
+        200,
+        {"key": "k2", "title": "Second", "status": "open", "busy": False},
+    )
