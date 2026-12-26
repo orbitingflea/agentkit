@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import BinaryIO, Literal
 
 _HEADER_HASH_BYTES = 4096
+_READ_CHUNK_BYTES = 65536
+_MAX_READ_BYTES = 0x7FFFF000
 _OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 HASH8_RE = re.compile(r"^[0-9a-f]{8}\Z")
 LINE_RANGE_RE = re.compile(r"#L([1-9]\d*)(?:-L([1-9]\d*))?\Z")
@@ -182,30 +184,57 @@ def parse_source_locator(raw: str) -> SourceRef:
     )
 
 
-@contextlib.contextmanager
-def open_regular(path: Path) -> Generator[BinaryIO | None]:
-    """Open a regular non-symlink file non-blockingly, yielding None if not regular."""
+def _open_regular_fd(
+    path: os.PathLike[str] | str,
+) -> tuple[int, os.stat_result] | None:
     fd = os.open(path, _OPEN_FLAGS)
     try:
-        is_reg = stat.S_ISREG(os.fstat(fd).st_mode)
+        st = os.fstat(fd)
     except BaseException:
         os.close(fd)
         raise
-    if not is_reg:
+    if not stat.S_ISREG(st.st_mode):
         os.close(fd)
+        return None
+    return fd, st
+
+
+@contextlib.contextmanager
+def open_regular(path: os.PathLike[str] | str) -> Generator[BinaryIO | None]:
+    """Open a regular non-symlink file non-blockingly, yielding None if not regular."""
+    opened = _open_regular_fd(path)
+    if opened is None:
         yield None
         return
+    fd, _ = opened
     with os.fdopen(fd, "rb") as handle:
         yield handle
 
 
-def read_regular_bytes(path: Path) -> bytes | None:
+def read_regular_bytes(path: os.PathLike[str] | str) -> bytes | None:
     """Read a regular non-symlink file non-blockingly, returning None if not regular."""
-    with open_regular(path) as handle:
-        return handle.read() if handle is not None else None
+    opened = _open_regular_fd(path)
+    if opened is None:
+        return None
+    fd, st = opened
+    try:
+        read_size = (
+            min(st.st_size, _MAX_READ_BYTES) if st.st_size > 0 else _READ_CHUNK_BYTES
+        )
+        chunk = os.read(fd, read_size)
+        if not chunk:
+            return b""
+        chunks: list[bytes] | None = None
+        while more := os.read(fd, _READ_CHUNK_BYTES):
+            if chunks is None:
+                chunks = [chunk]
+            chunks.append(more)
+        return chunk if chunks is None else b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
-def read_regular_file_bytes(path: Path) -> bytes | None:
+def read_regular_file_bytes(path: os.PathLike[str] | str) -> bytes | None:
     """Safely read a regular non-symlink file as bytes, returning None if unreadable."""
     try:
         return read_regular_bytes(path)

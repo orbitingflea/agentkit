@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -347,24 +348,34 @@ def snapshot_pool_v3_files(
                     )
                 )
             continue
-        for entry in sorted(dir_path.iterdir(), key=lambda p: p.name):
-            rel = f"{V3_DIRNAME}/{dirname}/{entry.name}"
-            label = f"{pool.value}/{rel}"
+        rel_prefix = f"{V3_DIRNAME}/{dirname}/"
+        label_prefix = f"{pool.value}/{rel_prefix}"
+        with os.scandir(dir_path) as it:
+            entries = sorted(it, key=lambda e: e.name)
+        for entry in entries:
+            name = entry.name
+            rel = f"{rel_prefix}{name}"
             if entry.is_symlink():
                 fs_issues.append(
-                    LintIssue(label, f"symlinks are not allowed inside v3/{dirname}/")
-                )
-                continue
-            if entry.is_dir():
-                fs_issues.append(
                     LintIssue(
-                        label, f"subdirectories are not allowed inside v3/{dirname}/"
+                        f"{label_prefix}{name}",
+                        f"symlinks are not allowed inside v3/{dirname}/",
                     )
                 )
                 continue
-            raw = read_regular_bytes(entry)
+            if entry.is_dir(follow_symlinks=False):
+                fs_issues.append(
+                    LintIssue(
+                        f"{label_prefix}{name}",
+                        f"subdirectories are not allowed inside v3/{dirname}/",
+                    )
+                )
+                continue
+            raw = read_regular_bytes(entry.path)
             if raw is None:
-                fs_issues.append(LintIssue(label, "must be a regular file"))
+                fs_issues.append(
+                    LintIssue(f"{label_prefix}{name}", "must be a regular file")
+                )
                 continue
             files[rel] = raw
 
