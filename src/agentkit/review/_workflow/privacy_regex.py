@@ -272,8 +272,6 @@ def _file_scan_texts(scope: str, rel: str, txt: str) -> list[ScanText]:
     if not rel.lower().endswith((".patch", ".diff")):
         return [ScanText(scope, rel, txt)]
     _, _, hunk_by_path, outside = _parse_diff(txt)
-    if not hunk_by_path:
-        return [ScanText(scope, rel, txt)]
     out: list[ScanText] = []
     if outside:
         out.append(ScanText(scope, rel, "\n".join(outside)))
