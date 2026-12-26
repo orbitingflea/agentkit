@@ -104,10 +104,20 @@ def select_blocking_lint_issues(
     allow_legacy_sources: bool,
 ) -> list[LintIssue]:
     """Return lint issues on touched files plus any newly introduced pool issues (`after - before`)."""
+    legacy_forbidden_rels: frozenset[str] | None = None
+    if not allow_legacy_sources:
+        item_prefix = f"{V3_DIRNAME}/{ITEMS_DIRNAME}/"
+        forbidden = {rel for rel in touched_rels if rel.startswith(item_prefix)}
+        for rel, raw in after_files.items():
+            if rel.startswith(item_prefix) and before_files.get(rel) != raw:
+                forbidden.add(rel)
+        legacy_forbidden_rels = frozenset(forbidden)
+
     _, after_issues = lint_virtual_pool(
         pool,
         after_files,
         allow_legacy_sources=allow_legacy_sources,
+        legacy_forbidden_rels=legacy_forbidden_rels,
     )
     if not after_issues:
         return []
@@ -116,6 +126,7 @@ def select_blocking_lint_issues(
         pool,
         before_files,
         allow_legacy_sources=allow_legacy_sources,
+        legacy_forbidden_rels=legacy_forbidden_rels,
     )
     before_counts = Counter(before_issues)
     blocking: list[LintIssue] = []

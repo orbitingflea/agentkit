@@ -395,9 +395,16 @@ def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
     seen_snapshots: list[dict[str, bytes]] = []
     real_lint = _publish_gates.lint_virtual_pool
 
-    def _spy_lint(pool, files, *, allow_legacy_sources=True):
+    def _spy_lint(
+        pool, files, *, allow_legacy_sources=True, legacy_forbidden_rels=None
+    ):
         seen_snapshots.append(dict(files))
-        return real_lint(pool, files, allow_legacy_sources=allow_legacy_sources)
+        return real_lint(
+            pool,
+            files,
+            allow_legacy_sources=allow_legacy_sources,
+            legacy_forbidden_rels=legacy_forbidden_rels,
+        )
 
     monkeypatch.setattr(_publish_gates, "lint_virtual_pool", _spy_lint)
 
@@ -505,3 +512,178 @@ def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
             as_of="2026-12-13",
         )
     assert len(seen_snapshots) == 2
+
+
+def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentkit.memory import _publish_gates
+    from agentkit.memory._lint import lint_virtual_pool, snapshot_pool_v3_files
+
+    synced = tmp_path / "synced"
+    state = tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    src = make_src(tmp_path / "code", "anchor.txt", "verified line\n")
+
+    legacy_rel = f"v3/items/{S1}.md"
+    (synced / legacy_rel).write_text(
+        format_item(
+            S1,
+            "legacy",
+            "Migrated item.",
+            ["legacy:old-src#1"],
+            "Untouched legacy item.",
+            as_of="2026-12-10",
+            recorded_at=TS,
+        ),
+        encoding="utf-8",
+    )
+
+    seen_calls: list[tuple[bool, frozenset[str] | None]] = []
+    real_lint = _publish_gates.lint_virtual_pool
+
+    def _spy_lint(
+        pool, files, *, allow_legacy_sources=True, legacy_forbidden_rels=None
+    ):
+        seen_calls.append(
+            (
+                allow_legacy_sources,
+                (
+                    None
+                    if legacy_forbidden_rels is None
+                    else frozenset(legacy_forbidden_rels)
+                ),
+            )
+        )
+        return real_lint(
+            pool,
+            files,
+            allow_legacy_sources=allow_legacy_sources,
+            legacy_forbidden_rels=legacy_forbidden_rels,
+        )
+
+    monkeypatch.setattr(_publish_gates, "lint_virtual_pool", _spy_lint)
+
+    # (a) Untouched legacy item does NOT trigger a second whole-pool lint pass.
+    s_new, res = append_nocommit(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        keywords="clean",
+        summary="Clean anchored item.",
+        sources=[src],
+        body="Anchored body.",
+        as_of="2026-12-13",
+    )
+    assert res.status == "applied"
+    assert seen_calls == [(False, frozenset({f"v3/items/{s_new}.md"}))]
+
+    # (b) Newly introduced legacy item is still blocked.
+    seen_calls.clear()
+    with pytest.raises(GateError, match="legacy source forbidden"):
+        append_nocommit(
+            synced,
+            Pool.SYNCED,
+            state_dir=state,
+            keywords="bad-new",
+            summary="New legacy write.",
+            sources=["legacy:forbidden#1"],
+            body="Bad legacy.",
+            as_of="2026-12-13",
+        )
+    assert len(seen_calls) == 2
+
+    # (b') Touching an existing legacy item while keeping its legacy source is still blocked.
+    seen_calls.clear()
+    edited_legacy = format_item(
+        S1,
+        "legacy",
+        "Edited migrated item.",
+        ["legacy:old-src#1"],
+        "Edited body still keeping legacy source.",
+        as_of="2026-12-13",
+        recorded_at=TS,
+    ).encode("utf-8")
+    with pytest.raises(GateError, match="legacy source forbidden"):
+        put(
+            Pool.SYNCED,
+            synced,
+            state,
+            FileOp(rel_path=legacy_rel, content=edited_legacy),
+            allow_legacy_sources=False,
+        )
+    assert seen_calls == [
+        (False, frozenset({legacy_rel})),
+        (False, frozenset({legacy_rel})),
+    ]
+
+    # (c) Pre-existing non-legacy lint issues alongside untouched legacy items still subtract accurately.
+    broken_rel = f"v3/items/{S2}.md"
+    (synced / broken_rel).write_text(
+        format_item(
+            S2,
+            "broken",
+            "Broken link.",
+            [src],
+            "Old [link](./other.md).",
+            as_of="2026-12-10",
+            recorded_at=TS,
+        ),
+        encoding="utf-8",
+    )
+    seen_calls.clear()
+    _, res_with_broken = append_nocommit(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        keywords="clean2",
+        summary="Clean item alongside broken + legacy.",
+        sources=[src],
+        body="Anchored body 2.",
+        as_of="2026-12-13",
+    )
+    assert res_with_broken.status == "applied"
+    assert len(seen_calls) == 2
+
+    # Direct select_blocking_lint_issues still catches a newly modified legacy item even if omitted from touched_rels,
+    # and preserves synced H5 blocking alongside untouched legacy items.
+    snap, _ = snapshot_pool_v3_files(synced, Pool.SYNCED)
+    after_unlisted = dict(snap)
+    unlisted_rel = f"v3/items/{S9}.md"
+    after_unlisted[unlisted_rel] = format_item(
+        S9,
+        "unlisted",
+        "Unlisted legacy item.",
+        ["legacy:sneaky#1"],
+        "Body.",
+        as_of="2026-12-13",
+        recorded_at=TS,
+    ).encode("utf-8")
+    unlisted_blocking = _publish_gates.select_blocking_lint_issues(
+        pool=Pool.SYNCED,
+        before_files=snap,
+        after_files=after_unlisted,
+        touched_rels=(),
+        allow_legacy_sources=False,
+    )
+    assert [i.file for i in unlisted_blocking] == [f"synced/{unlisted_rel}"]
+    assert "legacy source forbidden" in unlisted_blocking[0].message
+
+    # Standalone lint_virtual_pool(allow_legacy_sources=False) still flags all legacy items by default.
+    _, full_issues = lint_virtual_pool(Pool.SYNCED, snap, allow_legacy_sources=False)
+    assert any(
+        issue.file == f"synced/{legacy_rel}"
+        and "legacy source forbidden" in issue.message
+        for issue in full_issues
+    )
+    _, scoped_issues = lint_virtual_pool(
+        Pool.SYNCED,
+        snap,
+        allow_legacy_sources=False,
+        legacy_forbidden_rels=frozenset({f"v3/items/{s_new}.md"}),
+    )
+    assert not any(
+        issue.file == f"synced/{legacy_rel}"
+        and "legacy source forbidden" in issue.message
+        for issue in scoped_issues
+    )
