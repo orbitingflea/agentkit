@@ -5,13 +5,28 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import typing as _typing
 from collections.abc import Sequence
+from importlib import import_module as _import_module
 
 from agentkit.chat._cli import build_parser, run_cli
-from agentkit.chat._prompts import t3_reply_hint, t3_system_prompt
-from agentkit.chat._t3_bridge import T3Bridge
-from agentkit.chat._t3_runtime import T3Runtime
-from agentkit.chat._t3_watcher import T3FailureWatcher
+
+if _typing.TYPE_CHECKING:
+    from agentkit.chat._prompts import t3_reply_hint, t3_system_prompt
+    from agentkit.chat._t3_bridge import T3Bridge
+    from agentkit.chat._t3_runtime import T3Runtime
+    from agentkit.chat._t3_watcher import T3FailureWatcher
+
+_EXPORTS: dict[str, str] = {
+    name: module
+    for module, names in (
+        ("._prompts", ("t3_reply_hint", "t3_system_prompt")),
+        ("._t3_bridge", ("T3Bridge",)),
+        ("._t3_runtime", ("T3Runtime",)),
+        ("._t3_watcher", ("T3FailureWatcher",)),
+    )
+    for name in names
+}
 
 __all__ = [
     "ENV_T3_SOCKET",
@@ -62,3 +77,17 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
     return run_cli(
         args, socket_path=socket_path, token=t3_thread_id, prog="agentkit chat t3"
     )
+
+
+if not _typing.TYPE_CHECKING:
+
+    def __getattr__(name: str) -> _typing.Any:
+        module_name = _EXPORTS.get(name)
+        if module_name is None:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        value = getattr(_import_module(module_name, __package__), name)
+        globals()[name] = value
+        return value
+
+    def __dir__() -> list[str]:
+        return sorted({*globals(), *__all__})
