@@ -51,7 +51,7 @@ Move `sync_commit` forward only after confirming that the Rattle models and spec
 
 ### 4. Memory extraction bookmark and drainer wakeup liveness (`memory-verify/drain`)
 
-- **Property:** For immediate-spawn triggers (`Stop`, `PostCompact`, `nudge`), `publish_bookmark` acknowledges a request only when `settled` holds and `disk_req_id == bm_req_id`; across arbitrary multi-step runs with triggers arriving during claim, slot wait, capture, extraction, or lock release, the worker retries or re-acquires so no triggered `request_id` is stranded in an `Idle` state with no spawned worker pending unless explicitly boundedly deferred (below-threshold idle wait, quota breaker, unreadable stream, or failed extraction).
+- **Property:** For immediate-spawn triggers (`Stop`, `PostCompact`, `nudge`), `publish_bookmark` acknowledges a request only when `settled` holds and `disk_req_id == bm_req_id`; across arbitrary multi-step runs with triggers arriving during claim, slot wait, capture, extraction, or lock release, the worker retries or re-acquires so no triggered `request_id` is stranded in an `Idle` state with no spawned worker pending unless explicitly deferred (below-threshold idle wait, quota breaker, unreadable stream, or failed extraction; the model proves no bound on deferral or eventual retry).
 - **Harm if broken:** A trigger arriving while the active drainer waits for a concurrency slot or extracts an earlier batch is silently stranded because `_try_spawn_drainer` sees `run_lock` held and the active worker exits without re-checking the newer `request_id`.
 - **Python code:** `src/agentkit/memory/_drain.py` (`_drain_transcript`, `drain_all`, `_claim_bookmark_locked`, `_has_newer_trigger`), `src/agentkit/memory/_bookmarks.py` (`record_request`, `capture_batch`, `TranscriptBatch.publish`), `src/agentkit/memory/_spawn.py` (`_try_spawn_drainer`).
 - **Rattle / AnTT proof:** `memory-verify/drain/src/lib.rt` (`publish_bookmark`, `capture_decision`, `after_extract_decision`, `after_unlock_decision`), `memory-verify/drain/specs/Base.antt`, `memory-verify/drain/specs/World.antt`, `memory-verify/drain/lemmas/Story.antt` (`always_valid`, `no_lost_wakeup_when_idle`, `publish_never_acks_newer_request`, `slot_wait_trigger_forces_retry`, `extract_trigger_forces_loop`, `release_race_trigger_forces_reacquire`).
@@ -67,7 +67,7 @@ Move `sync_commit` forward only after confirming that the Rattle models and spec
 
 ### 6. WeCom live-vs-history reconciliation and active-window bounds (`chat-verify/wecom`)
 
-- **Property:** For each group message fingerprint and timestamp, replaying a known callback ID (whether already stored or previously matched to a polled copy across a restart) never creates a spurious unmatched live entry, duplicate or failed stores never advance coverage or pairing state, each pairing consumes at most one eligible occurrence, messages outside the active window `[lo, hi]` never wake, eligible messages keep a pending wake obligation until acknowledged, and a stable history bucket settles its cursor in bounded steps.
+- **Property:** For each group message fingerprint and timestamp, replaying a known callback ID (whether already stored or previously matched to a polled copy across a restart) never creates a spurious unmatched live entry, a `Duplicate` callback store or any `Failed` store leaves coverage and pairing state unchanged (a `Duplicate` history poll can still advance `seen` or consume an unmatched live entry to complete a prior incomplete poll), each pairing consumes at most one eligible occurrence, messages outside the active window `[lo, hi]` never wake, eligible messages keep a pending wake obligation until acknowledged, and a stable history bucket settles its cursor in bounded steps assuming each remaining poll step succeeds.
 - **Harm if broken:** A restart callback replay creates a false unmatched live entry that silently drops a distinct later history message, reverse-order poll-then-callback restart replay creates duplicates, or a delayed poll wakes the agent on messages sent after the active window expired.
 - **Python code:** `src/agentkit/chat/wecom.py`, `src/agentkit/chat/_wecom_history.py`, `src/agentkit/chat/_core_outbox.py`.
 - **Rattle / AnTT proof:** `chat-verify/wecom/src/lib.rt`, `chat-verify/wecom/specs/Base.antt`, `chat-verify/wecom/lemmas/Story.antt` (`replay`, `duplicate`, `failed_callback`, `failed_poll`, `matched_restart`, `pair_live_once`, `outside`, `eligible`, `until_ack`, `durable_replay`, `cannot_close_early`, `progress`).
@@ -95,7 +95,7 @@ Move `sync_commit` forward only after confirming that the Rattle models and spec
 
 ### 10. Session reader bookmarks, pagination, and helper settlement (`session-reader/`)
 
-- **Property:** `bookmark` advances bookmarks monotonically with every prior entry finalized and accounted for (silent, delivered, or omitted) while stopping at pending entries; `pages` preserves T3 page-walking completeness and ordering; and `settle` advances helper round bookmarks only when every bound plugin completed a covering batch (or was explicitly skipped via `is_hopeless` or `MAX_TRIES`).
+- **Property:** `bookmark` advances bookmarks monotonically with every prior entry finalized and accounted for (silent, delivered, or omitted) while stopping at pending entries; `pages` establishes strict position ordering across paginated T3 pages (`Follows` allows gaps between positions and does not prove pagination returns every entry); and `settle` advances helper round bookmarks only when every bound plugin completed a covering batch (or was explicitly skipped via `is_hopeless` or `MAX_TRIES`).
 - **Harm if broken:** Dropped transcript entries across helper/memory cursors, skipping unfinalized entries, or advancing a helper bookmark past an unhandled plugin.
 - **Python glue:** `src/agentkit/agent/_session_reader.py`, `src/agentkit/agent/_session_stream_file.py`, `src/agentkit/agent/_session_stream_t3.py`, `src/agentkit/helper/_batch.py`, `src/agentkit/helper/_transcript.py`.
 - **Rattle / AnTT proof:** `session-reader/bookmark/` (`//bookmark:bookmark`), `session-reader/pages/` (`//pages:pages`), `session-reader/settle/` (`//settle:settle`, `Story.antt:none-lost`), and `session-reader/reader/` (`//reader:reader`).
@@ -122,19 +122,22 @@ Always verify the Rattle proof targets alone **before** running unit tests, so a
 (cd session-reader && bazel build --jobs=2 //bookmark:bookmark //pages:pages //settle:settle && bazel shutdown)
 ```
 
-To force fresh project proof runs without rebuilding upstream `@rattle//library/core` from scratch (which can exceed a 4 GiB per-command memory ceiling when `--disk_cache=` is cleared), run `bazel clean` inside a module while keeping the shared disk cache for external dependencies and verify in Bazel's output/execution log that every project contract, theorem, and typing action executed (not cache-hit). On hosts with >4 GiB available per command, `--disk_cache=` also forces upstream re-verification:
+To force a genuinely fresh proof run (bypassing both Bazel's local action cache and any shared disk cache), run `bazel clean` inside a module and build with `--disk_cache=` on a host with >4 GiB available per command:
 
 ```sh
-(cd review-verify && bazel clean && bazel build --jobs=2 //verdicts:verdicts //quorum:quorum)
+(cd review-verify && bazel clean && bazel build --jobs=2 --disk_cache= //verdicts:verdicts //quorum:quorum)
 ```
 
-Verify zero proof escapes across all proof-bearing Rattle modules (excluding `session-reader/reader/src/command.rt`, which holds the single declared C FFI binding `reader::command::system`):
+On hosts capped at 4 GiB per command where rebuilding upstream `@rattle//library/core` uncached exceeds memory, note that `bazel clean` alone still reuses matching entries from a shared `--disk_cache` for unchanged project files; verify in Bazel's execution log or status output that each modified project contract, theorem, and typing action executed locally (`processwrapper-sandbox`) rather than hitting the cache.
+
+Verify zero proof escapes across all Rattle modules (excluding `session-reader/reader/src/command.rt` and `session-reader/reader/BUILD.bazel`, which declare the sole C FFI binding `reader::command::system`):
 
 ```sh
 rg -n '\baxiom\b|\bunproved\b|proved\s*=\s*False|\bsorry\b|\bunsafe\b' \
+  --glob '!session-reader/reader/src/command.rt' \
+  --glob '!session-reader/reader/BUILD.bazel' \
   memory-verify/ review-verify/ chat-verify/ helper-verify/ \
-  store-core/ delivery-core/ \
-  session-reader/bookmark/ session-reader/pages/ session-reader/settle/
+  store-core/ delivery-core/ session-reader/
 ```
 
 Expected result: exit status `1` (zero matches).
@@ -200,15 +203,15 @@ env -u AGENT_LAUNCH_HOOK \
 - **Exclusions:**
   - `h7_cross_pool_gate` models the `conflicts(before_files)` check for one partner side per check, taking `conflict_unchanged` and `synced_resolved` as Boolean inputs. Computing `conflict_unchanged` (including `partner_snapshot` equality) and rejecting snapshot tampering is checked by `tests/memory/test_v3_review_fixes_publish.py`; unchanged pairs that are also listed in `resolved_pairs` are gated separately by Python's second `resolved_pairs` loop and are not modeled or exercised by the listed checks. In Python (`evaluate_conflict_gate`), `is_resolved` is `True` only when the `synced` pool loaded cleanly and `resolve_redirect` succeeded without cycle errors; resolved `synced` redirect targets are checked individually only when every target is live (`all(t.before is not None for t in targets)`), otherwise Python falls back to the original `rec.id_b` partner (or orphaned-partner handling when `is_resolved` holds and neither `partner.before` nor any target is live). Multi-target split-redirect receipt enforcement is checked by `tests/memory/test_v3_slice2_followups.py` and `tests/memory/test_v3_slice4_review_fixes_queue_and_gates.py`, and redirect chain resolution and cycle detection in `resolve_redirect` are checked by `tests/memory/test_v3_routing_and_lint.py`.
   - `memory-verify/drain` models immediate-spawn triggers (`Stop`, `PostCompact`, `nudge`); `PromptSubmit` hooks intentionally queue without spawning and rely on periodic `drain --all` sweeps, which are outside the `World.antt` transition set.
-  - `review-verify/verdicts` preserves the settled push-gate key contract (classifier name + raw Git change records without rule text or remote URLs) and abstracts away Git option parsing, nested tag peeling, snapshot files, and SQLite I/O (covered by `tests/review/test_gate_invariants.py` and `tests/review/test_egress_git_push_commits.py`).
+  - `review-verify/verdicts` treats ledger keys as opaque integers and assumes distinct keys; how Python derives privacy vs. push-gate keys (classifier name + raw Git change records without rule text or remote URLs), along with Git option parsing, nested tag peeling, snapshot files, and SQLite I/O, is checked by `tests/review/test_gate_invariants.py`, `tests/review/test_push_gate.py`, and `tests/review/test_egress_git_push_commits.py`.
   - `chat-verify/wecom` models one group's fingerprint/timestamp reconciliation with matching candidates, time bounds, and store outcomes as inputs; it does not model media identity, the 30-second candidate search, wall clocks, poll scheduling, or router delivery (covered by `tests/chat/test_wecom_history.py` and `tests/chat/test_wecom_history_e2e.py`).
-  - `helper-verify/batch` models logical `mark.line` and `committed_line` watermarks; `session-reader` bounds shown entries per read window at 500 items / 2 MiB (silent progress records do not consume shown-entry capacity; overflow prepends an omitted-entries notice).
+  - `helper-verify/batch` models logical `mark.line` and `committed_line` watermarks; for file transcripts, `session-reader` bounds shown entries per read window at 500 items / 2 MiB (silent progress records do not consume shown-entry capacity; overflow prepends an omitted-entries notice), whereas for T3 transcripts, `session-reader` counts silent events toward the caller-specified item limit and passes zero byte size per event (so the 2 MiB byte cap does not constrain T3 reads).
   - Network/HTTP transport, LLM prompts, git push mechanics, and `task` business logic outside the listed boundary tests are not formally proved in Rattle.
   - Rattle targets Linux x86-64 only; macOS is excluded.
 
 ## Deliberate-fault verification
 
-When changing a spec, proof, or modeled rule, prove that the Rattle proof targets alone still catch breaks. Back up only the single file you plan to mutate to a unique file in `/tmp` via `mktemp` so unrelated edits, in-progress proof changes, and concurrent checkouts cannot collide; run Step 1 only (never relying on unit tests), confirm rejection, and restore that backup:
+When changing a spec, proof, or modeled rule, prove that the Rattle proof targets alone still catch breaks. Back up each file you plan to mutate (one file, or both `.rt` and `.antt` when planting matching implementation-and-spec faults) to unique files in `/tmp` via `mktemp` so unrelated edits, in-progress proof changes, and concurrent checkouts cannot collide; run Step 1 only (never relying on unit tests), confirm rejection, and restore every backup:
 
 1. **Cross-pool live-winner check (`memory-verify/conflicts`):** Save `bak=$(mktemp /tmp/memory-verify-XXXXXX.rt)` and `cp memory-verify/conflicts/src/lib.rt "$bak"`. Remove `if !is_live_winner(compactor_pool, card_b) { return ResolveOutcome::Rejected; }` from `resolve_conflict`, run `(cd memory-verify && bazel build --jobs=2 //conflicts:conflicts)`, and confirm Rattle rejects `resolve_conflict` with an unprovable `Resolves` goal. Restore with `cp "$bak" memory-verify/conflicts/src/lib.rt && rm -f "$bak"`.
 2. **H7 live-revision receipt check (`memory-verify/conflicts`):** Save `bak=$(mktemp /tmp/memory-verify-XXXXXX.rt)` and `cp memory-verify/conflicts/src/lib.rt "$bak"`. Change `effective_rev` so `Some(_)` returns `Some(recorded_rev)`, run `(cd memory-verify && bazel build --jobs=2 //conflicts:conflicts)`, and confirm Rattle rejects `effective_rev`. Restore with `cp "$bak" memory-verify/conflicts/src/lib.rt && rm -f "$bak"`.
