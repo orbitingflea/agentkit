@@ -499,3 +499,77 @@ def test_literal_first_h5_regexes_match_reference_semantics() -> None:
             Pool.SYNCED, _virtual_pool_with_item(Pool.SYNCED, S1, body=ok_body)
         )
         assert issues == [], (ok_body, issues)
+
+
+def test_snapshot_pool_v3_files_scandir_hazards_and_multichunk(tmp_path: Path) -> None:
+    import errno
+    import socket
+    import tempfile
+
+    pool = tmp_path / "pool"
+    init_v3_pool(pool, Pool.SYNCED)
+    v3 = pool / "v3"
+    items = v3 / "items"
+    channels = v3 / "channels"
+
+    large_bytes = (b"0123456789abcdef" * 4800) + b"tail"
+    (items / "01-large.md").write_bytes(large_bytes)
+    (items / "02-empty.md").write_bytes(b"")
+    (items / "03-subdir").mkdir()
+    (items / "04-link-file.md").symlink_to(items / "02-empty.md")
+    (items / "05-link-dir").symlink_to(items / "03-subdir")
+    (items / "06-link-dangling.md").symlink_to(tmp_path / "does-not-exist")
+    (items / "07-loop-a.md").symlink_to(items / "08-loop-b.md")
+    (items / "08-loop-b.md").symlink_to(items / "07-loop-a.md")
+    os.mkfifo(items / "09-fifo.md")
+    raw_name = os.fsdecode(b"10-nonutf8-\xff.md")
+    (items / raw_name).write_bytes(b"raw")
+    (channels / "sub").mkdir()
+    (channels / "link.md").symlink_to(channels / "global.md")
+
+    # Replace store.toml with a directory; must report issue without raising or leaking FDs.
+    (v3 / "store.toml").unlink()
+    (v3 / "store.toml").mkdir()
+
+    before_fds = len(os.listdir("/proc/self/fd"))
+    files, fs_issues = snapshot_pool_v3_files(pool, Pool.SYNCED)
+    assert len(os.listdir("/proc/self/fd")) == before_fds
+
+    assert files["v3/items/01-large.md"] == large_bytes
+    assert files["v3/items/02-empty.md"] == b""
+    assert files[f"v3/items/{raw_name}"] == b"raw"
+    assert "v3/store.toml" not in files
+    assert [(i.file, i.message) for i in fs_issues] == [
+        ("synced/v3/store.toml", "must be a regular file"),
+        (
+            "synced/v3/items/03-subdir",
+            "subdirectories are not allowed inside v3/items/",
+        ),
+        (
+            "synced/v3/items/04-link-file.md",
+            "symlinks are not allowed inside v3/items/",
+        ),
+        ("synced/v3/items/05-link-dir", "symlinks are not allowed inside v3/items/"),
+        (
+            "synced/v3/items/06-link-dangling.md",
+            "symlinks are not allowed inside v3/items/",
+        ),
+        ("synced/v3/items/07-loop-a.md", "symlinks are not allowed inside v3/items/"),
+        ("synced/v3/items/08-loop-b.md", "symlinks are not allowed inside v3/items/"),
+        ("synced/v3/items/09-fifo.md", "must be a regular file"),
+        ("synced/v3/channels/link.md", "symlinks are not allowed inside v3/channels/"),
+        (
+            "synced/v3/channels/sub",
+            "subdirectories are not allowed inside v3/channels/",
+        ),
+    ]
+
+    with tempfile.TemporaryDirectory(prefix="ak-sock-") as short_td:
+        sock_pool = Path(short_td) / "p"
+        init_v3_pool(sock_pool, Pool.SYNCED)
+        sock_path = sock_pool / "v3" / "items" / "s.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.bind(str(sock_path))
+            with pytest.raises(OSError) as exc_info:
+                snapshot_pool_v3_files(sock_pool, Pool.SYNCED)
+            assert exc_info.value.errno == errno.ENXIO

@@ -311,8 +311,9 @@ def test_load_pool_snapshot_single_pass_parity_and_unreadable_item(
     read_counts: dict[Path, int] = {}
     real_read = lint_mod.read_regular_bytes
 
-    def counting_read(path: Path) -> bytes | None:
-        read_counts[path] = read_counts.get(path, 0) + 1
+    def counting_read(path: os.PathLike[str] | str) -> bytes | None:
+        key = Path(path)
+        read_counts[key] = read_counts.get(key, 0) + 1
         return real_read(path)
 
     monkeypatch.setattr(lint_mod, "read_regular_bytes", counting_read)
@@ -340,8 +341,8 @@ def test_load_pool_snapshot_single_pass_parity_and_unreadable_item(
             os.chmod(item_path, 0o600)
     else:
 
-        def fail_item(path: Path) -> bytes | None:
-            if path == item_path:
+        def fail_item(path: os.PathLike[str] | str) -> bytes | None:
+            if Path(path) == item_path:
                 raise PermissionError(13, "Permission denied", str(path))
             return real_read(path)
 
