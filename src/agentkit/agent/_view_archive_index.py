@@ -87,6 +87,13 @@ def read_index(
     thread_id: str | None = None,
 ) -> IndexMatches:
     matches = IndexMatches({_native_key(uid): [] for uid in session_ids})
+    native_uuid = (
+        session_ids[0].lower()
+        if thread_id is None
+        and len(session_ids) == 1
+        and UUID_RE.fullmatch(session_ids[0])
+        else None
+    )
     needle = json.dumps(thread_id, ensure_ascii=False)[1:-1] if thread_id else None
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -104,12 +111,16 @@ def read_index(
             for raw_line in fh:
                 if raw_line.startswith("#"):
                     continue
+                if native_uuid is not None and native_uuid not in raw_line.lower():
+                    continue
                 parts = raw_line.rstrip("\r\n").split("\t")
                 if len(parts) < 3 or (parts[0] == "remote_key" and parts[2] == "uid"):
                     continue
                 if len(parts) >= 6 and parts[4].strip() == "staged":
                     continue
                 if canonical_provider(parts[1]) != "t3":
+                    if not session_ids:
+                        continue
                     key = _native_key(parts[2].strip())
                     if key in matches.native:
                         matches.native[key].append(parts)
