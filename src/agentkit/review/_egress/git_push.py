@@ -30,6 +30,7 @@ from agentkit.review._egress.git_push_args import (
     prepare_push_args,
 )
 from agentkit.review._egress.git_push_checks import (
+    PUSH_REBUTTAL_ENV,
     BranchCheck,
     branch_checks,
     run_push_gate_checks,
@@ -162,7 +163,8 @@ def _check_invocation(
     cwd: Path | None,
     runner_override: Mapping[str, RunnerFn] | None,
     err_out: TextIO,
-) -> bool:
+    rebuttal: str,
+) -> tuple[bool, bool]:
     """Validate one pre-push hook call against host privacy policy."""
     updates: list[PushRefUpdate] = []
     for raw_line in stdin_bytes.decode("utf-8", "replace").splitlines():
@@ -174,7 +176,7 @@ def _check_invocation(
                 f"error: git push blocked: unexpected pre-push hook line: {raw_line!r}",
                 file=err_out,
             )
-            return False
+            return False, False
         updates.append(PushRefUpdate(parts[0], parts[1], parts[2], parts[3]))
 
     is_gated, repo_slug = classify_git_remote(
@@ -232,7 +234,7 @@ def _check_invocation(
                         f"(checker failed): {type(exc).__name__}: {exc}",
                         file=err_out,
                     )
-                    return False
+                    return False, False
 
                 if result.status != "ok" or result.choice is None:
                     detail = result.reason or result.status
@@ -241,7 +243,7 @@ def _check_invocation(
                         f"(checker {result.status}): {detail}",
                         file=err_out,
                     )
-                    return False
+                    return False, False
 
                 if result.choice != PRIVACY_PASS_CHOICE:
                     print(
@@ -251,7 +253,7 @@ def _check_invocation(
                     )
                     if result.recheck_hint:
                         print(result.recheck_hint, file=err_out)
-                    return False
+                    return False, False
 
             return run_push_gate_checks(
                 checks=checks,
@@ -259,8 +261,9 @@ def _check_invocation(
                 host_config=host_config,
                 runner_override=runner_override,
                 err_out=err_out,
+                rebuttal=rebuttal,
             )
-    return True
+    return True, False
 
 
 def run_git_push_gate(
@@ -368,11 +371,12 @@ def run_git_push_gate(
 
         hook_calls = 0
         blocked_by_gate = False
+        rebuttal = " ".join(os.environ.get(PUSH_REBUTTAL_ENV, "").split())
 
         def _on_invocation(remote_url: str, stdin_bytes: bytes) -> bool:
-            nonlocal hook_calls, blocked_by_gate
+            nonlocal hook_calls, blocked_by_gate, rebuttal
             hook_calls += 1
-            allow = _check_invocation(
+            allow, used_rebuttal = _check_invocation(
                 remote_url=remote_url,
                 stdin_bytes=stdin_bytes,
                 host=host,
@@ -382,7 +386,10 @@ def run_git_push_gate(
                 cwd=cwd,
                 runner_override=runner_override,
                 err_out=err_out,
+                rebuttal=rebuttal,
             )
+            if used_rebuttal:
+                rebuttal = ""
             if not allow:
                 blocked_by_gate = True
             return allow

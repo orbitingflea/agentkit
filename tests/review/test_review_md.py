@@ -7,11 +7,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from run_reader import read_run
 
-from agentkit.review import InputError
+from agentkit.agent import SecretScrubber
+from agentkit.review import GitTarget, InputError, SeatRequest, SeatResult
 from agentkit.review import _git as review_git
 from agentkit.review._config import REVIEW_MD_CAP_BYTES, collect_review_md
 from agentkit.review._git import BlobTooLargeError, read_blobs
+from agentkit.review._store import RunRecord, save_run
+from agentkit.review._workflow.run import execute_review
 
 
 def test_review_md_reads_from_base_and_expands_includes_skipping_tests(
@@ -260,3 +264,96 @@ def test_collect_review_md_batches_wide_diff_and_includes(
     calls.clear()
     assert collect_review_md(empty_repo.path, empty_sha, list(empty_files)) is None
     assert calls == ["ls-tree"]
+
+
+def test_execute_review_reuse_cached_ok_invalidates_on_review_md_changes(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    c_none = git_repo.commit("none", files={"app.py": "x = 1\n"})
+    c0 = git_repo.commit(
+        "rmd-v1",
+        files={"REVIEW.md": "RULE_V1\n@shared.md\n", "shared.md": "INC_V1\n"},
+    )
+    c1 = git_repo.commit(
+        "rmd-v2",
+        files={"REVIEW.md": "RULE_V2_CRITICAL\n@shared.md\n"},
+    )
+    c2 = git_repo.commit("inc-v2", files={"shared.md": "INC_V2\n"})
+    c3 = git_repo.commit("unrelated", files={"other.txt": "noop\n"})
+    c_big = git_repo.commit("oversized", files={"REVIEW.md": "x" * 25_000})
+    head = git_repo.commit("feat", files={"app.py": "x = 2\n"})
+
+    runs_db = tmp_path / "runs.sqlite"
+    host = host_config_writer(
+        "review.toml",
+        runs_database=runs_db,
+        profiles={"a": ("fake", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+        extra_toml="[code_review]\n",
+    )
+    prompts: list[str] = []
+
+    def _runner(req: SeatRequest) -> SeatResult:
+        prompts.append(req.prompt)
+        return SeatResult(reply='{"issues": []}')
+
+    def _run(cfg_ref: str) -> Any:
+        return execute_review(
+            GitTarget(repo=git_repo.path, base=c_big, head=head, config_ref=cfg_ref),
+            host_config=host,
+            attachments={},
+            runner_override={"fake": _runner},
+            reuse_cached_ok=True,
+        )
+
+    r_none = _run(c_none)
+    assert len(prompts) == 1 and "RULE_V1" not in prompts[-1]
+    saved_none = read_run(runs_db, r_none.run_id)
+    assert saved_none is not None
+    assert "<review_md>" in {d.path for d in saved_none.config_files}
+
+    legacy_cfg = tuple(d for d in saved_none.config_files if d.path != "<review_md>")
+    save_run(
+        runs_db,
+        RunRecord(
+            run_id="legacy-run",
+            written=saved_none.written,
+            command=saved_none.command,
+            workflow=saved_none.workflow,
+            loader=saved_none.loader,
+            input_id=saved_none.input_id,
+            base_commit=saved_none.base_commit,
+            diff_base=saved_none.diff_base,
+            head_commit=saved_none.head_commit,
+            commits=saved_none.commits,
+            changed_paths=saved_none.changed_paths,
+            diff_bytes=saved_none.diff_bytes,
+            attachments=saved_none.attachments,
+            config_files=legacy_cfg,
+            call_ids=(),
+            outcome=saved_none.outcome,
+        ),
+        SecretScrubber(()),
+    )
+
+    r0 = _run(c0)
+    assert r0.run_id != r_none.run_id and len(prompts) == 2
+    assert "RULE_V1" in prompts[-1] and "INC_V1" in prompts[-1]
+
+    r1 = _run(c1)
+    assert r1.run_id != r0.run_id and len(prompts) == 3
+    assert "RULE_V2_CRITICAL" in prompts[-1] and "INC_V1" in prompts[-1]
+
+    r2 = _run(c2)
+    assert r2.run_id != r1.run_id and len(prompts) == 4
+    assert "RULE_V2_CRITICAL" in prompts[-1] and "INC_V2" in prompts[-1]
+
+    r3 = _run(c3)
+    assert r3.run_id == r2.run_id and len(prompts) == 4
+
+    r_big = _run(c_big)
+    assert r_big.run_id not in {r_none.run_id, r2.run_id} and len(prompts) == 5
+    assert "omitted" in prompts[-1]
+
+    r_none_cached = _run(c_none)
+    assert r_none_cached.run_id == r_none.run_id and len(prompts) == 5

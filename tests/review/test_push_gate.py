@@ -531,3 +531,163 @@ def test_push_gate_e2e_via_portable_git_wrapper_exec(
     )
     assert rebutted.returncode == 0, rebutted.stderr
     assert git(bare, "rev-parse", "refs/heads/feat") == feat_sha
+
+
+def test_push_gate_rebuttal_consumed_once_across_blocked_refs_and_checks(
+    tmp_path: Path, host_config_writer: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _bare, work = init_pair(tmp_path)
+    commit(work, "a.py", "a = 1\n", "base")
+    git(work, "push", "origin", "main")
+    git(work, "checkout", "-b", "feat1", "main")
+    commit(work, "a.py", "a = 10\n", "feat1 edit")
+    git(work, "checkout", "-b", "feat2", "main")
+    commit(work, "a.py", "a = 20\n", "feat2 edit")
+
+    host_toml = host_config_writer(
+        "single_rebuttal.toml",
+        runs_database=tmp_path / "runs.sqlite",
+        retries=(),
+        profiles={"fast": ("fake", "m-fast"), "judge": ("fake", "m-judge")},
+        panel={"finders": ["judge"], "voters": ["judge"], "classifier": "judge"},
+        extra_toml=(
+            GATE_ALL_REMOTES + "[classifiers.c1]\n"
+            'question = "Check c1?"\n'
+            'choices = [{name = "pass", meaning = "ok"}, {name = "reject", meaning = "no"}]\n'
+            "[classifiers.c2]\n"
+            'question = "Check c2?"\n'
+            'choices = [{name = "pass", meaning = "ok"}, {name = "reject", meaning = "no"}]\n'
+            "[[push_gate.checks]]\n"
+            'classifier = "c1"\n'
+            'block_choices = ["reject"]\n'
+            'rebuttal_template = "Reason: {why}."\n'
+            'skip_repos = ["skip/c1"]\n'
+            "[[push_gate.checks]]\n"
+            'classifier = "c2"\n'
+            'block_choices = ["reject"]\n'
+            'rebuttal_template = "Reason: {why}."\n'
+            'skip_repos = ["skip/c2"]\n'
+        ),
+    )
+
+    rebuttal_prompts: list[str] = []
+
+    def _runner(req: SeatRequest) -> SeatResult:
+        if req.seat.name == "fast":
+            return SeatResult(reply='{"choice": "clean", "reason": "ok"}')
+        if "## Rebuttal" in req.prompt:
+            rebuttal_prompts.append(req.prompt)
+            code_dir = next(iter(req.mounts.values()))
+            text = (code_dir / "a.py").read_text(encoding="utf-8")
+            if "Check c1?" in req.prompt:
+                if ("a = 10" in text and "for feat1" in req.prompt) or (
+                    "a = 20" in text and "for feat2" in req.prompt
+                ):
+                    return SeatResult(reply='{"choice": "pass", "reason": "ok"}')
+                if "a = 30" in text and "for c1" in req.prompt:
+                    return SeatResult(reply='{"choice": "pass", "reason": "ok"}')
+                return SeatResult(reply='{"choice": "reject", "reason": "wrong"}')
+            if "a = 30" in text and "for c2" in req.prompt:
+                return SeatResult(reply='{"choice": "pass", "reason": "ok"}')
+            return SeatResult(reply='{"choice": "reject", "reason": "wrong"}')
+        return SeatResult(reply='{"choice": "reject", "reason": "blocked"}')
+
+    monkeypatch.setattr(
+        "agentkit.review._egress.git_push.classify_git_remote",
+        lambda _url, **_kw: (True, "skip/c2"),
+    )
+    monkeypatch.delenv(PUSH_REBUTTAL_ENV, raising=False)
+    assert check_push(host_toml, _runner, work, "origin", "feat1")[0] == 1
+    assert check_push(host_toml, _runner, work, "origin", "feat2")[0] == 1
+
+    monkeypatch.setenv(PUSH_REBUTTAL_ENV, "Reason: for feat1.")
+    rc, err = check_push(host_toml, _runner, work, "origin", "feat1", "feat2")
+    assert rc == 1
+    assert len(rebuttal_prompts) == 1
+    assert "refs/heads/feat2" in err
+    assert "The rebuttal was rejected" not in err
+    assert "Reason: {why}." in err
+
+    monkeypatch.setenv(PUSH_REBUTTAL_ENV, "Reason: for feat2.")
+    rc, err = check_push(host_toml, _runner, work, "origin", "feat1", "feat2")
+    assert (rc, err) == (0, "")
+    assert len(rebuttal_prompts) == 2
+
+    git(work, "checkout", "-b", "feat3", "main")
+    commit(work, "a.py", "a = 30\n", "feat3 edit")
+    monkeypatch.delenv(PUSH_REBUTTAL_ENV, raising=False)
+    monkeypatch.setattr(
+        "agentkit.review._egress.git_push.classify_git_remote",
+        lambda _url, **_kw: (True, "skip/c1"),
+    )
+    assert check_push(host_toml, _runner, work, "origin", "feat3")[0] == 1
+    monkeypatch.setattr(
+        "agentkit.review._egress.git_push.classify_git_remote",
+        lambda _url, **_kw: (True, "acme/both"),
+    )
+    assert check_push(host_toml, _runner, work, "origin", "feat3")[0] == 1
+
+    monkeypatch.setenv(PUSH_REBUTTAL_ENV, "Reason: for c1.")
+    rc, err = check_push(host_toml, _runner, work, "origin", "feat3")
+    assert rc == 1
+    assert len(rebuttal_prompts) == 3
+    assert "'c2'" in err
+    assert "The rebuttal was rejected" not in err
+    assert "Reason: {why}." in err
+
+    monkeypatch.setenv(PUSH_REBUTTAL_ENV, "Reason: for c2.")
+    rc, err = check_push(host_toml, _runner, work, "origin", "feat3")
+    assert (rc, err) == (0, "")
+    assert len(rebuttal_prompts) == 4
+
+    bare1 = tmp_path / "multi1.git"
+    bare2 = tmp_path / "multi2.git"
+    git(tmp_path, "init", "--bare", "-q", str(bare1))
+    git(tmp_path, "init", "--bare", "-q", str(bare2))
+    git(work, "remote", "add", "multi", str(bare1))
+    git(work, "remote", "set-url", "--add", "--push", "multi", str(bare1))
+    git(work, "remote", "set-url", "--add", "--push", "multi", str(bare2))
+    git(work, "push", str(bare1), "main")
+    git(work, "push", str(bare2), "main")
+
+    git(work, "checkout", "-b", "m1", "main")
+    commit(work, "a.py", "a = 40\n", "m1 edit")
+    git(work, "checkout", "-b", "m2", "main")
+    commit(work, "a.py", "a = 50\n", "m2 edit")
+    git(work, "push", str(bare1), "m2")
+    git(work, "push", str(bare2), "m1")
+
+    def _multi_runner(req: SeatRequest) -> SeatResult:
+        if req.seat.name == "fast":
+            return SeatResult(reply='{"choice": "clean", "reason": "ok"}')
+        if "## Rebuttal" in req.prompt:
+            rebuttal_prompts.append(req.prompt)
+            code_dir = next(iter(req.mounts.values()))
+            text = (code_dir / "a.py").read_text(encoding="utf-8")
+            if ("a = 40" in text and "for m1" in req.prompt) or (
+                "a = 50" in text and "for m2" in req.prompt
+            ):
+                return SeatResult(reply='{"choice": "pass", "reason": "ok"}')
+            return SeatResult(reply='{"choice": "reject", "reason": "wrong"}')
+        return SeatResult(reply='{"choice": "reject", "reason": "blocked"}')
+
+    monkeypatch.setattr(
+        "agentkit.review._egress.git_push.classify_git_remote",
+        lambda _url, **_kw: (True, "skip/c2"),
+    )
+    monkeypatch.delenv(PUSH_REBUTTAL_ENV, raising=False)
+    assert check_push(host_toml, _multi_runner, work, str(bare1), "m1")[0] == 1
+    assert check_push(host_toml, _multi_runner, work, str(bare2), "m2")[0] == 1
+
+    monkeypatch.setenv(PUSH_REBUTTAL_ENV, "Reason: for m1.")
+    rc, err = check_push(host_toml, _multi_runner, work, "multi", "m1", "m2")
+    assert rc == 1
+    assert len(rebuttal_prompts) == 5
+    assert "refs/heads/m2" in err
+    assert "The rebuttal was rejected" not in err
+    assert "Reason: {why}." in err
+
+    monkeypatch.setenv(PUSH_REBUTTAL_ENV, "Reason: for m2.")
+    rc, err = check_push(host_toml, _multi_runner, work, "multi", "m1", "m2")
+    assert (rc, err) == (0, "")
+    assert len(rebuttal_prompts) == 6
