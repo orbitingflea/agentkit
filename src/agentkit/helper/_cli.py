@@ -145,6 +145,8 @@ def sweep(
 def _load_config(file: Path) -> Config:
     try:
         text = file.read_text("utf-8")
+    except NotADirectoryError:
+        return {}
     except FileNotFoundError:
         if file.is_symlink():
             raise ValueError(f"cannot read {file}: a link to nothing") from None
@@ -155,7 +157,7 @@ def _load_config(file: Path) -> Config:
         raise ValueError(f"{file}: invalid UTF-8: {exc}") from exc
     try:
         return tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"{file}: invalid TOML: {exc}") from exc
 
 
@@ -169,11 +171,7 @@ def entrypoint(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     from agentkit.modules import enabled, helper_config
 
-    try:
-        active = enabled(Path.home())
-    except (TypeError, ValueError) as exc:
-        print(f"agentkit helper: {exc}", file=sys.stderr)
-        return 2
+    active = enabled(Path.home())
     if "helper" not in active:
         return 0
     file = home("XDG_CONFIG_HOME", ".config") / "config.toml"

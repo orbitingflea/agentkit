@@ -79,7 +79,22 @@ def test_cli_invalid_config_subprocess_and_non_toml_read_errors(
     err = capsys.readouterr().err
     assert str(tree.conf_path) in err and "invalid UTF-8" in err
 
+    tree.write_config("n = " + ("9" * 5000) + "\n")
+    assert _cli.entrypoint(["sweep"]) == 2
+    err = capsys.readouterr().err
+    assert str(tree.conf_path) in err and "invalid TOML" in err
+
+    # Non-directory parent matches Rust is_missing_file (ENOTDIR -> empty config).
+    tree.conf_path.unlink()
+    tree.conf_dir.rmdir()
+    tree.conf_dir.write_text("not a dir", encoding="utf-8")
+    assert _cli.entrypoint(["sweep"]) == 0
+    assert capsys.readouterr().err == ""
+
     # Disabled helper stays idle even when config.toml is unreadable.
+    tree.conf_dir.unlink()
+    tree.conf_dir.mkdir()
+    tree.conf_path.write_bytes(b"\xff\xfe")
     mod_cfg = tree.home / ".agentkit" / "config.json"
     mod_cfg.parent.mkdir(parents=True, exist_ok=True)
     mod_cfg.write_text('{"modules": {"helper": false}}\n', encoding="utf-8")
