@@ -9,7 +9,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
-from agentkit._markdown import render
 from agentkit.agent._errors import SubscriptionError
 from agentkit.agent._sub_scope import SubscriptionScope, filter_paths, resolve_home
 from agentkit.agent._sub_state import ReadTracker, SubscriptionState
@@ -19,9 +18,14 @@ from agentkit.agent._sub_store import (
     reconcile_pending_sentinel,
     update_read_tracker,
 )
-from agentkit.agent._view_decode import decode_tool_outputs
 
-DEFAULT_MAX_NUDGES: Final[int] = 3
+
+def decode_tool_outputs(raw_lines: Sequence[bytes]) -> list[list[str]]:
+    from agentkit.agent._view_decode import decode_tool_outputs as _decode_tool_outputs
+
+    return _decode_tool_outputs(raw_lines)
+
+
 _MAX_FINGERPRINT_FILE_BYTES: Final[int] = 262_144
 _FINGERPRINT_EDGE_BYTES: Final[int] = 131_072
 _MAX_SCAN_BYTES: Final[int] = 32 * 1024 * 1024
@@ -225,6 +229,8 @@ def scan_transcript_for_reads(
 
 
 def format_entry_line(path: str) -> str:
+    from agentkit._markdown import render
+
     try:
         st = os.stat(path)
     except OSError:
@@ -243,6 +249,8 @@ def nudge_text(
     nudge_num: int,
     max_nudges: int,
 ) -> str:
+    from agentkit._markdown import render
+
     q = shlex.quote(scope.token)
     files = "\n".join(format_entry_line(p) for p in pending)
     return render(

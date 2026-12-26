@@ -1,15 +1,10 @@
 """Single command for agentkit. Import optional adapters only on demand."""
 
-import os
-import shutil
-import subprocess
 import sys
 from collections.abc import Sequence
-from importlib import import_module
 from pathlib import Path
 
 from agentkit import __version__
-from agentkit.modules import MODULES, enabled, is_background_command
 
 SETTINGS = {
     "sync": "Apply agent settings.",
@@ -19,6 +14,10 @@ SETTINGS = {
 
 
 def _settings(command: str, args: list[str]) -> int:
+    import os
+    import shutil
+    import subprocess
+
     root = Path(__file__).resolve().parent
     env = os.environ.copy()
     runner = shutil.which("agentkit-hooks-runner")
@@ -45,6 +44,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if name in SETTINGS:
             return _settings(name, args[1:])
+        from agentkit.modules import MODULES, enabled, is_background_command
+
         active = enabled(Path.home())
     except (TypeError, ValueError) as exc:
         print(f"agentkit: {exc}", file=sys.stderr)
@@ -60,6 +61,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         print(f"agentkit: {name} is disabled", file=sys.stderr)
         return 2
+    from importlib import import_module
+
     module = import_module(f"agentkit.{name}._cli")
     if name in ("helper", "chat", "review"):
         return module.entrypoint(rest)

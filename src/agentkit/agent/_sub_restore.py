@@ -3,42 +3,16 @@
 from __future__ import annotations
 
 import os
-import secrets
-import shlex
-import stat
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from agentkit.agent._errors import AgentKitAgentError, ConfigError, SubscriptionError
-from agentkit.agent._sub_nudge import (
-    DEFAULT_MAX_NUDGES,
-    format_entry_line,
-    handle_post_tool,
-    init_read_tracker,
-    is_regular_file,
-    resolve_transcript_path,
-)
-from agentkit.agent._sub_scope import (
-    SubscriptionScope,
-    dir_chain,
-    expand_path,
-    normalize_allowlist,
-    prune_old_files,
-    resolve_home,
-    scope_from_event,
-    write_private_file,
-)
-from agentkit.agent._sub_store import (
-    is_announced,
-    log_subscription_error,
-    mark_announced,
-    prune_idle_subscriptions,
-    sync_scope_state,
-)
-from agentkit.agent._view import read_session_view
 
+if TYPE_CHECKING:
+    from agentkit.agent._sub_scope import SubscriptionScope
+
+DEFAULT_MAX_NUDGES: Final[int] = 3
 RESTORATION_BUDGETS: Final[dict[str, int]] = {
     "claude": 7_000,
     "codex": 48_000,
@@ -57,10 +31,18 @@ COMPACT_PRECEDENCE: Final[str] = (
 )
 
 
+def read_session_view(*args: Any, **kwargs: Any) -> Any:
+    from agentkit.agent._view import read_session_view as _read_session_view
+
+    return _read_session_view(*args, **kwargs)
+
+
 def _handle(
     token: str,
     allowlist: tuple[tuple[str, str], ...] | None = None,
 ) -> str:
+    import shlex
+
     q = shlex.quote(token)
     arg = "<name|path>..." if allowlist is not None else "<path>..."
     base = (
@@ -85,6 +67,11 @@ def _matching_defaults(
 ) -> list[str]:
     if launch in T3_MAIN_LAUNCHES and not has_inbox:
         return []
+    if not defaults:
+        return []
+    from agentkit.agent._sub_nudge import is_regular_file
+    from agentkit.agent._sub_scope import expand_path
+
     matched: list[str] = []
     seen: set[str] = set()
     for default_launch, raw in defaults:
@@ -101,6 +88,10 @@ def _matching_defaults(
 
 
 def _read_local_view(path_str: str, *, agent: str) -> tuple[Any, str]:
+    import shlex
+
+    from agentkit.agent._sub_nudge import resolve_transcript_path
+
     resolved = resolve_transcript_path(path_str, agent=agent) or path_str
     cmd = f"agentkit view --path {shlex.quote(resolved)} --view messages --all"
     return read_session_view(path=resolved, view="messages", all_items=True), cmd
@@ -126,6 +117,10 @@ def _load_messages(
     home: Path | None,
     session_id: str,
 ) -> tuple[list[str], str | None, str | None]:
+    import shlex
+
+    from agentkit.agent._sub_store import log_subscription_error
+
     allowed = (
         frozenset({"user", "agent_message"})
         if launch in DELEGATED_LAUNCHES
@@ -216,6 +211,17 @@ def _load_messages(
 def _write_handoff_file(
     content: str, *, home: Path | None, agent: str, scope_id: str
 ) -> Path:
+    import secrets
+    import stat
+    from datetime import UTC, datetime
+
+    from agentkit.agent._sub_scope import (
+        dir_chain,
+        prune_old_files,
+        resolve_home,
+        write_private_file,
+    )
+
     home_dir = resolve_home(home)
     handoff_dir: Path | None = None
     if home_dir == resolve_home(None):
@@ -263,6 +269,9 @@ def _handle_post_compact(
     note: str | None,
     home: Path | None,
 ) -> str:
+    from agentkit.agent._sub_nudge import format_entry_line, init_read_tracker
+    from agentkit.agent._sub_store import log_subscription_error, sync_scope_state
+
     state = None
     corrupt: str | None = None
     try:
@@ -397,11 +406,20 @@ def run_restoration(
         and os.environ.get("T3CODE_BASE_DIR", "").strip()
     ):
         return None
-    if ev_name == "PromptSubmit" and (agent != "codex" or is_announced(sid, home=home)):
-        return None
+    if ev_name == "PromptSubmit":
+        if agent != "codex":
+            return None
+        from agentkit.agent._sub_store import is_announced
+
+        if is_announced(sid, home=home):
+            return None
+
+    from agentkit.agent._sub_scope import normalize_allowlist, scope_from_event
 
     scope = scope_from_event(event)
     if ev_name == "PostTool":
+        from agentkit.agent._sub_nudge import handle_post_tool
+
         return handle_post_tool(
             event,
             scope,
@@ -433,6 +451,13 @@ def run_restoration(
             home=home,
         )
 
+    from agentkit.agent._sub_store import (
+        log_subscription_error,
+        mark_announced,
+        prune_idle_subscriptions,
+        sync_scope_state,
+    )
+
     if ev_name == "SessionStart":
         prune_idle_subscriptions(home, exclude_scope_id=scope.scope_id)
     result: str | None
@@ -455,6 +480,8 @@ def run_restoration(
         effective_allow = state.allowlist if state is not None else norm_allow
         handle = _handle(scope.token, effective_allow)
         if outcome in {"seeded", "handoff"} and state is not None and state.entries:
+            from agentkit.agent._sub_nudge import format_entry_line, init_read_tracker
+
             init_read_tracker(
                 scope,
                 agent=agent,
