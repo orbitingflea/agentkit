@@ -426,3 +426,114 @@ def test_find_transcript_candidates_handles_unreadable_aliases(
         "agentkit.agent._session_stream_file.file_header_hash8", _flaky_hash
     )
     assert find_transcript_candidates((alias_root, real_root), target_hash) == [target]
+
+
+def test_wildcard_relative_leading_star_avoids_dot_prefix_and_near_path_max(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path / "b" / "sub" / "x.jsonl", "{}\n")
+    _write(tmp_path / "a" / "sub" / "y.jsonl", "{}\n")
+    _write(tmp_path / "top.jsonl", "{}\n")
+    (tmp_path / "sym-dir").symlink_to(tmp_path / "a")
+    (tmp_path / "sym-file.jsonl").symlink_to(tmp_path / "top.jsonl")
+    monkeypatch.chdir(tmp_path)
+
+    seen_lstat: list[str] = []
+    orig_lstat = os.lstat
+
+    def _record_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        seen_lstat.append(os.fspath(path))
+        return orig_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr("agentkit.agent._session_stream_file.os.lstat", _record_lstat)
+
+    top_hits = list(iter_transcript_paths([Path("*")]))
+    assert top_hits == [
+        Path("a/sub/y.jsonl"),
+        Path("b/sub/x.jsonl"),
+        Path("top.jsonl"),
+    ]
+    assert all(isinstance(p, Path) for p in top_hits)
+    assert list(iter_transcript_paths([Path("*/sub")])) == [
+        Path("a/sub/y.jsonl"),
+        Path("b/sub/x.jsonl"),
+    ]
+    assert seen_lstat and not any(
+        p.startswith(f".{os.sep}") or p == "." for p in seen_lstat
+    )
+
+    # Near PATH_MAX: a leading "./" would push the relative path over the OS limit.
+    path_max = os.pathconf(".", "PC_PATH_MAX") if hasattr(os, "pathconf") else 4096
+    name_max = os.pathconf(".", "PC_NAME_MAX") if hasattr(os, "pathconf") else 255
+    seg_len = min(200, name_max)
+    leaf = "t.jsonl"
+    parts = ["d0"]
+    remaining = path_max - 1 - len(parts[0]) - 1 - len(leaf)
+    while remaining > seg_len + 1:
+        parts.append(f"s{len(parts):02d}" + ("x" * (seg_len - 3)))
+        remaining -= seg_len + 1
+    if remaining > 1:
+        parts.append("z" * (remaining - 1))
+    rel_file = Path(*parts) / leaf
+    assert len(os.fspath(rel_file)) == path_max - 1
+    rel_file.parent.mkdir(parents=True)
+    rel_file.write_text("{}\n", encoding="utf-8")
+    try:
+        with pytest.raises(OSError):
+            orig_lstat(f".{os.sep}{os.fspath(rel_file)}")
+        pattern = Path("*", *parts[1:], leaf)
+        assert list(iter_transcript_paths([pattern])) == [rel_file]
+    finally:
+        rel_file.unlink(missing_ok=True)
+
+
+def test_wildcard_nested_stars_symlinks_missing_roots_and_ordering_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path / "z-root" / "b" / "leaf.jsonl", "{}\n")
+    _write(tmp_path / "a-root" / "b" / "leaf.jsonl", "{}\n")
+    _write(tmp_path / "a-root" / "a" / "leaf.jsonl", "{}\n")
+    _write(tmp_path / "a-root" / "a" / "other.jsonl", "{}\n")
+    (tmp_path / "a-root" / "sym-mid").symlink_to(tmp_path / "a-root" / "b")
+    (tmp_path / "a-root" / "a" / "sym-leaf.jsonl").symlink_to(
+        tmp_path / "a-root" / "a" / "leaf.jsonl"
+    )
+    (tmp_path / "a-root" / "broken").symlink_to(tmp_path / "does-not-exist")
+    (tmp_path / "link-root").symlink_to(tmp_path / "a-root")
+    monkeypatch.chdir(tmp_path)
+
+    cases: list[tuple[str, list[str]]] = [
+        (
+            "*/*/leaf.jsonl",
+            ["a-root/a/leaf.jsonl", "a-root/b/leaf.jsonl", "z-root/b/leaf.jsonl"],
+        ),
+        (
+            "a-root/*/*",
+            [
+                "a-root/a/leaf.jsonl",
+                "a-root/a/other.jsonl",
+                "a-root/b/leaf.jsonl",
+            ],
+        ),
+        (
+            "link-root/*/leaf.jsonl",
+            ["link-root/a/leaf.jsonl", "link-root/b/leaf.jsonl"],
+        ),
+        (
+            "link-root/*/*",
+            [
+                "link-root/a/leaf.jsonl",
+                "link-root/a/other.jsonl",
+                "link-root/b/leaf.jsonl",
+            ],
+        ),
+        ("*/a/sym-leaf.jsonl", []),
+        ("missing-root/*/leaf.jsonl", []),
+        ("a-root/*/missing.jsonl", []),
+    ]
+    for base in (Path(), tmp_path):
+        for rel_pat, expected_rels in cases:
+            got = list(iter_transcript_paths([base / rel_pat]))
+            expected = [base / rel for rel in expected_rels]
+            assert got == expected, f"mismatch for {base / rel_pat}"
+            assert all(isinstance(p, Path) for p in got)

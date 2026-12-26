@@ -215,7 +215,7 @@ class FileSessionTarget:
         return {"kind": "file", "path": self.path}
 
 
-def _is_entry(path: Path, *, is_dir: bool) -> bool:
+def _is_entry(path: str | Path, *, is_dir: bool) -> bool:
     try:
         mode = os.lstat(path).st_mode
     except OSError:
@@ -230,18 +230,21 @@ def _expand_transcript_root(root: Path) -> list[Path]:
     if "*" not in parts:
         return [expanded]
     first = parts.index("*")
-    found = [Path(*parts[:first])]
+    found = [os.fspath(Path(*parts[:first])) if first else ""]
     for idx in range(first, len(parts)):
-        candidates: list[Path] = []
+        part = parts[idx]
+        candidates: list[str] = []
         for path in found:
-            if parts[idx] != "*":
-                candidates.append(path / parts[idx])
+            if part != "*":
+                candidates.append(os.path.join(path, part))
                 continue
             with suppress(OSError):
-                candidates.extend(path / name for name in sorted(os.listdir(path)))
+                candidates.extend(
+                    os.path.join(path, name) for name in sorted(os.listdir(path or "."))
+                )
         is_dir = idx < len(parts) - 1
         found = [path for path in candidates if _is_entry(path, is_dir=is_dir)]
-    return found
+    return [Path(path) for path in found]
 
 
 def iter_transcript_paths(transcript_roots: Sequence[Path]) -> Iterator[Path]:
