@@ -54,6 +54,7 @@ class PostOpts(TypedDict, total=False):
     files: Sequence[FileInput]
     author_id: str | None
     expected_last_msg_id: str | None
+    self_author_from: int | None
     check_repost: bool
     fallback_any_agent: bool
 
@@ -329,6 +330,9 @@ class Outbox:
         check_opts(opts, PostOpts, "post")
         rep, files = opts.get("reply_to"), opts.get("files", ())
         aid, exp = opts.get("author_id"), opts.get("expected_last_msg_id")
+        self_from = (
+            check_opt_uint(opts.get("self_author_from"), "self_author_from") or 0
+        )
         chk, fb = opts.get("check_repost", False), opts.get("fallback_any_agent", False)
         st, port = self._store, self._port
         check_str(text, "text")
@@ -348,11 +352,9 @@ class Outbox:
                 with st.locked():
                     key = st.require(p, tid).key
                     if exp is not None:
-                        unr = [
-                            m
-                            for m in st.list_messages_after(p, tid, exp)
-                            if aid is None or m.author_id != aid
-                        ]
+                        unr = st.list_messages_after(
+                            p, tid, exp, skip_author=aid, skip_from=self_from
+                        )
                         if any(
                             m.role == "agent" or (m.addressed and m.blocks_post)
                             for m in unr

@@ -145,7 +145,8 @@ class Router:
         return None
 
     def _join(self, tid: str, sid: str, *, alone: bool = False) -> str:
-        answer = self._engine.ask("join", tid, sid, alone, strict=True)[0]
+        with self._engine.session_lock(sid):
+            answer = self._engine.ask("join", tid, sid, alone, strict=True)[0]
         if answer == "gone":
             raise RuntimeError(f"Thread {tid!r} is gone")
         if answer == "taken":
@@ -166,7 +167,7 @@ class Router:
         require_str(session_id, "session_id")
         pref = S.sole_channel(self, session_id)
         p, t = self._core.resolve_thread(ref, channel=channel, preferred_channel=pref)
-        with self._core.thread_lock(t.id):
+        with self._core.thread_lock(t.id), self._engine.session_lock(session_id):
             is_new = self._join(t.id, session_id) == "now"
             subs = self.subscribers_of(t.id)
         if is_new:
@@ -298,13 +299,19 @@ class Router:
             if (place := log.pos(after)) is None and after != "none":
                 raise ValueError(f"Unknown --after message id: {after!r}")
             # The post stops at messages from this place on that the agent does not know.
-            known = int(eng.ask("check", thread_id, session_id, place, strict=True)[0])
+            checked = eng.ask("check", thread_id, session_id, place, strict=True)
+            if not checked:
+                raise ValueError(
+                    f"This session is not subscribed to thread {thread_id!r}"
+                )
+            known = int(checked[0])
             try:
                 pkw: PostOpts = {
                     "reply_to": reply_to,
                     "files": files,
                     "author_id": row.as_id,
                     "expected_last_msg_id": log.ids[known - 1] if known else "",
+                    "self_author_from": row.replay_until + 1,
                     "check_repost": not force_no_edit,
                     "fallback_any_agent": len(rows) == 1,
                 }

@@ -8,10 +8,12 @@ import sys
 import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
 from agentkit.chat import _types as T
+from agentkit.chat._bounded import KeyedLocks
 from agentkit.chat._core import Core
 from agentkit.chat._ipc import IPCServer
 from agentkit.chat._lifecycle import Lifecycle
@@ -56,6 +58,7 @@ class DeliveryEngine:
             self._desk.close()
             raise
         self._cond = threading.Condition()
+        self._session_locks = KeyedLocks[str]()
         self.life = Lifecycle(self._cond, "Router", idle=self._is_idle)
         self._ipc = IPCServer(dispatch_command)
         self._executor = ThreadPoolExecutor(
@@ -68,6 +71,27 @@ class DeliveryEngine:
     def rows(self, kind: str, name: str) -> list[Row]:
         """Return the rows of a `thread` or a `session`, oldest first."""
         return sorted(_rows(self.ask("rows", kind, name)), key=lambda row: row.sub_gen)
+
+    def session_lock(self, session_id: str) -> AbstractContextManager[None]:
+        return self._session_locks.acquire(session_id)
+
+    def _session_tids(self, session_id: str) -> tuple[str, ...]:
+        return tuple(
+            sorted({row.thread_id for row in self.rows("session", session_id)})
+        )
+
+    def _ask_renew(self, old: str, sid: str) -> list[str]:
+        tids = self._session_tids(old)
+        with contextlib.ExitStack() as stack:
+            while True:
+                for tid in tids:
+                    stack.enter_context(self._core.thread_lock(tid))
+                with self._session_locks.acquire(old):
+                    current = self._session_tids(old)
+                    if current == tids:
+                        return self.ask("renew", old, sid)
+                stack.close()
+                tids = current
 
     def _save(self, fields: Sequence[str]) -> None:
         self._store.save(_rows(fields[1:]), int(fields[0]))
@@ -258,7 +282,11 @@ class DeliveryEngine:
         """Put a new session where `name` was."""
         sid, answer = self.runtime.start(self._sys_prompt), [""]
         try:
-            answer = self.ask(question, name, sid)
+            answer = (
+                self._ask_renew(name, sid)
+                if question == "renew"
+                else self.ask(question, name, sid)
+            )
         finally:
             if answer[0] != "given":
                 self.runtime.discard(sid)
