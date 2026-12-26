@@ -14,6 +14,7 @@ from pathlib import Path
 
 from agentkit._store_access._types import StoreError, StoreValidationError
 
+_BACKEND_SCHEME_RE = re.compile(r"[a-z][a-z0-9]+")
 _BLOB_PATH_RE = re.compile(r"/blobs/[0-9a-f]{2}/([0-9a-f]{64})$")
 _RCLONE_ARGS = "serve restic --stdio --drive-use-trash=false"
 _PACK_SIZE_MIB = 64
@@ -28,7 +29,7 @@ def blob_relpath(sha256: str) -> Path:
 
 def _local_repository_path(repository: str) -> str | None:
     kind, sep, rest = repository.partition(":")
-    if not sep or len(kind) <= 1 or "/" in kind:
+    if not sep or not _BACKEND_SCHEME_RE.fullmatch(kind):
         return repository
     if kind == "local":
         return rest
