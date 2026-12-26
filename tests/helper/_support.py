@@ -2,10 +2,31 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def helper_hook_bin() -> Path:
+    """Resolve the agentkit-hooks-runner binary for helper integration tests."""
+    env_bin = os.environ.get("AGENTKIT_HOOKS_RUNNER_BIN", "").strip()
+    if env_bin:
+        path = Path(os.path.abspath(env_bin))
+        assert path.is_file(), f"AGENTKIT_HOOKS_RUNNER_BIN does not exist: {path}"
+        return path
+    built = _REPO_ROOT / "hooks-rs/target/release/agentkit-hooks-runner"
+    if built.is_file():
+        return built
+    found = shutil.which("agentkit-hooks-runner")
+    assert (
+        found is not None
+    ), "agentkit-hooks-runner not found; build hooks-rs or set AGENTKIT_HOOKS_RUNNER_BIN"
+    return Path(found)
 
 
 def helper_conf(

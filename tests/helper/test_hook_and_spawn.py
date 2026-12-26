@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11,6 +13,9 @@ from typing import Any
 import pytest
 
 from agentkit.helper import Plugin, Post, _cli
+from tests.helper import _support
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_cli_invalid_args_exit_1(tree: Any) -> None:
@@ -18,6 +23,110 @@ def test_cli_invalid_args_exit_1(tree: Any) -> None:
     assert _cli.entrypoint(["unknown"]) == 1
     assert _cli.entrypoint(["hook"]) == 1
     assert _cli.entrypoint(["run"]) == 1
+
+
+@pytest.mark.parametrize("args", [["sweep"], ["run", "/tmp/unused-root"]])
+def test_cli_invalid_config_toml_reports_path_without_traceback(
+    tree: Any,
+    capsys: pytest.CaptureFixture[str],
+    args: list[str],
+) -> None:
+    tree.write_config('x = [\nenv = { TOKEN = "hidden }\n')
+    assert _cli.entrypoint(args) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert str(tree.conf_path) in err
+    assert "invalid TOML" in err
+    assert "Traceback" not in err
+    assert "hidden" not in err
+
+
+def test_cli_invalid_config_subprocess_and_non_toml_read_errors(
+    tree: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    tree.write_config("x = [\n")
+    env = {
+        "HOME": str(tree.home),
+        "PATH": os.environ.get("PATH", ""),
+        "XDG_CONFIG_HOME": str(tree.config_home),
+        "XDG_STATE_HOME": str(tree.state_home),
+        "PYTHONPATH": str(_REPO_ROOT / "src"),
+    }
+    res = subprocess.run(
+        [sys.executable, "-m", "agentkit", "helper", "sweep"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 2
+    assert res.stdout == ""
+    assert str(tree.conf_path) in res.stderr
+    assert "Traceback" not in res.stderr
+
+    assert _cli.entrypoint(["--help"]) == 0
+    assert "usage:" in capsys.readouterr().out
+
+    tree.conf_path.unlink()
+    tree.conf_path.symlink_to(tree.tmp / "missing.toml")
+    assert _cli.entrypoint(["sweep"]) == 2
+    assert str(tree.conf_path) in capsys.readouterr().err
+
+    tree.conf_path.unlink()
+    tree.conf_path.write_bytes(b"\xff\xfe")
+    assert _cli.entrypoint(["sweep"]) == 2
+    err = capsys.readouterr().err
+    assert str(tree.conf_path) in err and "invalid UTF-8" in err
+
+    # Disabled helper stays idle even when config.toml is unreadable.
+    mod_cfg = tree.home / ".agentkit" / "config.json"
+    mod_cfg.parent.mkdir(parents=True, exist_ok=True)
+    mod_cfg.write_text('{"modules": {"helper": false}}\n', encoding="utf-8")
+    assert _cli.entrypoint(["sweep"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_helper_hook_bin_respects_env_before_checkout_and_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "repo"
+    built = repo / "hooks-rs" / "target" / "release" / "agentkit-hooks-runner"
+    built.parent.mkdir(parents=True)
+    built.write_text("#!/bin/sh\n", encoding="utf-8")
+    built.chmod(0o755)
+
+    custom = tmp_path / "custom-target" / "agentkit-hooks-runner"
+    custom.parent.mkdir(parents=True)
+    custom.write_text("#!/bin/sh\n", encoding="utf-8")
+    custom.chmod(0o755)
+
+    path_dir = tmp_path / "bin"
+    path_dir.mkdir()
+    on_path = path_dir / "agentkit-hooks-runner"
+    on_path.write_text("#!/bin/sh\n", encoding="utf-8")
+    on_path.chmod(0o755)
+
+    monkeypatch.setattr(_support, "_REPO_ROOT", repo)
+    monkeypatch.setenv("PATH", str(path_dir))
+
+    monkeypatch.setenv("AGENTKIT_HOOKS_RUNNER_BIN", str(custom))
+    assert _support.helper_hook_bin() == custom
+
+    monkeypatch.setenv("AGENTKIT_HOOKS_RUNNER_BIN", str(tmp_path / "missing-runner"))
+    with pytest.raises(AssertionError, match="AGENTKIT_HOOKS_RUNNER_BIN"):
+        _support.helper_hook_bin()
+
+    monkeypatch.delenv("AGENTKIT_HOOKS_RUNNER_BIN")
+    assert _support.helper_hook_bin() == built
+
+    built.unlink()
+    assert _support.helper_hook_bin() == on_path
+
+    on_path.unlink()
+    with pytest.raises(AssertionError, match="AGENTKIT_HOOKS_RUNNER_BIN"):
+        _support.helper_hook_bin()
 
 
 def test_dekker_lock_probe_coalesces_burst_and_redrains_late_event(
