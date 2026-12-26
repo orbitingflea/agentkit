@@ -19,7 +19,11 @@ from agentkit.review import (
     SeatProfile,
 )
 from agentkit.review._config import HostConfig
-from agentkit.review._runner import check_prompt_size, run_attempt
+from agentkit.review._runner import (
+    check_prompt_size,
+    run_attempt,
+    runner_mounts_workspace,
+)
 from agentkit.review._workflow.prompts import _with_retry_feedback
 from agentkit.review._workspace import FrozenWorkspace, StageBusy
 
@@ -128,6 +132,15 @@ class SeatRunner:
             max_prompt_bytes=self.max_prompt_bytes,
         )
 
+    def _ensure_code_for_seat(self, seat: SeatProfile) -> None:
+        if runner_mounts_workspace(
+            seat.runner,
+            self.host.runners,
+            self.runner_override,
+            tool_free=self.tool_free,
+        ):
+            self.ws.ensure_code()
+
     def _ask_one(
         self,
         stage: str,
@@ -152,6 +165,7 @@ class SeatRunner:
             prompt = self._masked_prompt(base_prompt, sent_reply, sent_error)
             if (err := self._check_stage_prompt(prompt)) is not None:
                 return _report(Failed(err))
+            self._ensure_code_for_seat(seat)
             call_result = run_attempt(
                 seat=seat,
                 attempt=attempt,
@@ -268,6 +282,10 @@ class SeatRunner:
         """Run all seat chains in parallel and merge immutable SeatReports in slot order."""
         if (err := self._check_stage_prompt(prompt)) is not None:
             return [[SeatReport(chain[0], Failed(err), (), ())] for chain in seats]
+
+        for chain in seats:
+            if chain:
+                self._ensure_code_for_seat(chain[0])
 
         self._started = True
         if self._pool is None:

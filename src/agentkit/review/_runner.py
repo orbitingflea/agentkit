@@ -85,6 +85,21 @@ def load_custom_runner(spec: RunnerSpec) -> RunnerFn:
     return _load_custom_runner(spec, error_cls=ConfigError)
 
 
+def runner_mounts_workspace(
+    runner_name: str,
+    custom_runners: Mapping[str, RunnerSpec],
+    runner_override: Mapping[str, RunnerFn] | None = None,
+    *,
+    tool_free: bool = False,
+) -> bool:
+    """Return whether a runner attempt receives workspace mounts (including /code)."""
+    if not tool_free:
+        return True
+    return runner_name in custom_runners or (
+        runner_override is not None and runner_name in runner_override
+    )
+
+
 def preflight_runners(
     seats: Iterable[SeatProfile],
     custom_runners: Mapping[str, RunnerSpec],
@@ -226,7 +241,13 @@ def run_attempt(
             lane="short",
         )
         # Inline tool-free runs stay in the bwrap sandbox with empty mounts and no tools.
-        ws_mounts = {} if (tool_free and custom_fn is None) else mounts
+        ws_mounts = (
+            mounts
+            if runner_mounts_workspace(
+                name, custom_runners, runner_override, tool_free=tool_free
+            )
+            else {}
+        )
         tools = (
             AllowlistTools(allow_readonly_builtins=False) if tool_free else FULL_TOOLS
         )

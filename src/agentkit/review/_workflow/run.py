@@ -359,6 +359,7 @@ def _execute(
         resolved,
         staging_dir=host.limits.staging_dir,
         max_bytes=host.limits.max_bytes,
+        defer_git_code=True,
     ) as ws:
         if load_cached is not None:
             cached = load_cached(host, ws, config_files, scrubber)
