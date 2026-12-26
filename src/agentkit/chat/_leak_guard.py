@@ -69,16 +69,19 @@ _PRIVATE_KEY_RE = re.compile(
 )
 _KEY_LINE_RE = re.compile(r"[A-Za-z0-9+/]{40,}")
 
-# (category, pattern, strict_secret_check); group 1 is the secret body.
-_TOKEN_RULES: tuple[tuple[str, re.Pattern[str], bool], ...] = (
-    ("github_token", re.compile(r"\bgh[pousr]_([A-Za-z0-9]{36,})\b"), False),
+# (category, required literal, pattern, strict_secret_check). Group 1 is the body.
+# The literal must occur in every match, including every alternative.
+_TOKEN_RULES: tuple[tuple[str, str, re.Pattern[str], bool], ...] = (
+    ("github_token", "gh", re.compile(r"\bgh[pousr]_([A-Za-z0-9]{36,})\b"), False),
     (
         "github_token",
+        "github_pat_",
         re.compile(r"\bgithub_pat_([A-Za-z0-9]{20,}_[A-Za-z0-9]{20,})\b"),
         False,
     ),
     (
         "anthropic_api_key",
+        "sk-ant-",
         re.compile(
             r"\bsk-ant-(?:api\d{2}|admin\d{2}|oat\d{2}|ort\d{2})-"
             r"([A-Za-z0-9_-]{20,})(?![A-Za-z0-9_-])"
@@ -87,6 +90,7 @@ _TOKEN_RULES: tuple[tuple[str, re.Pattern[str], bool], ...] = (
     ),
     (
         "openai_api_key",
+        "sk-",
         re.compile(
             r"\bsk-(?:proj|svcacct|admin)-([A-Za-z0-9_-]{20,})(?![A-Za-z0-9_-])"
         ),
@@ -94,23 +98,32 @@ _TOKEN_RULES: tuple[tuple[str, re.Pattern[str], bool], ...] = (
     ),
     (
         "openai_api_key",
+        "sk-",
         re.compile(r"\bsk-([A-Za-z0-9]{20,}T3BlbkFJ[A-Za-z0-9]{20,})\b"),
         False,
     ),
-    ("openai_api_key", re.compile(r"\bsk-([A-Za-z0-9]{32,})\b"), True),
+    ("openai_api_key", "sk-", re.compile(r"\bsk-([A-Za-z0-9]{32,})\b"), True),
     (
         "google_api_key",
+        "AIza",
         re.compile(r"\bAIza([0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])"),
         False,
     ),
-    ("aws_access_key", re.compile(r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b"), False),
+    (
+        "aws_access_key",
+        "A",
+        re.compile(r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b"),
+        False,
+    ),
     (
         "slack_token",
+        "xox",
         re.compile(r"\bxox[baprs]-([0-9]{8,}-[0-9A-Za-z-]{8,})(?![0-9A-Za-z-])"),
         False,
     ),
     (
         "discord_token",
+        ".",
         re.compile(
             r"(?<![A-Za-z0-9_.-])"
             r"([MNO][A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,})"
@@ -120,17 +133,24 @@ _TOKEN_RULES: tuple[tuple[str, re.Pattern[str], bool], ...] = (
     ),
     (
         "discord_webhook",
+        "/api/webhooks/",
         re.compile(
             r"https?://(?:(?:ptb|canary)\.)?discord(?:app)?\.com"
             r"/api/webhooks/\d{17,20}/([A-Za-z0-9_-]{40,})(?![A-Za-z0-9_-])"
         ),
         False,
     ),
-    ("stripe_key", re.compile(r"\b(?:sk|rk)_live_([0-9A-Za-z]{24,})\b"), False),
-    ("npm_token", re.compile(r"\bnpm_([A-Za-z0-9]{36})\b"), False),
-    ("huggingface_token", re.compile(r"\bhf_([A-Za-z0-9]{30,})\b"), False),
+    (
+        "stripe_key",
+        "_live_",
+        re.compile(r"\b(?:sk|rk)_live_([0-9A-Za-z]{24,})\b"),
+        False,
+    ),
+    ("npm_token", "npm_", re.compile(r"\bnpm_([A-Za-z0-9]{36})\b"), False),
+    ("huggingface_token", "hf_", re.compile(r"\bhf_([A-Za-z0-9]{30,})\b"), False),
     (
         "jwt_token",
+        "eyJ",
         re.compile(
             r"(?<![A-Za-z0-9_.-])"
             r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.([A-Za-z0-9_-]{20,})"
@@ -176,7 +196,12 @@ def _real_match_vars(pattern: re.Pattern[str], text: str) -> set[str]:
 
 
 def _detect_env_dump(text: str) -> str | None:
-    if len({m.group(1) for m in _DECLARE_X_RE.finditer(text)}) >= 3:
+    if "=" not in text:
+        return None
+    if (
+        "declare" in text
+        and len({m.group(1) for m in _DECLARE_X_RE.finditer(text)}) >= 3
+    ):
         return "declare -x"
     lines = text.splitlines()
     export_real: set[str] = set()
@@ -222,26 +247,32 @@ def _detect_env_dump(text: str) -> str | None:
 
 
 def _detect_secret(text: str) -> str | None:
-    for m in _PRIVATE_KEY_RE.finditer(text.replace("\\/", "/")):
-        if any(map(_looks_like_key_line, _KEY_LINE_RE.findall(m.group(1)))):
-            return "private_key"
-    for category, pattern, strict in _TOKEN_RULES:
+    if "-----BEGIN " in text:
+        for m in _PRIVATE_KEY_RE.finditer(text.replace("\\/", "/")):
+            if any(map(_looks_like_key_line, _KEY_LINE_RE.findall(m.group(1)))):
+                return "private_key"
+    for category, required, pattern, strict in _TOKEN_RULES:
+        if required not in text:
+            continue
         check = _looks_like_real_secret if strict else _looks_like_prefixed_token
         for m in pattern.finditer(text):
             if check(m.group(1)):
                 return category
-    for m in _AUTH_HEADER_RE.finditer(text):
-        if _looks_like_real_secret(m.group(1)):
-            return "authorization_header"
-    for m in _ENV_ASSIGN_RE.finditer(text):
-        val = m.group(2) or m.group(3) or m.group(4) or ""
-        if _SECRET_VAR_RE.match(m.group(1)) and _looks_like_secret_assignment(val):
-            return "secret_env_assignment"
-    for m in _JSON_ASSIGN_RE.finditer(text):
-        if _SECRET_VAR_RE.match(m.group(1)) and _looks_like_secret_assignment(
-            m.group(2)
-        ):
-            return "secret_env_assignment"
+    if ":" in text or "=" in text:
+        for m in _AUTH_HEADER_RE.finditer(text):
+            if _looks_like_real_secret(m.group(1)):
+                return "authorization_header"
+    if "=" in text:
+        for m in _ENV_ASSIGN_RE.finditer(text):
+            val = m.group(2) or m.group(3) or m.group(4) or ""
+            if _SECRET_VAR_RE.match(m.group(1)) and _looks_like_secret_assignment(val):
+                return "secret_env_assignment"
+    if '"' in text and ":" in text:
+        for m in _JSON_ASSIGN_RE.finditer(text):
+            if _SECRET_VAR_RE.match(m.group(1)) and _looks_like_secret_assignment(
+                m.group(2)
+            ):
+                return "secret_env_assignment"
     return None
 
 
