@@ -160,7 +160,7 @@ def _run_one_check(
     host_config: Path | None,
     runner_override: Mapping[str, RunnerFn] | None,
     err_out: TextIO,
-) -> bool:
+) -> tuple[bool, bool]:
     _, target, check, key = item
 
     def _classify(addendum: str | None = None) -> tuple[str, str, str] | None:
@@ -183,37 +183,44 @@ def _run_one_check(
     verdict = (
         None if db is None else read_privacy_verdict(db, key, check.classifier, "")
     )
+    used_rebuttal = False
     if verdict is None:
         outcome = _classify()
         if outcome is None:
-            return False
+            return False, False
         choice, reason, run_id = outcome
         if choice not in check.block_choices:
-            return True
+            return True, False
         verdict = _save_verdict(
             key, check.classifier, "fast", choice, reason, run_id, host
         )
-    elif verdict.stage == "fast" and check.rebuttal_template and rebuttal:
+    elif (
+        verdict.stage == "fast"
+        and verdict.choice in check.block_choices
+        and check.rebuttal_template
+        and rebuttal
+    ):
         if not rebuttal_pattern(check.rebuttal_template).fullmatch(rebuttal):
             print(
                 f"{error}: the rebuttal does not match the template: "
                 f"{check.rebuttal_template}",
                 file=err_out,
             )
-            return False
+            return False, False
         addendum = render(
             "review/rebuttal", objection=verdict.reason, rebuttal=rebuttal
         )
         outcome = _classify(addendum)
         if outcome is None:
-            return False
+            return False, True
         choice, reason, run_id = outcome
         verdict = _save_verdict(
             key, check.classifier, "recheck", choice, reason, run_id, host
         )
+        used_rebuttal = True
 
     if verdict.choice not in check.block_choices:
-        return True
+        return True, used_rebuttal
     _print_block(
         error,
         check,
@@ -223,7 +230,7 @@ def _run_one_check(
         recheck=verdict.stage == "recheck",
         err_out=err_out,
     )
-    return False
+    return False, used_rebuttal
 
 
 def run_push_gate_checks(
@@ -242,7 +249,7 @@ def run_push_gate_checks(
             f"{item.check.classifier!r} for {item.ref}"
         )
         try:
-            if not _run_one_check(
+            allowed, used_rebuttal = _run_one_check(
                 item,
                 error=error,
                 rebuttal=rebuttal,
@@ -250,11 +257,14 @@ def run_push_gate_checks(
                 host_config=host_config,
                 runner_override=runner_override,
                 err_out=err_out,
-            ):
-                return False
+            )
         except CHECK_ERRORS as exc:
             print(
                 f"{error} (checker failed): {type(exc).__name__}: {exc}", file=err_out
             )
+            return False
+        if used_rebuttal:
+            rebuttal = ""
+        if not allowed:
             return False
     return True
