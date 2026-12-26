@@ -11,7 +11,6 @@ from agentkit.agent._errors import SessionViewError
 from agentkit.agent._session_stream_file import _slice_matching_bytes
 from agentkit.agent._session_stream_t3 import T3SessionTarget
 from agentkit.agent._view import iter_t3_pages
-from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_render import render_trace_event
 from agentkit.agent._view_snapshot import decode_t3_session_view
 
@@ -58,5 +57,5 @@ def excerpt_exported_session(ref: SourceRef, data: bytes) -> str | None:
         return None
     part = json.dumps({**thread, "items": items}).encode("utf-8")
     events = decode_t3_session_view(part, view="trace").events
-    texts = (render_trace_event(ev) for ev in filter_session_events(events, "trace"))
+    texts = (render_trace_event(ev) for ev in events)
     return "\n".join(text for text in texts if text) or None
