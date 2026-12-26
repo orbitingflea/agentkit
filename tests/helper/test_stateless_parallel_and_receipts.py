@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,13 +26,6 @@ from agentkit.helper._root import Root
 from tests.helper._support import fake_run_once, helper_conf, make_result
 
 
-def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
-    mod: Any = types.ModuleType(name)
-    mod.PLUGIN = plugin
-    monkeypatch.setitem(sys.modules, name, mod)
-    return name
-
-
 def _ev(sid: str = "s-pr", **extra: Any) -> dict[str, Any]:
     return {"event": "Stop", "launch": "t3-thread", "session_id": sid, **extra}
 
@@ -42,28 +33,6 @@ def _ev(sid: str = "s-pr", **extra: Any) -> dict[str, Any]:
 def _queue(root: Path, name: str, ev: dict[str, Any]) -> None:
     (root / "queue").mkdir(parents=True, exist_ok=True)
     (root / "queue" / name).write_text(json.dumps(ev), encoding="utf-8")
-
-
-def _make_inbox(tmp_path: Path) -> tuple[Path, list[str]]:
-    log = tmp_path / "inbox.jsonl"
-    script = tmp_path / "inbox.py"
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "import json, sys\n"
-        f"open({str(log)!r}, 'a', encoding='utf-8').write(json.dumps(sys.stdin.read()) + '\\n')\n",
-        encoding="utf-8",
-    )
-    script.chmod(0o755)
-    return log, [str(script)]
-
-
-def _read_telemetry(state_root: Path) -> list[dict[str, Any]]:
-    return [
-        json.loads(line)
-        for p in sorted(state_root.glob("concurrency-*.jsonl"))
-        for line in p.read_text("utf-8").splitlines()
-        if line
-    ]
 
 
 def test_try_acquire_slot_nonblocking_and_unlimited(tmp_path: Path) -> None:
@@ -95,18 +64,16 @@ def test_try_acquire_slot_nonblocking_and_unlimited(tmp_path: Path) -> None:
 
 
 def test_request_parallelism_try_only_slots_early_release_and_busy_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
-    state_root = tmp_path / "state" / "agentkit-helper"
+    state_root = tree.state_root
     slots_dir = state_root / "slots"
 
     barrier = threading.Barrier(2, timeout=2.0)
     spare_released_before_slow_done = [False]
     handled_keys: list[tuple[str, ...]] = []
 
-    mod_par = _reg(
-        monkeypatch,
-        "mr_parallel",
+    mod_par = plugin.register(
         Plugin(
             lambda c: "",
             lambda c: None,
@@ -116,6 +83,7 @@ def test_request_parallelism_try_only_slots_early_release_and_busy_fallback(
                 BatchRequest("fast", None, "fast"),
             ),
         ),
+        name="mr_parallel",
     )
 
     def _parallel_run(
@@ -153,7 +121,7 @@ def test_request_parallelism_try_only_slots_early_release_and_busy_fallback(
     assert _cli.batch(r_par, conf_par) is True
     assert spare_released_before_slow_done[0] is True
     assert handled_keys == [("slow", "fast")]
-    tel = _read_telemetry(state_root)
+    tel = tree.read_telemetry()
     assert {r["slot"] for r in tel} == {0, 1}
 
     seq_calls: list[dict[str, Any]] = []
@@ -172,11 +140,10 @@ def test_request_parallelism_try_only_slots_early_release_and_busy_fallback(
 
 
 def test_delivered_receipts_reconciliation_and_bounded_recent_ring(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, inbox: Any, plugin: Any
 ) -> None:
     clock = [1_700_000_000.0]
     monkeypatch.setattr(time, "time", lambda: clock[0])
-    inbox_log, inbox_cmd = _make_inbox(tmp_path)
 
     llm_calls: list[dict[str, Any]] = []
     seen_receipts: list[tuple[str, ...]] = []
@@ -206,21 +173,19 @@ def test_delivered_receipts_reconciliation_and_bounded_recent_ring(
         return (Post(f"body:{tok}", key=tok, on_delivered=_on_delivered),)
 
     monkeypatch.setattr(_agent, "run_once", fake_run_once(calls=llm_calls))
-    mod = _reg(
-        monkeypatch,
-        "mr_receipt_plugin",
+    mod = plugin.register(
         Plugin(lambda c: "", lambda c: None, _handle, requests=_requests),
+        name="mr_receipt_plugin",
     )
-    state_root = tmp_path / "state" / "agentkit-helper"
-    root = state_root / "726563" / "batch"
+    root = tree.state_root / "726563" / "batch"
     conf = helper_conf(
-        {"mem": mod}, helper="batch", stateless=True, inbox_cmd=inbox_cmd
+        {"mem": mod}, helper="batch", stateless=True, inbox_cmd=inbox.cmd
     )
 
     _queue(root, "1.json", _ev("s-rec", turn=1))
     assert _cli.batch(root, conf) is False
     assert len(llm_calls) == 1
-    assert inbox_log.read_text("utf-8").splitlines() == ['"body:tok-1"']
+    assert inbox.texts() == ["body:tok-1"]
     st_mid = Root(root).load()
     assert "mem:tok-1" in st_mid["delivered"]
     assert "mem:tok-1" in st_mid["posted"]
@@ -230,7 +195,7 @@ def test_delivered_receipts_reconciliation_and_bounded_recent_ring(
     assert _cli.batch(root, conf) is True
     assert len(llm_calls) == 1
     assert reconciled == ["tok-1"]
-    assert inbox_log.read_text("utf-8").splitlines() == ['"body:tok-1"']
+    assert inbox.texts() == ["body:tok-1"]
 
     st_committed = Root(root).load()
     assert st_committed["delivered"] == []

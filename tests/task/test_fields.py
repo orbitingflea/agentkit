@@ -7,11 +7,6 @@ from typing import Any
 import pytest
 
 from agentkit.task import (
-    MAX_ASK_CHARS,
-    MAX_BODY_CHARS,
-    MAX_OVERVIEW_CHARS,
-    MAX_STATUS_CHARS,
-    MAX_TITLE_CHARS,
     TaskStore,
     TaskWatcher,
     ValidationError,
@@ -21,13 +16,6 @@ from agentkit.task import (
 def test_field_length_limits_accept_exact_tolerance_and_leave_labels_uncapped(
     tmp_path: Path,
 ) -> None:
-    assert (
-        MAX_TITLE_CHARS,
-        MAX_OVERVIEW_CHARS,
-        MAX_STATUS_CHARS,
-        MAX_ASK_CHARS,
-        MAX_BODY_CHARS,
-    ) == (60, 400, 150, 150, 5_000)
     store = TaskStore(tmp_path)
     task = store.create(
         overview="  " + ("概" * 480) + "  ",

@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import pytest
@@ -30,13 +28,6 @@ def _event(
         "launch": launch,
         "transcript_path": transcript_path,
     }
-
-
-def _register_plugin(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Plugin) -> str:
-    mod = ModuleType(name)
-    mod.PLUGIN = plugin  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, name, mod)
-    return name
 
 
 def _conf(
@@ -66,20 +57,11 @@ def _queue_file(
     return root
 
 
-def _read_telemetry(state_root: Path) -> list[dict[str, Any]]:
-    return [
-        json.loads(line)
-        for p in sorted(state_root.glob("concurrency-*.jsonl"))
-        for line in p.read_text("utf-8").splitlines()
-        if line
-    ]
-
-
 def test_event_arriving_during_slot_wait_coalesces_into_single_turn_and_cursor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
-    state_root = tmp_path / "state" / "agentkit-helper"
-    tr = tmp_path / "session.jsonl"
+    state_root = tree.state_root
+    tr = tree.tmp / "session.jsonl"
     tr.write_text('{"role":"user","content":"line-one"}\n', encoding="utf-8")
 
     seen_events: list[tuple[str, ...]] = []
@@ -90,10 +72,9 @@ def test_event_arriving_during_slot_wait_coalesces_into_single_turn_and_cursor(
         seen_deltas.append(ctx.cursor.delta if ctx.cursor is not None else "")
         return "go"
 
-    mod = _register_plugin(
-        monkeypatch,
-        "fake_coalesce_stateful",
+    mod = plugin.register(
         Plugin(lambda _ctx: "pre", _prompt, lambda _ctx, _rec: ()),
+        name="fake_coalesce_stateful",
     )
     conf = _conf(mod, workspace="transcript", max_concurrency=1)
     root = _queue_file(
@@ -147,14 +128,14 @@ def test_event_arriving_during_slot_wait_coalesces_into_single_turn_and_cursor(
     assert "line-one" in seen_deltas[0] and "line-two" in seen_deltas[0]
     assert list((root / "queue").glob("*.json")) == []
     assert Root(root).load()["mark"]["committed_line"] == 2
-    rows = _read_telemetry(state_root)
+    rows = tree.read_telemetry()
     assert len(rows) == 1
     assert rows[0]["slot"] == 0
     assert rows[0]["slot_wait_ms"] > 0
 
 
 def test_stateless_batch_coalesces_events_arriving_during_slot_wait(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     state_root = tmp_path / "state" / "agentkit-helper"
     seen_events: list[tuple[str, ...]] = []
@@ -163,15 +144,14 @@ def test_stateless_batch_coalesces_events_arriving_during_slot_wait(
         seen_events.append(tuple(ev["event"] for ev in ctx.events))
         return (BatchRequest(key="k1", system_prompt="sys", prompt="go"),)
 
-    mod = _register_plugin(
-        monkeypatch,
-        "fake_coalesce_stateless",
+    mod = plugin.register(
         Plugin(
             lambda _ctx: "pre",
             lambda _ctx: None,
             lambda _ctx, _rec: (),
             requests=_requests,
         ),
+        name="fake_coalesce_stateless",
     )
     conf = _conf(mod, workspace="empty", stateless=True, max_concurrency=1)
     root = _queue_file(
@@ -206,13 +186,12 @@ def test_stateless_batch_coalesces_events_arriving_during_slot_wait(
 
 
 def test_empty_queue_after_slot_wait_releases_slot_without_telemetry_or_crashes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
-    state_root = tmp_path / "state" / "agentkit-helper"
-    mod = _register_plugin(
-        monkeypatch,
-        "fake_empty_post",
+    state_root = tree.state_root
+    mod = plugin.register(
         Plugin(lambda _ctx: "pre", lambda _ctx: "go", lambda _ctx, _rec: ()),
+        name="fake_empty_post",
     )
     conf = _conf(mod, max_concurrency=1)
     root = _queue_file(
@@ -239,23 +218,22 @@ def test_empty_queue_after_slot_wait_releases_slot_without_telemetry_or_crashes(
 
     assert _cli.batch(root, conf, slot_poll_interval=0.02) is False
     assert open_called == []
-    assert _read_telemetry(state_root) == []
+    assert tree.read_telemetry() == []
     assert Root(root).load()["crashes"] == {}
     probe = real_acquire(state_root / "slots", 1, poll_interval=0.01)
     probe.release()
 
 
 def test_retry_at_and_malformed_post_slot_handling_and_crash_counters(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
-    state_root = tmp_path / "state" / "agentkit-helper"
+    state_root = tree.state_root
     clock = [1_000_000.0]
     monkeypatch.setattr(time, "time", lambda: clock[0])
 
-    mod = _register_plugin(
-        monkeypatch,
-        "fake_post_checks",
+    mod = plugin.register(
         Plugin(lambda _ctx: "pre", lambda _ctx: "go", lambda _ctx, _rec: ()),
+        name="fake_post_checks",
     )
     conf = _conf(mod, max_concurrency=1)
 
@@ -286,7 +264,7 @@ def test_retry_at_and_malformed_post_slot_handling_and_crash_counters(
     assert _cli.batch(r_retry, conf, slot_poll_interval=0.02) is False
     assert retry_open_called == []
     assert Root(r_retry).load()["crashes"] == {}
-    assert _read_telemetry(state_root) == []
+    assert tree.read_telemetry() == []
     probe = real_acquire(state_root / "slots", 1, poll_interval=0.01)
     probe.release()
 

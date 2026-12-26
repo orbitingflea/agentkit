@@ -21,12 +21,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 KILL_SITE = REPO_ROOT / "tests" / "helper" / "kill_sweep_site"
 
 
-def _make_script(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o755)
-    return path
-
-
 def _event(**overrides: Any) -> dict[str, Any]:
     return {
         "event": "Stop",
@@ -128,8 +122,9 @@ def _subproc_env(
     return env
 
 
-def test_a1_kill_sweep_worker_crash_safety(tmp_path: Path) -> None:
+def test_a1_kill_sweep_worker_crash_safety(tree: Any) -> None:
     """Kill worker at every file/subprocess op (KILL_AT=1,2,...) and verify recovery."""
+    tmp_path = tree.tmp
     pkg_dir = tmp_path / "pkgs"
     pkg_dir.mkdir()
     _write_fake_agentkit(pkg_dir, reply="NOTIFY")
@@ -139,7 +134,7 @@ def test_a1_kill_sweep_worker_crash_safety(tmp_path: Path) -> None:
         cfg_dir.mkdir(parents=True)
         seen_log = case_dir / "seen_events.log"
         inbox_log = case_dir / "inbox.log"
-        inbox_script = _make_script(
+        inbox_script = tree.make_script(
             case_dir / "fake_inbox.py",
             f"import sys\n"
             f"with open({str(inbox_log)!r}, 'a', encoding='utf-8') as f:\n"
@@ -279,7 +274,7 @@ def test_a2_concurrent_50_hooks_never_drop_or_collide(
     )
     hook_bin = helper_hook_bin()
     body = "import sys\nfrom agentkit.cli import main\nsys.exit(main(sys.argv[1:]))\n"
-    worker = _make_script(tree.tmp / "agentkit", body)
+    worker = tree.make_script("agentkit", body)
     extra = {"PATH": "/nonexistent", "AGENTKIT_HELPER_BIN": str(worker)}
     env = _subproc_env(tree.tmp, [pkg_dir], extra)
     expected_ids = [f"ev-{i}" for i in range(50)]

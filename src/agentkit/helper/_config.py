@@ -36,25 +36,13 @@ def allow_read_files(h: Config) -> bool:
     return True if "read_files" not in h else h["read_files"] is True
 
 
-def _positive_int(helper_cfg: Config, field: str, default: int) -> int:
+def positive_int(helper_cfg: Config, field: str, default: int) -> int:
     raw = helper_cfg.get(field)
     if raw is None:
         return default
     if isinstance(raw, bool) or not isinstance(raw, int) or not 0 < raw < 2**63:
         return _warn_invalid(field, raw, default)
     return raw
-
-
-def helper_max_context(helper_cfg: Config) -> int:
-    return _positive_int(helper_cfg, "max_context", MAX_CONTEXT)
-
-
-def helper_max_rounds(helper_cfg: Config) -> int:
-    return _positive_int(helper_cfg, "max_rounds", DEFAULT_MAX_ROUNDS)
-
-
-def helper_request_parallelism(helper_cfg: Config) -> int:
-    return _positive_int(helper_cfg, "request_parallelism", DEFAULT_REQUEST_PARALLELISM)
 
 
 def helper_max_input_tokens(helper_cfg: Config) -> int | None:

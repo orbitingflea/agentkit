@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-import sys
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,12 +16,6 @@ from agentkit.helper._root import Root
 from tests.helper._support import helper_conf
 
 
-def _make_script(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o755)
-    return path
-
-
 def _event(**overrides: Any) -> dict[str, Any]:
     return {
         "event": "Stop",
@@ -33,13 +25,6 @@ def _event(**overrides: Any) -> dict[str, Any]:
         "cwd": "/work",
         **overrides,
     }
-
-
-def _register_plugin(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Plugin) -> str:
-    mod: Any = types.ModuleType(name)
-    mod.PLUGIN = plugin
-    monkeypatch.setitem(sys.modules, name, mod)
-    return name
 
 
 def _fake_open(
@@ -58,10 +43,10 @@ def _fake_open(
     )
 
 
-def _recorder_inbox(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
-    log = tmp_path / "inbox.jsonl"
-    script = _make_script(
-        tmp_path / "inbox.py",
+def _recorder_inbox(tree: Any, base: Path) -> tuple[Path, dict[str, Any]]:
+    log = base / "inbox.jsonl"
+    script = tree.make_script(
+        base / "inbox.py",
         "import json, sys\n"
         "rec = {'argv': sys.argv[1:], 'body': sys.stdin.read()}\n"
         f"open({str(log)!r}, 'a', encoding='utf-8').write(json.dumps(rec) + '\\n')\n",
@@ -74,10 +59,10 @@ def _read_calls(log: Path) -> list[dict[str, Any]]:
 
 
 def test_deliver_uses_opaque_inbox_target_and_guards_leading_dash(
-    tmp_path: Path,
+    tree: Any,
 ) -> None:
-    log, conf = _recorder_inbox(tmp_path)
-    root = Root(tmp_path)
+    log, conf = _recorder_inbox(tree, tree.tmp)
+    root = Root(tree.tmp)
     logger = logging.getLogger(__name__)
     state = root.load()
 
@@ -154,12 +139,12 @@ def test_deliver_uses_opaque_inbox_target_and_guards_leading_dash(
     ],
 )
 def test_deliver_isolates_invalid_wake_after_s_with_warning(
-    tmp_path: Path,
+    tree: Any,
     caplog: pytest.LogCaptureFixture,
     bad_wake: Any,
 ) -> None:
-    log, conf = _recorder_inbox(tmp_path)
-    root = Root(tmp_path)
+    log, conf = _recorder_inbox(tree, tree.tmp)
+    root = Root(tree.tmp)
     state = root.load()
 
     with caplog.at_level(logging.WARNING, logger=_deliver.__name__):
@@ -181,11 +166,11 @@ def test_deliver_isolates_invalid_wake_after_s_with_warning(
 
 
 def test_deliver_accepts_valid_wake_after_s_boundaries(
-    tmp_path: Path,
+    tree: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    log, conf = _recorder_inbox(tmp_path)
-    root = Root(tmp_path)
+    log, conf = _recorder_inbox(tree, tree.tmp)
+    root = Root(tree.tmp)
     logger = logging.getLogger(__name__)
     state = root.load()
 
@@ -213,11 +198,11 @@ def test_deliver_accepts_valid_wake_after_s_boundaries(
 
 
 def test_deliver_logs_clipped_non_utf8_stderr_and_stdout_on_error(
-    tmp_path: Path,
+    tree: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    bad_script = _make_script(
-        tmp_path / "fail_non_utf8.py",
+    bad_script = tree.make_script(
+        "fail_non_utf8.py",
         "import sys\n"
         "sys.stdout.buffer.write(b'  out-prefix ' + b'\\x80\\x81' + b'a' * 700 + b'  ')\n"
         "sys.stderr.buffer.write(b'  err-prefix ' + b'\\xff\\xfe' + b'b' * 700 + b'  ')\n"
@@ -288,10 +273,12 @@ def test_deliver_logs_clipped_bytes_and_none_on_timeout(
 
 
 def test_deliver_commits_state_before_on_delivered_and_prevents_retry_duplicate(
-    tmp_path: Path,
+    tree: Any,
     monkeypatch: pytest.MonkeyPatch,
+    plugin: Any,
 ) -> None:
-    log, conf = _recorder_inbox(tmp_path)
+    tmp_path = tree.tmp
+    log, conf = _recorder_inbox(tree, tmp_path)
     root = tmp_path / "direct_root"
     root.mkdir()
     direct = Root(root)
@@ -322,7 +309,7 @@ def test_deliver_commits_state_before_on_delivered_and_prevents_retry_duplicate(
     monkeypatch.setattr(_cli.time, "time", lambda: clock[0])
     batch_dir = tmp_path / "batch"
     batch_dir.mkdir()
-    batch_log, base_conf = _recorder_inbox(batch_dir)
+    batch_log, base_conf = _recorder_inbox(tree, batch_dir)
     cb_calls = 0
 
     def flaky_cb() -> None:
@@ -331,9 +318,7 @@ def test_deliver_commits_state_before_on_delivered_and_prevents_retry_duplicate(
         if cb_calls == 1:
             raise RuntimeError("first callback failed")
 
-    mod = _register_plugin(
-        monkeypatch,
-        "fake_cb_fail",
+    mod = plugin.register(
         Plugin(
             lambda ctx: "pre",
             lambda ctx: "go",
@@ -341,6 +326,7 @@ def test_deliver_commits_state_before_on_delivered_and_prevents_retry_duplicate(
                 Post("once-batch", "k1", cooldown_s=0.0, on_delivered=flaky_cb),
             ),
         ),
+        name="fake_cb_fail",
     )
     batch_conf = {**base_conf, **helper_conf({"p": mod})}
     monkeypatch.setattr(_agent, "open_session", _fake_open)

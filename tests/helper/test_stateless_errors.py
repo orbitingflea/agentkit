@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
-import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,13 +14,6 @@ from agentkit.helper._root import Root
 from tests.helper._support import fake_run_once, helper_conf, make_result
 
 
-def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
-    mod: Any = types.ModuleType(name)
-    mod.PLUGIN = plugin
-    monkeypatch.setitem(sys.modules, name, mod)
-    return name
-
-
 def _ev(**extra: Any) -> dict[str, Any]:
     return {
         "event": "Stop",
@@ -32,12 +23,8 @@ def _ev(**extra: Any) -> dict[str, Any]:
     }
 
 
-def _jsonl(text: str) -> str:
-    return json.dumps({"role": "user", "content": text}) + "\n"
-
-
 def test_stateless_single_and_merged_permanent_input_too_large_commits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     handled: list[str] = []
     deltas: list[str] = []
@@ -59,9 +46,11 @@ def test_stateless_single_and_merged_permanent_input_too_large_commits(
         handled.append(rec.reply)
         return ()
 
-    mod_a = _reg(monkeypatch, "sl_perm_a", Plugin(lambda c: "PRE_A", _prompt, _handle))
-    mod_b = _reg(
-        monkeypatch, "sl_perm_b", Plugin(lambda c: "PRE_B", lambda c: "ASK_B", _handle)
+    mod_a = plugin.register(
+        Plugin(lambda c: "PRE_A", _prompt, _handle), name="sl_perm_a"
+    )
+    mod_b = plugin.register(
+        Plugin(lambda c: "PRE_B", lambda c: "ASK_B", _handle), name="sl_perm_b"
     )
 
     def _next_outcome(*_a: Any) -> SimpleNamespace:
@@ -69,8 +58,7 @@ def test_stateless_single_and_merged_permanent_input_too_large_commits(
         return make_result(status=st, error_kind=ek, reply=rep)
 
     monkeypatch.setattr(_agent, "run_once", fake_run_once(_next_outcome))
-    tx = tmp_path / "tx.jsonl"
-    tx.write_text(_jsonl("L1") + _jsonl("L2"), encoding="utf-8")
+    tx = tree.write_transcript("tx.jsonl", ["L1", "L2"])
 
     conf = helper_conf(
         {"a": mod_a},
@@ -80,7 +68,7 @@ def test_stateless_single_and_merged_permanent_input_too_large_commits(
         stateless=True,
     )
     h_cfg = conf["helper"]
-    root = tmp_path / "state" / "agentkit-helper" / "7065726d" / "batch"
+    root = tree.state_root / "7065726d" / "batch"
     (root / "queue").mkdir(parents=True)
 
     def _enq(target: Path, name: str) -> None:
@@ -97,19 +85,19 @@ def test_stateless_single_and_merged_permanent_input_too_large_commits(
     assert st1["mark"]["committed_line"] == 2
     assert st1["mark"]["ran_at"] > 0
 
-    tx.write_text(tx.read_text("utf-8") + _jsonl("L3"), encoding="utf-8")
+    tree.append_transcript(tx, ["L3"])
     _enq(root, "2.json")
     assert _cli.batch(root, conf) is True
     assert deltas[-1] == "User: L3"
     assert handled == ["ok-after-oversize"]
 
-    tx.write_text(tx.read_text("utf-8") + _jsonl("L4"), encoding="utf-8")
+    tree.append_transcript(tx, ["L4"])
     _enq(root, "3.json")
     assert _cli.batch(root, conf) is False
     assert [p.name for p in (root / "queue").glob("*.json")] == ["3.json"]
     assert Root(root).load()["retry_at"] > 0
 
-    r_m = tmp_path / "state" / "agentkit-helper" / "6d706572" / "batch"
+    r_m = tree.state_root / "6d706572" / "batch"
     (r_m / "queue").mkdir(parents=True)
     _enq(r_m, "1.json")
     merged_conf = {
@@ -126,29 +114,27 @@ def test_stateless_single_and_merged_permanent_input_too_large_commits(
 
 
 def test_stateless_multi_plugin_merge_and_error_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     calls: list[dict[str, Any]] = []
     handled_a: list[str] = []
     handled_b: list[str] = []
 
-    mod_a = _reg(
-        monkeypatch,
-        "sl_merge_a",
+    mod_a = plugin.register(
         Plugin(
             lambda c: "PRE_A",
             lambda c: "ASK_A",
             lambda c, r: (handled_a.append(r.reply), ())[1],
         ),
+        name="sl_merge_a",
     )
-    mod_b = _reg(
-        monkeypatch,
-        "sl_merge_b",
+    mod_b = plugin.register(
         Plugin(
             lambda c: "PRE_B",
             lambda c: "ASK_B",
             lambda c, r: (handled_b.append(r.reply), ())[1],
         ),
+        name="sl_merge_b",
     )
 
     monkeypatch.setattr(
@@ -169,15 +155,14 @@ def test_stateless_multi_plugin_merge_and_error_paths(
     assert handled_a == ["out-a"] and handled_b == ["out-b"]
 
     # Invalid requests() return value retains with clear_crashes=False (crash count stays).
-    bad_mod = _reg(
-        monkeypatch,
-        "sl_bad_reqs",
+    bad_mod = plugin.register(
         Plugin(
             preamble=lambda c: "",
             prompt=lambda c: None,
             handle=lambda c, r: (),
             requests=lambda c: "not-a-sequence-of-items",  # type: ignore[return-value]
         ),
+        name="sl_bad_reqs",
     )
     r_bad = tmp_path / "state" / "agentkit-helper" / "626164" / "batch"
     (r_bad / "queue").mkdir(parents=True)
@@ -191,15 +176,14 @@ def test_stateless_multi_plugin_merge_and_error_paths(
 
     # Stateful helper ignores requests() and uses prompt() + open_session.
     sf_called: list[str] = []
-    sf_mod = _reg(
-        monkeypatch,
-        "sf_ignores_reqs",
+    sf_mod = plugin.register(
         Plugin(
             preamble=lambda c: "pre",
             prompt=lambda c: "from-prompt",
             handle=lambda c, r: (sf_called.append(r.reply), ())[1],
             requests=lambda c: (_ for _ in ()).throw(AssertionError("should not call")),
         ),
+        name="sf_ignores_reqs",
     )
     monkeypatch.setattr(
         _agent,

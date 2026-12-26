@@ -16,12 +16,6 @@ import pytest
 from agentkit.helper import _agent, _cli, _config
 
 
-def _make_script(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o755)
-    return path
-
-
 class _FakeSession:
     def __init__(
         self,
@@ -43,8 +37,9 @@ class _FakeSession:
 
 
 def test_duck_typed_zero_import_plugin_runs_end_to_end(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tree: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    tmp_path = tree.tmp
     mod_name = "duck_sentinel_plugin"
     plugin_src = textwrap.dedent("""\
         from collections.abc import Callable, Sequence
@@ -102,8 +97,8 @@ def test_duck_typed_zero_import_plugin_runs_end_to_end(
     importlib.invalidate_caches()
 
     inbox_log = tmp_path / "inbox.jsonl"
-    inbox_script = _make_script(
-        tmp_path / "inbox.py",
+    inbox_script = tree.make_script(
+        "inbox.py",
         f"import json, sys\n"
         f"rec = {{'argv': sys.argv[1:], 'body': sys.stdin.read()}}\n"
         f"open({str(inbox_log)!r}, 'a').write(json.dumps(rec) + '\\n')\n"

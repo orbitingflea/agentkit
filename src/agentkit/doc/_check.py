@@ -385,7 +385,10 @@ def _check_size(repo: RepoConfig, root: Path, rel_path: str) -> list[CheckIssue]
     if name == "log.md":
         return []
     limit = repo.max_index_bytes if name == "index.md" else repo.max_page_bytes
-    size = (root / rel_path).stat().st_size
+    try:
+        size = (root / rel_path).stat().st_size
+    except OSError as exc:
+        return [CheckIssue(rel_path, "unreadable_file", f"cannot stat page: {exc}")]
     if size <= limit:
         return []
     message = f"{size} bytes exceeds the {limit}-byte limit; split or shorten it"
@@ -398,7 +401,10 @@ def check_repo(repo: RepoConfig) -> RepoCheckResult:
     files = list_markdown_files(repo)
     issues: list[CheckIssue] = []
     for rel in files:
-        issues.extend(_check_size(repo, root, rel))
+        size_issues = _check_size(repo, root, rel)
+        issues.extend(size_issues)
+        if any(issue.code == "unreadable_file" for issue in size_issues):
+            continue
         issues.extend(check_page(root, rel))
     return RepoCheckResult(
         repo=repo.name,

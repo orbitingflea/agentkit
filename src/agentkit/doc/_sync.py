@@ -40,6 +40,8 @@ def _anonymous_url(remote: str) -> str | None:
         return remote.rstrip("/")
     if scheme == "ssh":
         parts = urllib.parse.urlsplit(remote)
+        if not parts.hostname:
+            raise DocError(f"remote must include a host: {remote}")
         return f"https://{parts.hostname}{parts.path.rstrip('/')}"
     raise DocError(f"unsupported remote scheme {scheme!r}")
 
@@ -75,19 +77,20 @@ def _list_remote_branch(root: Path, remote: str, branch: str) -> str | None:
     return listing[0] if listing else None
 
 
-def _fetch_remote_branch(root: Path, remote: str, branch: str) -> None:
-    """Fetch the remote branch without tags."""
+def _fetch_remote_branch(root: Path, remote: str, branch: str) -> str:
+    """Fetch the remote branch without tags and return its fetched commit SHA."""
     ref = f"refs/heads/{branch}"
     _run_git(root, ["fetch", "--quiet", "--no-tags", remote, ref])
+    return _run_git(
+        root, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"]
+    ).stdout.strip()
 
 
 def fetch_branch(root: Path, remote: str, branch: str) -> str | None:
     """Fetch the remote branch and return its commit SHA, or None when it is absent."""
-    remote_sha = _list_remote_branch(root, remote, branch)
-    if remote_sha is None:
+    if _list_remote_branch(root, remote, branch) is None:
         return None
-    _fetch_remote_branch(root, remote, branch)
-    return remote_sha
+    return _fetch_remote_branch(root, remote, branch)
 
 
 def _scan_secrets(root: Path, *args: str) -> None:
@@ -187,7 +190,9 @@ def sync_repo(repo: RepoConfig) -> SyncResult:
     if remote_sha == head:
         return SyncResult(repo.name, "up_to_date", head)
     if remote_sha is not None:
-        _fetch_remote_branch(root, repo.remote, repo.branch)
+        remote_sha = _fetch_remote_branch(root, repo.remote, repo.branch)
+        if remote_sha == head:
+            return SyncResult(repo.name, "up_to_date", head)
         head = _merge_remote(root, head, remote_sha)
         if head == remote_sha:
             return SyncResult(repo.name, "up_to_date", head)

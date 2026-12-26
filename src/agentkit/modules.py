@@ -22,10 +22,29 @@ BACKGROUND_COMMANDS = {
 }
 
 
+_GLOBAL_VALUE_FLAGS = {
+    "doc": frozenset({"--config", "--state-dir"}),
+}
+
+
+def _subcommand(name: str, args: Sequence[str]) -> str | None:
+    value_flags = _GLOBAL_VALUE_FLAGS.get(name, ())
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg in value_flags:
+            idx += 2
+            continue
+        if any(arg.startswith(f"{flag}=") for flag in value_flags):
+            idx += 1
+            continue
+        return arg
+    return None
+
+
 def is_background_command(name: str, args: Sequence[str]) -> bool:
     return (
-        bool(args)
-        and args[0] in BACKGROUND_COMMANDS.get(name, ())
+        _subcommand(name, args) in BACKGROUND_COMMANDS.get(name, ())
         and "-h" not in args
         and "--help" not in args
     )

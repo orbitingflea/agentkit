@@ -133,6 +133,20 @@ def _is_hidden(rel: str, subdir: str) -> bool:
     return any(part.startswith(".") for part in parts)
 
 
+def _is_in_tree_markdown(root: Path, path: Path) -> bool:
+    if not path.is_symlink():
+        return path.is_file()
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    return (
+        resolved.is_relative_to(root)
+        and resolved.name.endswith(".md")
+        and resolved.is_file()
+    )
+
+
 def list_markdown_files(repo: RepoConfig) -> tuple[str, ...]:
     """Return sorted repository-relative paths of the documentation tree's pages."""
     root, subdir, pathspec = _doc_tree(repo)
@@ -144,7 +158,7 @@ def list_markdown_files(repo: RepoConfig) -> tuple[str, ...]:
     for rel in proc.stdout.split("\0"):
         if not rel.endswith(".md") or _is_hidden(rel, subdir):
             continue
-        if (root / rel).is_file():
+        if _is_in_tree_markdown(root, root / rel):
             paths.add(rel)
     return tuple(sorted(paths))
 
@@ -316,7 +330,9 @@ def _is_folder_ignored(root: Path, resolved: str, ignore: tuple[str, ...]) -> bo
     if (
         resolved != "."
         and _run_git(
-            root, ["check-ignore", "-q", "--", f"{resolved}/"], check=False
+            root,
+            ["check-ignore", "-q", "--no-index", "--", f"{resolved}/"],
+            check=False,
         ).returncode
         == 0
     ):

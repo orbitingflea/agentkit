@@ -49,15 +49,6 @@ def _queue_one(
     return root
 
 
-def _read_telemetry(state_root: Path) -> list[dict[str, Any]]:
-    return [
-        json.loads(line)
-        for p in sorted(state_root.glob("concurrency-*.jsonl"))
-        for line in p.read_text("utf-8").splitlines()
-        if line
-    ]
-
-
 def _setup_subproc_fixture(
     tmp_path: Path, *, max_concurrency: int, sleep_s: float = 0.18
 ) -> tuple[Path, Path, dict[str, str]]:
@@ -151,10 +142,10 @@ def _setup_subproc_fixture(
 
 
 def test_real_subprocesses_enforce_concurrency_cap_and_log_wait(
-    tmp_path: Path,
+    tree: Any,
 ) -> None:
     state_root, trace_path, env = _setup_subproc_fixture(
-        tmp_path, max_concurrency=2, sleep_s=0.35
+        tree.tmp, max_concurrency=2, sleep_s=0.35
     )
     roots = [_queue_one(state_root, f"sess-{i}") for i in range(6)]
     procs = [
@@ -176,7 +167,7 @@ def test_real_subprocesses_enforce_concurrency_cap_and_log_wait(
         peak = max(peak, active)
     assert peak == 2
 
-    rows = _read_telemetry(state_root)
+    rows = tree.read_telemetry(state_root)
     assert len(rows) == 6
     assert all(0 <= r["slot"] < 2 and r["max_concurrency"] == 2 for r in rows)
     assert any(r["slot_wait_ms"] > 0 for r in rows)
@@ -220,7 +211,8 @@ def test_sigkill_of_polling_waiter_leaves_state_and_queue_untouched(
     assert Root(root).load()["crashes"] == {}
 
 
-def test_sigkill_of_slot_holder_unblocks_waiter_immediately(tmp_path: Path) -> None:
+def test_sigkill_of_slot_holder_unblocks_waiter_immediately(tree: Any) -> None:
+    tmp_path = tree.tmp
     state_root, _trace_path, env = _setup_subproc_fixture(
         tmp_path, max_concurrency=1, sleep_s=10.0
     )
@@ -250,7 +242,7 @@ def test_sigkill_of_slot_holder_unblocks_waiter_immediately(tmp_path: Path) -> N
     assert p_hold.wait(timeout=5) == -signal.SIGKILL
     assert p_wait.wait(timeout=5) == 0
     assert list((r_wait / "queue").glob("*.json")) == []
-    rows = _read_telemetry(state_root)
+    rows = tree.read_telemetry(state_root)
     assert [r["session"] for r in rows] == ["s-next"]
     assert rows[0]["slot"] == 0
     assert not (tmp_path / "spawn.log").exists()

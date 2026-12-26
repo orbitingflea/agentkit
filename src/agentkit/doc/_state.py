@@ -5,14 +5,13 @@ from __future__ import annotations
 import datetime
 import fcntl
 import json
-import os
-import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Any, TypeVar
 
+from agentkit._slots import atomic_write_bytes
 from agentkit.doc._config import DocError
 
 STATE_VERSION = 1
@@ -149,21 +148,14 @@ def _mutate(state_dir: Path, fn: Callable[[dict[str, dict[str, Any]]], _T]) -> _
                 )
                 + "\n"
             )
-            tmp_path: Path | None = None
             try:
-                fd, tmp = tempfile.mkstemp(
-                    prefix=".state-", suffix=".tmp", dir=str(state_dir)
+                atomic_write_bytes(
+                    state_path,
+                    payload.encode("utf-8"),
+                    prefix=".state-",
+                    mode=0o600,
                 )
-                tmp_path = Path(tmp)
-                os.fchmod(fd, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(payload)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(tmp_path, state_path)
             except OSError as exc:
-                if tmp_path is not None:
-                    tmp_path.unlink(missing_ok=True)
                 raise DocError(f"cannot write state file {state_path}: {exc}") from exc
             return result
         finally:

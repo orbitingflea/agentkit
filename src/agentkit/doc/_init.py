@@ -55,7 +55,11 @@ def _populate(repo: RepoConfig, root: Path) -> Literal["created", "cloned"]:
 
 
 def _link_folder(root: Path, link: Path, folder: str) -> None:
-    (root / normalize_folder(folder)).mkdir(parents=True, exist_ok=True)
+    normalized = normalize_folder(folder)
+    candidate = (root / normalized).resolve(strict=False)
+    if not candidate.is_relative_to(root):
+        raise DocError(f"folder {normalized!r} escapes {root}")
+    candidate.mkdir(parents=True, exist_ok=True)
     target = root / _resolve_folder(root, folder)
     if link.is_symlink() and link.resolve() == target:
         return
@@ -73,7 +77,11 @@ def init_repo(repo: RepoConfig) -> InitResult:
         status = "existing" if head_sha(root) else _populate(repo, root)
         for link, folder in repo.links:
             _link_folder(root, link, folder)
-        if repo.remote and fetch_branch(root, repo.remote, repo.branch) is None:
+        if (
+            repo.remote
+            and status != "cloned"
+            and fetch_branch(root, repo.remote, repo.branch) is None
+        ):
             sync_repo(repo)
     except OSError as exc:
         raise DocError(f"cannot initialize {repo.name!r}: {exc}") from exc

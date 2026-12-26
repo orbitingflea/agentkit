@@ -5,26 +5,17 @@ from __future__ import annotations
 import json
 import math
 import random
-import sys
 import time
 import tomllib
-import types
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from agentkit.helper import Plugin, _agent, _cli, _launch
+from agentkit.helper import Plugin, _agent, _cli, _config, _launch
 from agentkit.helper._root import Root
 from tests.helper._support import fake_open_session, helper_conf
-
-
-def _reg(monkeypatch: pytest.MonkeyPatch, name: str, plugin: Any) -> str:
-    mod: Any = types.ModuleType(name)
-    mod.PLUGIN = plugin
-    monkeypatch.setitem(sys.modules, name, mod)
-    return name
 
 
 def _ev(sid: str = "s-dist", **extra: Any) -> dict[str, Any]:
@@ -104,15 +95,14 @@ def test_parse_and_sample_launch_distribution_weights_and_validation() -> None:
 
 
 def test_legacy_and_corrupted_talk_launch_and_invalid_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
     clock = [1_000_000.0]
     monkeypatch.setattr(time, "time", lambda: clock[0])
 
-    mod = _reg(
-        monkeypatch,
-        "dist_legacy_mod",
+    mod = plugin.register(
         Plugin(lambda c: "pre", lambda c: "go", lambda c, r: ()),
+        name="dist_legacy_mod",
     )
     opened: list[tuple[str | None, dict[str, Any]]] = []
     monkeypatch.setattr(
@@ -169,3 +159,28 @@ def test_legacy_and_corrupted_talk_launch_and_invalid_config(
     conf_bad = helper_conf({"p": mod}, helper="broken", launch=[])
     assert _cli.batch(r_bad, conf_bad) is False
     assert Root(r_bad).load()["retry_at"] > 0
+
+
+def test_allow_read_files_and_sanitize_prompt() -> None:
+    assert _config.allow_read_files({"workspace": "empty"}) is False
+    assert _config.allow_read_files({"workspace": "empty", "read_files": True}) is False
+    assert _config.allow_read_files({"workspace": "transcript"}) is True
+    assert (
+        _config.allow_read_files({"workspace": "transcript", "read_files": True})
+        is True
+    )
+    assert (
+        _config.allow_read_files({"workspace": "transcript", "read_files": False})
+        is False
+    )
+    for bad in ("true", 1, 0, None, []):
+        assert (
+            _config.allow_read_files({"workspace": "transcript", "read_files": bad})
+            is False
+        )
+
+    assert (
+        _agent.sanitize_prompt("ok \x00 \ud800 \udfff café")
+        == "ok \ufffd \ufffd \ufffd café"
+    )
+    assert _agent.sanitize_prompt("plain text\nline 2") == "plain text\nline 2"
