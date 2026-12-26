@@ -27,7 +27,6 @@ from agentkit.memory._selector_snapshot import (
 from agentkit.memory._session_state import (
     PendingPost,
     SessionDelivery,
-    _conflict_pools,
     _load_entry,
     _locked_session,
     _validate_session_id,
@@ -159,10 +158,15 @@ def format_read_freshness(
 def _post_available(post: PendingPost, loaded_pools: Collection[Pool]) -> bool:
     if post.items:
         return all(pool_for_item_id(item["id"]) in loaded_pools for item in post.items)
-    return all(
-        _conflict_pools(group_key).issubset(loaded_pools)
-        for group_key in post.seen_conflicts
-    )
+    for group_key in post.seen_conflicts:
+        if not group_key.startswith("conflict:"):
+            continue
+        for member in group_key.removeprefix("conflict:").split(","):
+            if member.startswith("s-") and Pool.SYNCED not in loaded_pools:
+                return False
+            if member.startswith("l-") and Pool.LOCAL not in loaded_pools:
+                return False
+    return True
 
 
 def replay_session(
@@ -177,8 +181,8 @@ def replay_session(
     """Run 3-tier conflict-aware `PostCompact` replay and update session state.
 
     The replay shows the cards of all unsent posts from readable pools and removes
-    them from the plan. Cards from unavailable pools stay in session state until
-    their pool is readable again, and overflow cards become new unsent posts.
+    them from the plan. Unsent posts from unavailable pools stay pending, and
+    overflow cards become new unsent posts.
     """
     _validate_session_id(session)
     layout = StoreLayout(synced=synced, local=local)
@@ -224,11 +228,7 @@ def replay_session(
             read_map=state.read,
             host_config=host_config,
         )
-        state.reset_after_replay(
-            plan.replayed_items,
-            plan.replayed_conflicts,
-            loaded_pools=loaded_pools,
-        )
+        state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
         if plan.overflow:
             prev = state.delivery
             kept_posts = list(prev.posts) if prev is not None else []

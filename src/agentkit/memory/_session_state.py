@@ -10,7 +10,7 @@ import json
 import math
 import os
 import shlex
-from collections.abc import Collection, Generator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,7 +26,7 @@ from agentkit.memory import (
     SessionContext,
     ValidationError,
 )
-from agentkit.memory._ids import item_sort_key, pool_for_item_id
+from agentkit.memory._ids import item_sort_key
 from agentkit.memory._locks import (
     atomic_write_json,
     ensure_safe_dir,
@@ -232,56 +232,22 @@ class _SessionState:
         self,
         replayed_items: Sequence[Any] = (),
         replayed_conflicts: Mapping[str, str] = {},
-        *,
-        loaded_pools: Collection[Pool] = (Pool.SYNCED, Pool.LOCAL),
     ) -> None:
-        """Reset transient session state for replayed pools after `PostCompact` replay."""
-        available = frozenset(loaded_pools)
-        self.read = {
-            k: v for k, v in self.read.items() if pool_for_item_id(k) not in available
-        }
-        kept_injected = {
-            k: v
-            for k, v in self.injected.items()
-            if pool_for_item_id(k) not in available
-        }
-        kept_conflicts = {
-            k: v
-            for k, v in self.seen_conflicts.items()
-            if not _conflict_pools(k).issubset(available)
-        }
-        start_seq = _next_injected_seq(kept_injected)
+        """Reset transient session state after `PostCompact` replay."""
+        self.read.clear()
         self.injected = {
-            **kept_injected,
-            **{
-                m.id: {
-                    "round": self.round,
-                    "line_hash": m.line_hash,
-                    "grade": m.grade,
-                    "seq": idx,
-                }
-                for idx, m in enumerate(replayed_items, start=start_seq)
-            },
+            m.id: {
+                "round": self.round,
+                "line_hash": m.line_hash,
+                "grade": m.grade,
+                "seq": idx,
+            }
+            for idx, m in enumerate(replayed_items, start=1)
         }
         self.seen_conflicts = {
-            **kept_conflicts,
-            **{
-                k: {"state_hash": h, "round": self.round}
-                for k, h in replayed_conflicts.items()
-            },
+            k: {"state_hash": h, "round": self.round}
+            for k, h in replayed_conflicts.items()
         }
-
-
-def _conflict_pools(group_key: str) -> frozenset[Pool]:
-    if not group_key.startswith("conflict:"):
-        return frozenset()
-    pools: set[Pool] = set()
-    for member in group_key.removeprefix("conflict:").split(","):
-        if member.startswith("s-"):
-            pools.add(Pool.SYNCED)
-        elif member.startswith("l-"):
-            pools.add(Pool.LOCAL)
-    return frozenset(pools)
 
 
 def _clamp_grade(value: object) -> int:
