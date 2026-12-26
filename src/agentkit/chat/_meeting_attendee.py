@@ -10,6 +10,7 @@ import urllib.request
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from agentkit.chat._t3_client import NO_REDIRECT_OPENER, validate_http_url
@@ -21,11 +22,13 @@ __all__ = [
     "ENV_MEETING_SECRET",
     "ENV_MEETING_SOCKET",
     "ENV_T3_TOKEN",
+    "ENV_ZOOM_SECRET_TOKEN",
     "AttendeeClient",
     "AttendeeError",
     "ListenAddress",
     "MeetingPlatform",
     "detect_meeting_platform",
+    "parse_utc_timestamp",
 ]
 
 MeetingPlatform = Literal["zoom", "google_meet"]
@@ -35,6 +38,7 @@ ENV_MEETING_CONFIG = "AGENTKIT_CHAT_MEETING_CONFIG"
 ENV_MEETING_SECRET = "AGENTKIT_CHAT_MEETING_SECRET"
 ENV_MEETING_SOCKET = "AGENTKIT_CHAT_MEETING_SOCKET"
 ENV_T3_TOKEN = "AGENTKIT_CHAT_T3_TOKEN"
+ENV_ZOOM_SECRET_TOKEN = "AGENTKIT_CHAT_ZOOM_SECRET_TOKEN"
 
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _WEBHOOK_TRIGGERS = (
@@ -76,6 +80,19 @@ def detect_meeting_platform(url: str) -> MeetingPlatform:
     raise ValueError(
         f"unsupported meeting URL host {host!r}; expected zoom.us or meet.google.com"
     )
+
+
+def parse_utc_timestamp(value: object) -> datetime | None:
+    """Parse an ISO-8601 timestamp string into a UTC `datetime`, or return `None`."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 class AttendeeClient:
@@ -201,3 +218,84 @@ class AttendeeClient:
             if not (following := page.get("next")):
                 return names
             action = f"participants?{urllib.parse.urlsplit(following).query}"
+
+    def create_zoom_oauth_connection(
+        self, *, authorization_code: str, redirect_uri: str
+    ) -> dict[str, Any]:
+        """Exchange a Zoom OAuth code and store an on-behalf-of connection in Attendee."""
+        return self._request(
+            "POST",
+            "/api/v1/zoom_oauth_connections",
+            {
+                "authorization_code": authorization_code,
+                "redirect_uri": redirect_uri,
+                "is_local_recording_token_supported": False,
+                "is_onbehalf_token_supported": True,
+            },
+        )
+
+    def delete_zoom_oauth_connections(
+        self,
+        *,
+        user_id: str | None = None,
+        account_id: str | None = None,
+        created_before: datetime | None = None,
+    ) -> list[str]:
+        """Delete Attendee Zoom OAuth connections matching `user_id` or `account_id`."""
+        uid = user_id.strip() if isinstance(user_id, str) else ""
+        aid = account_id.strip() if isinstance(account_id, str) else ""
+        if not uid and not aid:
+            return []
+        cutoff = (
+            created_before.astimezone(UTC)
+            if created_before is not None and created_before.tzinfo is not None
+            else (
+                created_before.replace(tzinfo=UTC)
+                if created_before is not None
+                else None
+            )
+        )
+        to_delete: list[str] = []
+        path = "/api/v1/zoom_oauth_connections"
+        seen_paths: set[str] = set()
+        while path not in seen_paths:
+            seen_paths.add(path)
+            page = self._request("GET", path)
+            for conn in page.get("results") or ():
+                if not isinstance(conn, dict):
+                    continue
+                match_user = bool(uid) and conn.get("user_id") == uid
+                match_account = (
+                    (not uid) and bool(aid) and conn.get("account_id") == aid
+                )
+                conn_id = conn.get("id")
+                if not (
+                    (match_user or match_account)
+                    and isinstance(conn_id, str)
+                    and conn_id
+                    and conn_id not in to_delete
+                ):
+                    continue
+                if cutoff is not None:
+                    created_at = parse_utc_timestamp(conn.get("created_at"))
+                    if created_at is not None and created_at > cutoff:
+                        continue
+                to_delete.append(conn_id)
+            following = page.get("next")
+            if not isinstance(following, str) or not following:
+                break
+            query = urllib.parse.urlsplit(following).query
+            if not query:
+                break
+            path = f"/api/v1/zoom_oauth_connections?{query}"
+        deleted: list[str] = []
+        for conn_id in to_delete:
+            quoted = urllib.parse.quote(conn_id, safe="")
+            try:
+                self._request("DELETE", f"/api/v1/zoom_oauth_connections/{quoted}")
+            except AttendeeError as exc:
+                if exc.status == 404:
+                    continue
+                raise
+            deleted.append(conn_id)
+        return deleted

@@ -36,10 +36,15 @@ from agentkit.chat._meeting_attendee import (
     ENV_MEETING_SECRET,
     ENV_MEETING_SOCKET,
     ENV_T3_TOKEN,
+    ENV_ZOOM_SECRET_TOKEN,
     AttendeeClient,
     ListenAddress,
 )
 from agentkit.chat._meeting_server import MeetingReceiverServer, append_query_token
+from agentkit.chat._meeting_zoom_oauth import (
+    DEFAULT_ZOOM_DEAUTHORIZE_PATH,
+    ZoomOAuthCallbacks,
+)
 from agentkit.chat._prompts import meeting_reply_hint, meeting_system_prompt
 from agentkit.chat._rpc import IPCError, send_command
 from agentkit.chat._t3_client import validate_http_url
@@ -66,6 +71,7 @@ _TOP_KEYS = frozenset(
         "webhook_listen",
         "websocket_listen",
         "zoom_oauth_connection_user_id",
+        "zoom_oauth_redirect_uri",
         "use_t3_turn_endpoint",
         "max_message_chars",
         "voice",
@@ -91,6 +97,7 @@ class MeetingConfig:
     webhook_listen: ListenAddress
     websocket_listen: ListenAddress
     zoom_oauth_connection_user_id: str | None
+    zoom_oauth_redirect_uri: str | None
     use_t3_turn_endpoint: bool
     max_message_chars: int
     voice: VoiceSegmenterConfig
@@ -172,6 +179,21 @@ def load_config(path: str | Path) -> MeetingConfig:
                 "config.zoom_oauth_connection_user_id must be a non-empty string or null"
             )
         zoom_user = zoom_user.strip()
+    zoom_redirect = data.get("zoom_oauth_redirect_uri")
+    if zoom_redirect is not None:
+        zoom_redirect = _callback_url(
+            data, "zoom_oauth_redirect_uri", ("http", "https")
+        )
+        redirect_path = urllib.parse.urlsplit(zoom_redirect).path
+        if not redirect_path or redirect_path in (
+            "/",
+            "/healthz",
+            DEFAULT_ZOOM_DEAUTHORIZE_PATH,
+            urllib.parse.urlsplit(webhook_url).path,
+        ):
+            raise ValueError(
+                "config.zoom_oauth_redirect_uri must have a distinct non-root path"
+            )
     use_endpoint = opt_bool(data, "use_t3_turn_endpoint")
     max_chars = positive_int(
         data.get("max_message_chars", DEFAULT_MAX_CHAT_CHARS),
@@ -198,6 +220,7 @@ def load_config(path: str | Path) -> MeetingConfig:
         webhook_listen=webhook_listen,
         websocket_listen=websocket_listen,
         zoom_oauth_connection_user_id=zoom_user,
+        zoom_oauth_redirect_uri=zoom_redirect,
         use_t3_turn_endpoint=use_endpoint,
         max_message_chars=max_chars,
         voice=voice,
@@ -341,10 +364,19 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
     if not api_key:
         return _fail(f"{ENV_ATTENDEE_API_KEY} must be set")
     secret = os.environ.get(ENV_MEETING_SECRET, "").strip() or secrets.token_urlsafe(32)
+    zoom_secret = os.environ.get(ENV_ZOOM_SECRET_TOKEN, "").strip() or None
     turn_endpoint_fn: TurnEndpointFn | None = None
     start_logging()
     try:
         cfg = load_config(config_path)
+        if (
+            zoom_secret
+            and urllib.parse.urlsplit(cfg.webhook_url).path
+            == DEFAULT_ZOOM_DEAUTHORIZE_PATH
+        ):
+            raise ValueError(
+                f"config.webhook_url must not use {DEFAULT_ZOOM_DEAUTHORIZE_PATH}"
+            )
         sys_prompt = meeting_system_prompt(cfg.socket_path)
         runtime = T3Runtime(
             **cfg.t3code,
@@ -354,8 +386,9 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
         )
         if cfg.use_t3_turn_endpoint:
             turn_endpoint_fn = _prepare_turn_endpoint(runtime)
+        attendee = AttendeeClient(base_url=cfg.attendee_url, api_key=api_key)
         adapter = MeetingAdapter(
-            client=AttendeeClient(base_url=cfg.attendee_url, api_key=api_key),
+            client=attendee,
             webhook_url=append_query_token(cfg.webhook_url, secret),
             websocket_url=append_query_token(cfg.websocket_url, secret),
             project=cfg.project,
@@ -364,6 +397,15 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
             max_message_chars=cfg.max_message_chars,
             voice_config=cfg.voice,
             turn_endpoint_fn=turn_endpoint_fn,
+        )
+        zoom_oauth = (
+            ZoomOAuthCallbacks(
+                client=attendee,
+                redirect_uri=cfg.zoom_oauth_redirect_uri,
+                secret_token=zoom_secret,
+            )
+            if cfg.zoom_oauth_redirect_uri or zoom_secret
+            else None
         )
     except (OSError, TypeError, ValueError) as exc:
         return _fail(exc)
@@ -394,6 +436,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
                 on_audio_frame=adapter.handle_audio_frame,
                 on_tick=adapter.tick,
                 on_control=adapter.handle_control_command,
+                zoom_oauth=zoom_oauth,
             )
         )
         try:
