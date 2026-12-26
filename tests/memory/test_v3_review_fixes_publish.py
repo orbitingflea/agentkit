@@ -539,7 +539,7 @@ def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path
         encoding="utf-8",
     )
 
-    seen_calls: list[tuple[dict[str, bytes], bool, frozenset[str] | None]] = []
+    seen_calls: list[tuple[bool, frozenset[str] | None]] = []
     real_lint = _publish_gates.lint_virtual_pool
 
     def _spy_lint(
@@ -547,7 +547,6 @@ def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path
     ):
         seen_calls.append(
             (
-                dict(files),
                 allow_legacy_sources,
                 (
                     None
@@ -577,9 +576,7 @@ def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path
         as_of="2026-12-13",
     )
     assert res.status == "applied"
-    assert len(seen_calls) == 1
-    assert seen_calls[0][1] is False
-    assert seen_calls[0][2] == frozenset({f"v3/items/{s_new}.md"})
+    assert seen_calls == [(False, frozenset({f"v3/items/{s_new}.md"}))]
 
     # (b) Newly introduced legacy item is still blocked.
     seen_calls.clear()
@@ -615,8 +612,10 @@ def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path
             FileOp(rel_path=legacy_rel, content=edited_legacy),
             allow_legacy_sources=False,
         )
-    assert len(seen_calls) == 2
-    assert seen_calls[0][2] == frozenset({legacy_rel})
+    assert seen_calls == [
+        (False, frozenset({legacy_rel})),
+        (False, frozenset({legacy_rel})),
+    ]
 
     # (c) Pre-existing non-legacy lint issues alongside untouched legacy items still subtract accurately.
     broken_rel = f"v3/items/{S2}.md"
