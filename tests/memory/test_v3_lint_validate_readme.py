@@ -5,8 +5,10 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import itertools
 import json
 import os
+import re
 from collections.abc import Generator
 from pathlib import Path
 
@@ -27,9 +29,15 @@ from agentkit.memory import (
 )
 from agentkit.memory._cli import main as cli_main
 from agentkit.memory._extract_validate import _validate_single_draft
+from agentkit.memory._ids import LOCAL_ITEM_REF_RE, extract_local_item_id_refs
 from agentkit.memory._journal import committed_tx_path
-from agentkit.memory._lint import lint_virtual_pool, snapshot_pool_v3_files
+from agentkit.memory._lint import (
+    _DEFAULT_FORBIDDEN_PATTERNS,
+    lint_virtual_pool,
+    snapshot_pool_v3_files,
+)
 from agentkit.memory._transcript_window import TranscriptWindow, build_next_window
+from agentkit.memory._types import _CROCKFORD_ID_BODY
 
 S1 = "s-03k9ma10001"
 L1 = "l-03k9ma10001"
@@ -362,3 +370,132 @@ def test_lint_store_verifies_store_inside_read_lock_after_journal_recovery(
 
     assert lint_store(synced, None, state_dir=state).ok
     assert observed_depths == [1]
+
+
+def test_literal_first_h5_regexes_match_reference_semantics() -> None:
+    ref_home = re.compile(
+        r"(?:(?<=\s)|^|[`\"'(:]|(?i:file://(?:localhost)?))(?:/Users/|/home/|~/)[^\s`\"')]+"
+    )
+    ref_win = re.compile(r"[A-Za-z]:\\Users\\[^\s`\"')]+")
+    ref_local = re.compile(rf"\bl-{_CROCKFORD_ID_BODY}\b")
+
+    (home_pat, home_desc), (win_pat, win_desc) = _DEFAULT_FORBIDDEN_PATTERNS
+    assert home_desc == "machine-local home path"
+    assert win_desc == "Windows user profile path"
+
+    ws = (" ", "\t", "\n", "\r", "\u00a0", "\u2003", "\u2028", "\u3000", "\x85")
+    home_prefixes = (
+        "",
+        *ws,
+        "`",
+        '"',
+        "'",
+        "(",
+        ":",
+        "file://",
+        "FILE://",
+        "FiLe://",
+        "f\u0131le://",
+        "file://localhost",
+        "FILE://LOCALHOST",
+        "File://LocalHost",
+        "file://localho\u017ft",
+        "legacy:file://",
+        "legacy:file://localhost",
+        "xfile://",
+        "http://",
+        "http://localhost",
+        "https://example.com",
+        "file://localhosts",
+        "a",
+        "0",
+        "_",
+        "/",
+        ")",
+        "foo\n",
+        "foo\u00a0",
+    )
+    home_roots = (
+        "/Users/",
+        "/users/",
+        "/USERS/",
+        "/home/",
+        "/Home/",
+        "/HOME/",
+        "~/",
+        "/etc/",
+    )
+    tails = ("", "a", "alice/x.md", "a)", "a`", " ", "\u00a0", "\n", ")", "`", '"', "'")
+    for p, r, t in itertools.product(home_prefixes, home_roots, tails):
+        text = p + r + t
+        assert bool(home_pat.search(text)) is bool(ref_home.search(text)), repr(text)
+
+    win_prefixes = (
+        "",
+        " ",
+        "\u00a0",
+        "A",
+        "z",
+        "C",
+        "c",
+        "0",
+        "_",
+        "Ä",
+        "é",
+        "(C",
+        "`d",
+        "\\C",
+        "file://C",
+    )
+    win_mids = (":\\Users\\", ":\\users\\", ":\\USERS\\", ":/Users/", "\\Users\\")
+    for p, m, t in itertools.product(win_prefixes, win_mids, tails):
+        text = p + m + t
+        assert bool(win_pat.search(text)) is bool(ref_win.search(text)), repr(text)
+
+    local_prefixes = ("", *ws, "-", "`", "(", ":", "/", "a", "0", "_", "é", "α", "x-")
+    local_ids = (
+        L1,
+        L1.upper(),
+        S1,
+        "l-00000000001",
+        "l-03k9mi10001",
+        "l-03k9ma1000",
+        "l-03k9ma100011",
+    )
+    local_suffixes = ("", *ws, ".", ")", "`", "-", "_", "a", "0", "é", f" {L1}")
+    for p, mid, s in itertools.product(local_prefixes, local_ids, local_suffixes):
+        text = p + mid + s
+        assert [
+            (m.start(), m.end(), m.group(0)) for m in LOCAL_ITEM_REF_RE.finditer(text)
+        ] == [(m.start(), m.end(), m.group(0)) for m in ref_local.finditer(text)], repr(
+            text
+        )
+        assert extract_local_item_id_refs(text) == set(ref_local.findall(text))
+
+    # End-to-end lint_virtual_pool checks for key boundary cases
+    for bad_body, expected in (
+        ("/home/alice/x", "machine-local home path"),
+        ("\u00a0/Users/alice/x", "machine-local home path"),
+        ("\u3000~/x", "machine-local home path"),
+        ("FILE://LOCALHOST/home/alice/x", "machine-local home path"),
+        ("c:\\Users\\alice\\x", "Windows user profile path"),
+        (f"{L1} at start", f"cannot reference local item: {L1}"),
+        (f"\u00a0{L1}\u2003", f"cannot reference local item: {L1}"),
+    ):
+        _, issues = lint_virtual_pool(
+            Pool.SYNCED, _virtual_pool_with_item(Pool.SYNCED, S1, body=bad_body)
+        )
+        assert any(expected in i.message for i in issues), (bad_body, issues)
+
+    for ok_body in (
+        "/users/alice/x",
+        "/Home/alice/x",
+        "C:\\users\\alice\\x",
+        "Ä:\\Users\\alice\\x",
+        "http://localhost/home/alice/x",
+        f"x{L1} and {L1.upper()}",
+    ):
+        _, issues = lint_virtual_pool(
+            Pool.SYNCED, _virtual_pool_with_item(Pool.SYNCED, S1, body=ok_body)
+        )
+        assert issues == [], (ok_body, issues)

@@ -47,15 +47,26 @@ from agentkit.memory._store import (
 _RELATIVE_MD_LINK_RE: re.Pattern[str] = re.compile(
     r"\[[^\]]+\]\(\s*<?(?![A-Za-z][A-Za-z0-9+.-]*:|//|#)[^)\s#?<>]+(?i:\.md)(?:\?[^)\s#<>]*)?(?:#[^)\s#<>]*)?>?(?:\s+[^)]*)?\)"
 )
+
+
+def _home_path_branch(prefix: str) -> str:
+    n = len(prefix)
+    return (
+        rf"(?<={prefix})"
+        rf"(?:(?<=^.{{{n}}})|(?<=[\s`\"'(:].{{{n}}})"
+        rf"|(?<=(?i:file://).{{{n}}})|(?<=(?i:file://localhost).{{{n}}}))"
+    )
+
+
 _DEFAULT_FORBIDDEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"(?:(?<=\s)|^|[`\"'(:]|(?i:file://(?:localhost)?))(?:/Users/|/home/|~/)[^\s`\"')]+"
+            rf"/(?:{'|'.join(_home_path_branch(p) for p in ('/Users/', '/home/', '~/'))})[^\s`\"')]+"
         ),
         "machine-local home path",
     ),
     (
-        re.compile(r"[A-Za-z]:\\Users\\[^\s`\"')]+"),
+        re.compile(r":\\Users\\(?<=[A-Za-z]:\\Users\\)[^\s`\"')]+"),
         "Windows user profile path",
     ),
 )

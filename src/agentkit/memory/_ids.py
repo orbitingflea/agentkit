@@ -33,7 +33,7 @@ _EPOCH_2020_UTC: int = int(
 _MAX_MINUTE_VAL: int = 32**5 - 1
 _MAX_SEQ_VAL: int = 32**4 - 1
 _POOL_ORDER: dict[Pool, int] = {Pool.SYNCED: 0, Pool.LOCAL: 1}
-LOCAL_ITEM_REF_RE: re.Pattern[str] = re.compile(rf"\bl-{_CROCKFORD_ID_BODY}\b")
+LOCAL_ITEM_REF_RE: re.Pattern[str] = re.compile(rf"l-(?<!\wl-){_CROCKFORD_ID_BODY}\b")
 
 
 def encode_base32(value: int, width: int) -> str:
