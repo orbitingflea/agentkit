@@ -10,15 +10,12 @@ from typing import Any, Literal
 from agentkit.memory import (
     CHANNELS_DIRNAME,
     ITEMS_DIRNAME,
-    REDIRECTS_FILENAME,
     V3_DIRNAME,
-    AgentKitMemoryError,
     ConflictError,
     GateError,
     Pool,
     ValidationError,
 )
-from agentkit.memory._conflicts import RedirectEntry, parse_redirects_text
 from agentkit.memory._git_commit import GitCommitResult, commit_v3_snapshot
 from agentkit.memory._journal import (
     build_journal_op,
@@ -121,9 +118,6 @@ def publish(req: PublishRequest) -> PublishResult:
     with write_locked_pool(real_state, req.pool, lock_synced_sh=need_synced_sh):
         verify_v3_store(req.pool_root, req.pool)
 
-        synced_files: dict[str, bytes] = {}
-        synced_redirects: dict[str, RedirectEntry] = {}
-        synced_loaded = False
         if need_synced_sh and req.synced_root is not None:
             for s_rel, expected_sha in req.synced_read_deps.items():
                 clean_s = _validate_rel_v3_path(s_rel)
@@ -132,24 +126,6 @@ def publish(req: PublishRequest) -> PublishResult:
                     raise ConflictError(
                         f"synced CAS mismatch on {clean_s}: expected {expected_sha!r}, got {actual_sha!r}"
                     )
-            s_files, s_fs_issues = snapshot_pool_v3_files(req.synced_root, Pool.SYNCED)
-            synced_files = s_files
-            try:
-                verify_v3_store(req.synced_root, Pool.SYNCED)
-                synced_loaded = not s_fs_issues
-            except (AgentKitMemoryError, OSError):
-                synced_loaded = False
-            s_redir_raw = s_files.get(f"{V3_DIRNAME}/{REDIRECTS_FILENAME}")
-            if s_redir_raw is not None:
-                try:
-                    synced_redirects = {
-                        e.old_id: e
-                        for e in parse_redirects_text(
-                            s_redir_raw.decode("utf-8"), pool=Pool.SYNCED
-                        )
-                    }
-                except (UnicodeDecodeError, ValidationError):
-                    synced_loaded = False
 
         for rel, expected_sha in req.read_deps.items():
             clean_rel = _validate_rel_v3_path(rel)
@@ -218,11 +194,9 @@ def publish(req: PublishRequest) -> PublishResult:
             pool=req.pool,
             before_files=before_files,
             after_files=after_files,
-            synced_redirects=synced_redirects,
             receipt_log=req.receipt_log,
             resolved_pairs=req.resolved_pairs,
-            synced_files=synced_files,
-            synced_loaded=synced_loaded,
+            synced_root=req.synced_root if need_synced_sh else None,
         )
 
         commit_and_apply_journal_locked(

@@ -13,6 +13,7 @@ from agentkit.memory import (
     ITEMS_DIRNAME,
     REDIRECTS_FILENAME,
     V3_DIRNAME,
+    AgentKitMemoryError,
     GateError,
     LintIssue,
     Pool,
@@ -28,7 +29,7 @@ from agentkit.memory._conflicts import (
     resolve_redirect,
 )
 from agentkit.memory._ids import pool_for_item_id
-from agentkit.memory._lint import lint_virtual_pool
+from agentkit.memory._lint import lint_virtual_pool, snapshot_pool_v3_files
 from agentkit.memory._locks import sha256_bytes
 from agentkit.memory._source import (
     SourceReceipt,
@@ -36,7 +37,7 @@ from agentkit.memory._source import (
     load_receipts,
     parse_source_ref,
 )
-from agentkit.memory._store import item_rel_path, parse_item_text
+from agentkit.memory._store import item_rel_path, parse_item_text, verify_v3_store
 
 
 def _is_all_legacy(raw: bytes | None, item_id: str) -> bool:
@@ -194,19 +195,62 @@ def validate_redirects_transition(
             )
 
 
+@dataclass(frozen=True, slots=True)
+class _SyncedSnapshot:
+    """Lazy per-call synced-pool state loaded only when H7 reads synced data."""
+
+    files: Mapping[str, bytes]
+    redirects: Mapping[str, RedirectEntry]
+    loaded: bool
+
+
+def _load_synced_snapshot(synced_root: Path | None) -> _SyncedSnapshot:
+    """Load synced pool files and redirects once for cross-pool conflict checks."""
+    if synced_root is None:
+        return _SyncedSnapshot(files={}, redirects={}, loaded=False)
+    s_files, s_fs_issues = snapshot_pool_v3_files(synced_root, Pool.SYNCED)
+    try:
+        verify_v3_store(synced_root, Pool.SYNCED)
+        synced_loaded = not s_fs_issues
+    except (AgentKitMemoryError, OSError):
+        synced_loaded = False
+    synced_redirects: dict[str, RedirectEntry] = {}
+    s_redir_raw = s_files.get(f"{V3_DIRNAME}/{REDIRECTS_FILENAME}")
+    if s_redir_raw is not None:
+        try:
+            synced_redirects = {
+                e.old_id: e
+                for e in parse_redirects_text(
+                    s_redir_raw.decode("utf-8"), pool=Pool.SYNCED
+                )
+            }
+        except (UnicodeDecodeError, ValidationError):
+            synced_loaded = False
+    return _SyncedSnapshot(
+        files=s_files, redirects=synced_redirects, loaded=synced_loaded
+    )
+
+
 def evaluate_conflict_gate(
     *,
     pool: Pool,
     before_files: Mapping[str, bytes],
     after_files: Mapping[str, bytes],
-    synced_redirects: Mapping[str, RedirectEntry],
     receipt_log: Path | None,
     resolved_pairs: Sequence[tuple[str, str]],
-    synced_files: Mapping[str, bytes],
-    synced_loaded: bool,
+    synced_root: Path | None = None,
 ) -> None:
     """Enforce H7: a conflict stays as it was, or each of its cards has a receipt."""
     receipts = load_receipts(receipt_log)
+    synced_snap: _SyncedSnapshot | None = None
+
+    def get_synced() -> _SyncedSnapshot:
+        nonlocal synced_snap
+        if synced_snap is None:
+            synced_snap = _load_synced_snapshot(
+                synced_root if pool is Pool.LOCAL else None
+            )
+        return synced_snap
 
     def conflicts(files: Mapping[str, bytes]) -> tuple[ConflictRecord, ...]:
         raw = files.get(f"{V3_DIRNAME}/{CONFLICTS_FILENAME}")
@@ -216,7 +260,7 @@ def evaluate_conflict_gate(
         """Read one card; a receipt may name its live or its recorded revision."""
         rel = item_rel_path(item_id)
         is_own = pool_for_item_id(item_id) is pool
-        before = (before_files if is_own else synced_files).get(rel)
+        before = (before_files if is_own else get_synced().files).get(rel)
         live_rev = sha256_bytes(before) or ""
         revs = (live_rev or recorded_rev,) if is_own else (recorded_rev, live_rev)
         found = (
@@ -250,11 +294,12 @@ def evaluate_conflict_gate(
         checked.add(pair)
         partners = [partner]
         if is_cross_pool:
+            synced = get_synced()
             try:
                 targets = [
-                    side(t) for t in resolve_redirect(rec.id_b, synced_redirects)
+                    side(t) for t in resolve_redirect(rec.id_b, synced.redirects)
                 ]
-                is_resolved = synced_loaded
+                is_resolved = synced.loaded
             except ValidationError:
                 targets, is_resolved = [], False
             if targets and all(t.before is not None for t in targets):
