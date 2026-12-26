@@ -430,11 +430,11 @@ def test_record_plan_telemetry_batches_selector_scan_and_boundary_lookback(
     calls = 0
     real_iter = signals_mod.iter_jsonl
 
-    def _counting_iter(path: Path, *, reverse: bool = False) -> Any:
+    def _counting_iter(path: Path, *args: Any, **kwargs: Any) -> Any:
         nonlocal calls
         if path.name == "selector.jsonl":
             calls += 1
-        return real_iter(path, reverse=reverse)
+        return real_iter(path, *args, **kwargs)
 
     monkeypatch.setattr(signals_mod, "iter_jsonl", _counting_iter)
     acc = RunAccumulator()

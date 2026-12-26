@@ -298,8 +298,11 @@ def channel_sections(
         snap.routing,
         now=now,
         item_created_epochs={
-            iid: item_created_epoch(iid, it) for iid, it in snap.items.items()
+            iid: item_created_epoch(iid, it)
+            for iid in ch.members
+            if (it := snap.items.get(iid)) is not None
         },
+        channel_slug=slug,
     )[slug]
     progress = state.channels.get(slug)
     return {

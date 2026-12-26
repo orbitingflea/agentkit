@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -25,6 +26,29 @@ from agentkit.memory._yaml import parse_iso_epoch
 COMPACTOR_LOG_FILENAME = "compactor.jsonl"
 _REVERSE_CUTOFF_SLACK_S = 60.0
 _WINDOW_DAYS = 14
+_NEWLY_INJECTED_KEY = b'"newly_injected"'
+_NEWLY_INJECTED_KEY_LEN = len(_NEWLY_INJECTED_KEY)
+_EMPTY_NEWLY_INJECTED_TAIL_RE = re.compile(
+    rb"[ \t\r\n]*:[ \t\r\n]*\[[ \t\r\n]*\][ \t\r\n]*[,}]"
+)
+
+
+def _may_have_newly_injected(raw: bytes) -> bool:
+    """Conservatively check whether a raw JSONL line may carry a non-empty `newly_injected`."""
+    first = raw.find(_NEWLY_INJECTED_KEY)
+    if first == -1:
+        return b"\\u" in raw
+    after = first + _NEWLY_INJECTED_KEY_LEN
+    tail = raw[after : after + 5]
+    if tail.startswith(b': ["'):
+        return True
+    if (
+        tail != b": [],"
+        and tail != b": []}"
+        and _EMPTY_NEWLY_INJECTED_TAIL_RE.match(raw, after) is None
+    ):
+        return True
+    return b"\\u" in raw or raw.find(_NEWLY_INJECTED_KEY, first + 1) != -1
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +90,11 @@ def _selector_deliveries(
         return {}
     needed_sessions = {sid for sid, _ in remaining}
     delivered: dict[tuple[str, str], float] = {}
-    for row in iter_jsonl(state_dir / _SELECTOR_LOG_FILENAME, reverse=True):
+    for row in iter_jsonl(
+        state_dir / _SELECTOR_LOG_FILENAME,
+        reverse=True,
+        raw_filter=_may_have_newly_injected,
+    ):
         if row.get("status") != "ok":
             continue
         sid, raw_new = row.get("session"), row.get("newly_injected")
@@ -141,7 +169,11 @@ def find_delivered_session_items(
     if not remaining:
         return delivered
     needed_sessions = {sid for sid, _ in remaining}
-    for row in iter_jsonl(state_dir / _SELECTOR_LOG_FILENAME, reverse=True):
+    for row in iter_jsonl(
+        state_dir / _SELECTOR_LOG_FILENAME,
+        reverse=True,
+        raw_filter=_may_have_newly_injected,
+    ):
         sid, raw_new = row.get("session"), row.get("newly_injected")
         if (
             row.get("status") != "ok"
@@ -175,8 +207,19 @@ def compute_channel_signals(
     *,
     now: float | None = None,
     item_created_epochs: Mapping[str, float] | None = None,
+    channel_slug: str | None = None,
 ) -> dict[str, ChannelSignal]:
     """Compute per-channel 14-day recall/usage signals with cold-start zero-read gating."""
+    if channel_slug is not None:
+        target_ch = routing.channels.get(channel_slug)
+        if target_ch is None:
+            return {}
+        target_channels = {channel_slug: target_ch}
+        target_members: frozenset[str] | None = frozenset(target_ch.members)
+    else:
+        target_channels = routing.channels
+        target_members = None
+
     cur_now = time.time() if now is None else now
     min_age_s = _WINDOW_DAYS * 86400.0
     cutoff = cur_now - min_age_s
@@ -193,14 +236,17 @@ def compute_channel_signals(
     read_counts: Counter[str] = Counter()
     miss_by_item: Counter[str] = Counter()
     session_reads: list[tuple[str, str, float]] = []
-    for ts, row in _iter_jsonl_since(telemetry_path, cutoff):
-        iid = _row_pool_id(row, routing.pool)
-        if iid is None:
-            continue
-        read_counts[iid] += 1
-        sid = row.get("session")
-        if isinstance(sid, str) and sid:
-            session_reads.append((sid, iid, ts))
+    if target_members is None or target_members:
+        for ts, row in _iter_jsonl_since(telemetry_path, cutoff):
+            iid = _row_pool_id(row, routing.pool)
+            if iid is None or (
+                target_members is not None and iid not in target_members
+            ):
+                continue
+            read_counts[iid] += 1
+            sid = row.get("session")
+            if isinstance(sid, str) and sid:
+                session_reads.append((sid, iid, ts))
 
     if session_reads:
         delivered_ts = _selector_deliveries(state_dir, session_reads)
@@ -216,10 +262,17 @@ def compute_channel_signals(
     zero_read_ready = telemetry_span_days >= _WINDOW_DAYS
 
     redisc_items: set[str] = set()
-    for _ts, row in _iter_jsonl_since(state_dir / COMPACTOR_LOG_FILENAME, cutoff):
-        raw_ids = row.get("rediscovery_target_ids")
-        if isinstance(raw_ids, list):
-            redisc_items.update(i for i in raw_ids if isinstance(i, str) and i)
+    if target_members is None or target_members:
+        for _ts, row in _iter_jsonl_since(state_dir / COMPACTOR_LOG_FILENAME, cutoff):
+            raw_ids = row.get("rediscovery_target_ids")
+            if isinstance(raw_ids, list):
+                redisc_items.update(
+                    i
+                    for i in raw_ids
+                    if isinstance(i, str)
+                    and i
+                    and (target_members is None or i in target_members)
+                )
 
     def _is_aged_zero_read(item_id: str) -> bool:
         if not zero_read_ready or read_counts.get(item_id, 0) != 0:
@@ -244,5 +297,5 @@ def compute_channel_signals(
             ),
             telemetry_span_days=telemetry_span_days,
         )
-        for slug, ch in routing.channels.items()
+        for slug, ch in target_channels.items()
     }
