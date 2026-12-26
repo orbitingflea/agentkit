@@ -3,22 +3,15 @@
 from __future__ import annotations
 
 import argparse
-import json
-import math
 import sys
-from collections.abc import Sequence
-from dataclasses import asdict, fields
-from datetime import UTC, datetime, timedelta
-from pathlib import Path, PurePosixPath
-from typing import Any
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import agentkit.agent
-from agentkit.agent._sub_cli import register_subscription_commands
-from agentkit.agent._types import MIN_MEMORY_LIMIT_MB
-from agentkit.agent._view import _read_thread_archive
-from agentkit.agent._view_archive import resolve_archived_attachments
-from agentkit.agent._view_archive_config import resolve_archive_config
-from agentkit.agent._view_archive_t3 import read_t3_archive
+
+if TYPE_CHECKING:
+    from datetime import datetime
 
 _PAYLOAD = ("prompt", "reply", "transcript")
 _COLUMNS = (
@@ -34,9 +27,26 @@ _COLUMNS = (
     "cache_write_tokens",
     "output_tokens",
 )
+_COMMAND_HELP: tuple[tuple[str, str], ...] = (
+    ("calls", "List recorded calls newest-first."),
+    ("show", "Show one call record and its transcript."),
+    ("prune", "Clear prompt, reply, and transcript blobs older than a cutoff."),
+    ("run", "Run one stateless turn inside a read-only bwrap sandbox."),
+    (
+        "view",
+        "Read a local 3-CLI transcript or a T3 thread at messages, trace, or activity granularity.",
+    ),
+    ("subscribe", "Add regular file paths to a subscription list."),
+    ("unsubscribe", "Remove file paths from a subscription list."),
+    ("subscriptions", "List subscribed file paths for a scope."),
+    ("restoration", "Emit subscription startup and post-compaction hook context."),
+)
+_SUB_COMMANDS = frozenset({"subscribe", "unsubscribe", "subscriptions", "restoration"})
 
 
 def _iso_time(text: str) -> datetime:
+    from datetime import UTC, datetime
+
     # A time without an offset means UTC.
     try:
         moment = datetime.fromisoformat(text)
@@ -46,6 +56,9 @@ def _iso_time(text: str) -> datetime:
 
 
 def _days_ago(text: str) -> datetime:
+    import math
+    from datetime import UTC, datetime, timedelta
+
     try:
         days = float(text)
     except ValueError as exc:
@@ -69,6 +82,8 @@ def _positive_int(text: str) -> int:
 
 
 def _as_json(record: agentkit.agent.CallRecord) -> dict[str, Any]:
+    from dataclasses import asdict, fields
+
     data = {field.name: getattr(record, field.name) for field in fields(record)}
     data["written"] = record.written.isoformat()
     data["tags"] = dict(record.tags)
@@ -90,6 +105,8 @@ def _cell(record: agentkit.agent.CallRecord, column: str) -> str:
 
 
 def _calls(args: argparse.Namespace) -> int:
+    import json
+
     records = agentkit.agent.list_calls(
         ledger_path=args.ledger,
         source=args.source,
@@ -112,6 +129,8 @@ def _calls(args: argparse.Namespace) -> int:
 
 
 def _show(args: argparse.Namespace) -> int:
+    import json
+
     record = agentkit.agent.read_call(args.call_id, ledger_path=args.ledger)
     if record is None:
         print(f"agentkit: no call {args.call_id!r}", file=sys.stderr)
@@ -153,6 +172,8 @@ def _mount(text: str) -> tuple[str, str]:
 
 
 def _memory_limit_mb(text: str) -> int:
+    from agentkit.agent._types import MIN_MEMORY_LIMIT_MB
+
     try:
         value = int(text)
     except ValueError as exc:
@@ -165,6 +186,9 @@ def _memory_limit_mb(text: str) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    import json
+    from pathlib import PurePosixPath
+
     prompt = sys.stdin.read() if args.prompt == "-" else args.prompt
     mounts = [(PurePosixPath(t), Path(h)) for t, h in args.mount]
     workspace = agentkit.agent.SandboxWorkspace(
@@ -206,156 +230,17 @@ def _run(args: argparse.Namespace) -> int:
     return 0 if record.ok else 1
 
 
-def _looks_like_path(target: str) -> bool:
-    if not target:
-        return False
-    if "/" in target or "\\" in target or target.startswith("."):
-        return True
-    if target.endswith((".jsonl", ".ndjson")):
-        return True
-    return Path(target).exists()
-
-
-def _nonempty_path(text: str) -> Path:
-    if not text.strip() or "\0" in text:
-        raise argparse.ArgumentTypeError("path must be a non-empty string without NUL")
-    return Path(text)
-
-
-def _view_attachments(args: argparse.Namespace) -> int:
-    if (
-        not args.target
-        or args.path is not None
-        or args.thread is not None
-        or args.environment is not None
-        or args.base_dir is not None
-        or args.source
-        or args.raw
-        or args.view is not None
-        or args.all
-        or args.limit
-        or args.start_line is not None
-        or args.end_line
-        or args.max_chars
-        or (args.attachment is not None and (args.attachments or args.json))
-    ):
-        raise agentkit.agent.ConfigError(
-            {"attachments": args.attachments, "attachment": args.attachment}
-        )
-    config = resolve_archive_config(
-        archive_dir=args.archive_dir, archive_index=args.archive_index
-    )
-    members = resolve_archived_attachments(args.target, config)
-    if args.attachments:
-        sources = (member.source for member in members)
-        listing = [{"rel": s.rel, "size": s.size, "sha256": s.digest} for s in sources]
-        print(json.dumps(listing))
-        return 0
-    for member in members:
-        if member.source.rel == args.attachment:
-            sys.stdout.buffer.write(member.read(config))
-            return 0
-    raise agentkit.agent.SessionViewError(
-        {"uid": args.target, "attachment": args.attachment}
-    )
-
-
-def _view(args: argparse.Namespace) -> int:
-    if args.attachments or args.attachment is not None:
-        try:
-            return _view_attachments(args)
-        except agentkit.agent.AgentKitAgentError as exc:
-            detail = exc.args[0]
-            if not isinstance(detail, dict):
-                detail = {"uid": args.target, "error": str(exc)}
-            print(json.dumps(detail), file=sys.stderr)
-            return 1
-    args.view = args.view or "trace"
-    args.start_line = args.start_line or 1
-    if (args.target, args.path, args.thread).count(None) != 2:
-        raise agentkit.agent.ConfigError(
-            "provide exactly one target: positional target, --path, or --thread"
-        )
-    if args.archive_only or args.source or args.raw:
-        uid = args.target if args.target is not None else args.thread
-        if (
-            not uid
-            or args.environment is not None
-            or args.base_dir is not None
-            or args.start_line != 1
-            or args.end_line is not None
-            or (
-                args.raw
-                and (args.source != "t3" or args.json or args.limit or args.max_chars)
-            )
-        ):
-            raise agentkit.agent.ConfigError(
-                {"archive_only": True, "source": args.source, "raw": args.raw}
-            )
-        config = resolve_archive_config(
-            archive_dir=args.archive_dir, archive_index=args.archive_index
-        )
-        if args.source == "t3":
-            archive = read_t3_archive(config, uid, view=args.view, limit=args.limit)
-            if archive is None:
-                raise agentkit.agent.SessionViewError({"t3thread1": uid})
-            if args.raw:
-                sys.stdout.buffer.write(archive.raw)
-                return 0
-            result = archive.view
-        else:
-            result = _read_thread_archive(uid, config, view=args.view, limit=args.limit)
-            if result is None:
-                raise agentkit.agent.SessionViewError({"archive": uid})
-    else:
-        path: Path | None = args.path
-        thread_id: str | None = args.thread
-        if args.target is not None:
-            if not args.target:
-                raise agentkit.agent.ConfigError("target must be non-empty")
-            if _looks_like_path(args.target):
-                path = Path(args.target)
-            else:
-                thread_id = args.target
-        result = agentkit.agent.read_session_view(
-            path=path,
-            thread_id=thread_id,
-            base_dir=args.base_dir,
-            environment_id=args.environment,
-            view=args.view,
-            start_line=args.start_line,
-            end_line=args.end_line,
-            limit=args.limit,
-            all_items=args.limit is None,
-            archive_dir=args.archive_dir,
-            archive_index=args.archive_index,
-        )
-    if args.json:
-        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
-        return 0
-    rendered = agentkit.agent.render_session_view(result, max_chars=args.max_chars)
-    if rendered:
-        print(rendered)
-    return 0
-
-
-def _parser(extra_commands: dict[str, str] | None = None) -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument(
+def _add_ledger_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
         "--ledger",
         type=Path,
         default=agentkit.agent.DEFAULT_LEDGER,
         help="Override SQLite ledger path.",
     )
-    parser = argparse.ArgumentParser(
-        prog="agentkit",
-        description="Run sandboxed coding agents and query the shared call ledger.",
-    )
-    commands = parser.add_subparsers(dest="command", required=True)
 
-    calls = commands.add_parser(
-        "calls", parents=[common], help="List recorded calls newest-first."
-    )
+
+def _configure_calls(calls: argparse.ArgumentParser) -> None:
+    _add_ledger_arg(calls)
     calls.add_argument("--source", help="Filter by caller label.")
     calls.add_argument("--runner", help="Filter by runner name.")
     calls.add_argument(
@@ -368,18 +253,16 @@ def _parser(extra_commands: dict[str, str] | None = None) -> argparse.ArgumentPa
     calls.add_argument("--json", action="store_true", help="Emit JSON output.")
     calls.set_defaults(handler=_calls)
 
-    show = commands.add_parser(
-        "show", parents=[common], help="Show one call record and its transcript."
-    )
+
+def _configure_show(show: argparse.ArgumentParser) -> None:
+    _add_ledger_arg(show)
     show.add_argument("call_id", help="Recorded call identifier.")
     show.add_argument("--json", action="store_true", help="Emit JSON output.")
     show.set_defaults(handler=_show)
 
-    prune = commands.add_parser(
-        "prune",
-        parents=[common],
-        help="Clear prompt, reply, and transcript blobs older than a cutoff.",
-    )
+
+def _configure_prune(prune: argparse.ArgumentParser) -> None:
+    _add_ledger_arg(prune)
     cutoff = prune.add_mutually_exclusive_group(required=True)
     cutoff.add_argument("--before", type=_iso_time, help="ISO 8601 cutoff time (UTC).")
     cutoff.add_argument(
@@ -394,9 +277,8 @@ def _parser(extra_commands: dict[str, str] | None = None) -> argparse.ArgumentPa
     )
     prune.set_defaults(handler=_prune)
 
-    run = commands.add_parser(
-        "run", help="Run one stateless turn inside a read-only bwrap sandbox."
-    )
+
+def _configure_run(run: argparse.ArgumentParser) -> None:
     ledger = run.add_mutually_exclusive_group()
     ledger.add_argument(
         "--ledger",
@@ -480,84 +362,82 @@ def _parser(extra_commands: dict[str, str] | None = None) -> argparse.ArgumentPa
     run.add_argument("prompt", help="Prompt text, or '-' to read stdin.")
     run.set_defaults(handler=_run)
 
-    view = commands.add_parser(
-        "view",
-        help="Read a local 3-CLI transcript or a T3 thread at messages, trace, or activity granularity.",
+
+_LOCAL_CONFIGURERS: dict[str, Callable[[argparse.ArgumentParser], None]] = {
+    "calls": _configure_calls,
+    "show": _configure_show,
+    "prune": _configure_prune,
+    "run": _configure_run,
+}
+
+
+def _root_parser(
+    extra_commands: dict[str, str] | None = None,
+) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="agentkit",
+        description="Run sandboxed coding agents and query the shared call ledger.",
     )
-    view.add_argument(
-        "target",
-        nargs="?",
-        help="Local transcript path or T3 thread ID (use --path or --thread to disambiguate).",
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, help_text in _COMMAND_HELP:
+        commands.add_parser(name, help=help_text)
+    for name, description in (extra_commands or {}).items():
+        commands.add_parser(name, help=description)
+    return parser
+
+
+def _parser(extra_commands: dict[str, str] | None = None) -> argparse.ArgumentParser:
+    from agentkit.agent._sub_cli import register_subscription_commands
+    from agentkit.agent._view_cli import configure_view_parser
+
+    parser = argparse.ArgumentParser(
+        prog="agentkit",
+        description="Run sandboxed coding agents and query the shared call ledger.",
     )
-    view.add_argument("--path", type=Path, help="Explicit local JSONL transcript path.")
-    view.add_argument("--thread", help="Explicit T3 thread identifier.")
-    view.add_argument(
-        "--base-dir",
-        type=Path,
-        help="T3 base directory forwarded as --base-dir (defaults to T3CODE_BASE_DIR / T3CODE_HOME).",
-    )
-    view.add_argument(
-        "--environment",
-        help="T3 linked environment identifier forwarded as --environment.",
-    )
-    view.add_argument(
-        "--view",
-        choices=sorted(agentkit.agent.SESSION_VIEWS),
-        help="Session view granularity (default: trace).",
-    )
-    scope = view.add_mutually_exclusive_group()
-    scope.add_argument(
-        "--all",
-        action="store_true",
-        help="Return all items across the session (default when --limit is omitted).",
-    )
-    scope.add_argument(
-        "--limit",
-        type=_positive_int,
-        help="Return at most the latest N events.",
-    )
-    view.add_argument(
-        "--start-line",
-        type=_positive_int,
-        help="1-based start line for local transcript reads.",
-    )
-    view.add_argument(
-        "--end-line",
-        type=_positive_int,
-        help="1-based inclusive end line for local transcript reads.",
-    )
-    view.add_argument(
-        "--max-chars",
-        type=_positive_int,
-        help="Cap rendered text output to at most N trailing characters.",
-    )
-    view.add_argument(
-        "--archive-dir",
-        type=_nonempty_path,
-        help="Archive root directory for fallback transcript lookup (defaults to AGENTKIT_TRANSCRIPT_ARCHIVE_DIR or ~/.agentkit/config.json).",
-    )
-    view.add_argument(
-        "--archive-index",
-        type=_nonempty_path,
-        help="TSV archive index file for fallback transcript lookup (defaults to AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX or ~/.agentkit/config.json).",
-    )
-    view.add_argument("--json", action="store_true", help="Emit structured JSON.")
-    view.add_argument("--archive-only", action="store_true")
-    view.add_argument("--source", choices=["t3"])
-    view.add_argument("--raw", action="store_true")
-    view.add_argument("--attachments", action="store_true")
-    view.add_argument("--attachment", metavar="REL")
-    view.set_defaults(handler=_view)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, help_text in _COMMAND_HELP:
+        if name in _LOCAL_CONFIGURERS:
+            _LOCAL_CONFIGURERS[name](commands.add_parser(name, help=help_text))
+        elif name == "view":
+            configure_view_parser(commands.add_parser(name, help=help_text))
     register_subscription_commands(commands)
     for name, description in (extra_commands or {}).items():
         commands.add_parser(name, help=description)
     return parser
 
 
+def _build_command_parser(name: str) -> argparse.ArgumentParser:
+    if name in _SUB_COMMANDS:
+        from agentkit.agent._sub_cli import build_subscription_parser
+
+        return build_subscription_parser(name)
+    if name == "view":
+        from agentkit.agent._view_cli import build_view_parser
+
+        return build_view_parser()
+    parser = argparse.ArgumentParser(prog=f"agentkit {name}")
+    _LOCAL_CONFIGURERS[name](parser)
+    return parser
+
+
+_KNOWN_COMMANDS = frozenset(name for name, _ in _COMMAND_HELP)
+
+
 def main(
     argv: Sequence[str] | None = None, *, extra_commands: dict[str, str] | None = None
 ) -> int:
-    args = _parser(extra_commands).parse_args(argv)
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    cmd = args_list[0] if args_list else ""
+    if cmd in _KNOWN_COMMANDS:
+        args = _build_command_parser(cmd).parse_args(args_list[1:])
+    elif (
+        not args_list
+        or cmd in {"-h", "--help"}
+        or not (_KNOWN_COMMANDS & set(args_list))
+    ):
+        args = _root_parser(extra_commands).parse_args(args_list)
+    else:
+        args = _parser(extra_commands).parse_args(args_list)
     try:
         return args.handler(args)
     except agentkit.agent.AgentKitAgentError as exc:
@@ -567,3 +447,15 @@ def main(
 
 def entrypoint() -> None:
     sys.exit(main())
+
+
+def _looks_like_path(target: str) -> bool:
+    from agentkit.agent._view_cli import _looks_like_path as impl
+
+    return impl(target)
+
+
+def _view(args: argparse.Namespace) -> int:
+    from agentkit.agent._view_cli import _view as impl
+
+    return impl(args)
