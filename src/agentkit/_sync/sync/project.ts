@@ -61,6 +61,11 @@ const sortInstructions = (paths: ReadonlyArray<string>): Pick<Project, "instruct
   return { instructions, unreadable };
 };
 
+const isProjectPath = (file: string): boolean => {
+  const name = NodePath.posix.basename(file);
+  return name === "AGENTS.md" || name === "CLAUDE.md" || file.includes(".agentkit/hooks");
+};
+
 /** The folder of each `.agentkit/hooks` on a git-listed path, which is a hooks folder or a path in one. */
 const hookProjectsOf = (file: string): ReadonlyArray<string> => {
   const parts = file.split("/");
@@ -101,7 +106,7 @@ export const readProject = (folder: string): Project | string => {
     if (listed.error !== undefined || listed.status !== 0) {
       return `git cannot list the project files: ${failure(listed)}`;
     }
-    const files = [...new Set(listed.stdout.split("\0").filter((file) => file !== ""))].sort();
+    const files = [...new Set(listed.stdout.split("\0").filter(isProjectPath))].sort();
     const named = (name: string) =>
       files.filter((file) => NodePath.posix.basename(file) === name).map((file) => NodePath.join(root, file));
     const hookFolders = [
