@@ -152,7 +152,7 @@ class ZulipIngest:
         self._state.apply_register(reg)
         if (router := self._router) is not None:
             core = router.core
-            self._state.rebuild_topic_index(
+            marks = self._state.rebuild_topic_index(
                 core,
                 self._settings.project,
                 self._state.allowed_stream_ids(self._settings),
@@ -174,6 +174,7 @@ class ZulipIngest:
                 self._state,
                 self._stop,
                 self._handle_message,
+                marks=marks,
             )
         return queue_id, last_event_id
 
@@ -269,26 +270,31 @@ class ZulipIngest:
         return True, False
 
     def _is_quote_reply_to_bot(
-        self, content: str, records: Sequence[tuple[Any, str]]
+        self,
+        near_ids: Sequence[int],
+        core: Core,
+        project: str,
+        existing_key: str | None,
     ) -> bool:
-        near_ids = extract_near_message_ids(content)
         if not near_ids:
             return False
         for mid in near_ids:
             if self._state.is_known_bot_message(mid):
                 return True
-        if records:
-            agent_ids: set[int] = set()
-            for msg, ext_id in records:
-                if msg.role != "agent" or not ext_id:
-                    continue
-                try:
-                    agent_ids.update(parse_message_ids(ext_id))
-                except ValueError:
-                    continue
-            if any(mid in agent_ids for mid in near_ids):
-                return True
-        return False
+        if existing_key is None:
+            return False
+        records = core.list_message_records(project, existing_key)
+        if not records:
+            return False
+        agent_ids: set[int] = set()
+        for msg, ext_id in records:
+            if msg.role != "agent" or not ext_id:
+                continue
+            try:
+                agent_ids.update(parse_message_ids(ext_id))
+            except ValueError:
+                continue
+        return any(mid in agent_ids for mid in near_ids)
 
     def _handle_message(
         self,
@@ -337,24 +343,25 @@ class ZulipIngest:
         if thread is not None:
             existing_key = thread.key
             self._state.track_key(sid, existing_key)
-            records = core.list_message_records(project, existing_key)
-            if any(ext == str(mid) for _, ext in records):
+            if core.has_live_ext_id(project, thread.id, str(mid)):
                 return
         else:
             existing_key = None
-            records = []
 
         empty_topic = is_empty_topic(existing_key or raw_topic, empty_name)
         near_ids = extract_near_message_ids(content)
         reply_to_ext = str(near_ids[0]) if near_ids else ""
-        direct_mention = is_direct_bot_mention(
-            flags if isinstance(flags, list) else (),
-            content,
-            self._state.bot_user_id,
-            self._state.bot_full_name,
-        )
-        quote_reply = self._is_quote_reply_to_bot(content, records)
-        explicit_address = eligible and (direct_mention or quote_reply)
+        explicit_address = False
+        if eligible:
+            direct_mention = is_direct_bot_mention(
+                flags if isinstance(flags, list) else (),
+                content,
+                self._state.bot_user_id,
+                self._state.bot_full_name,
+            )
+            explicit_address = direct_mention or self._is_quote_reply_to_bot(
+                near_ids, core, project, existing_key
+            )
 
         if thread is None:
             adopt = explicit_address or (

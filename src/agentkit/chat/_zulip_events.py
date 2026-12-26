@@ -389,31 +389,47 @@ class RealmState:
 
     def rebuild_topic_index(
         self, core: Core, prefix: str, stream_ids: frozenset[int]
-    ) -> None:
-        """Rebuild `(stream_id, fold) -> key` and seed agent timestamps from Core."""
+    ) -> dict[int, int]:
+        """Rebuild `(stream_id, fold) -> key`, seed caches, and return per-stream marks."""
         new_index: dict[tuple[int, str], str] = {}
         seeded_ts: list[tuple[int, float]] = []
         seeded_senders: list[tuple[int, int, str]] = []
         remote_replies: list[int] = []
         remote_files: list[int] = []
+        marks: dict[int, int] = {}
         for sid in sorted(stream_ids):
             project = stream_project(prefix, sid)
+            highest = 0
             for summary in core.list_threads(project):
-                if is_merge_tombstone(summary.key) and summary.status == "done":
-                    continue
-                slot = (sid, topic_fold(summary.key))
-                if slot not in new_index or summary.status == "open":
-                    new_index[slot] = summary.key
+                tombstone = is_merge_tombstone(summary.key) and summary.status == "done"
+                if not tombstone:
+                    slot = (sid, topic_fold(summary.key))
+                    if slot not in new_index or summary.status == "open":
+                        new_index[slot] = summary.key
                 for msg, ext_id in core.list_message_records(project, summary.key):
                     if not ext_id:
+                        continue
+                    if msg.role == "user":
+                        if is_positive_id(ext_id):
+                            mid = int(ext_id)
+                            highest = max(highest, mid)
+                            if not tombstone and (
+                                parsed := parse_speaker_header(msg.text)
+                            ):
+                                seeded_senders.append((mid, parsed[0], parsed[1]))
+                        elif not tombstone:
+                            try:
+                                mids = parse_message_ids(ext_id)
+                            except ValueError:
+                                continue
+                            if parsed := parse_speaker_header(msg.text):
+                                seeded_senders.append((mids[0], parsed[0], parsed[1]))
+                        continue
+                    if tombstone:
                         continue
                     try:
                         mids = parse_message_ids(ext_id)
                     except ValueError:
-                        continue
-                    if msg.role == "user":
-                        if parsed := parse_speaker_header(msg.text):
-                            seeded_senders.append((mids[0], parsed[0], parsed[1]))
                         continue
                     if msg.reply_to:
                         remote_replies.append(mids[0])
@@ -423,6 +439,7 @@ class RealmState:
                     if epoch is not None:
                         for mid in mids:
                             seeded_ts.append((mid, epoch))
+            marks[sid] = highest
         with self._lock:
             self._topic_keys = new_index
             for mid, epoch in seeded_ts:
@@ -437,6 +454,7 @@ class RealmState:
             for mid in remote_files:
                 if mid not in self._file_links:
                     self._file_links[mid] = ()
+        return marks
 
     def tracked_key(self, stream_id: int, topic: str) -> str | None:
         with self._lock:

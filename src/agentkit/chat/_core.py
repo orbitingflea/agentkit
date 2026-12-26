@@ -496,6 +496,12 @@ class Core:
         return recs[-limit:] if limit is not None else recs
 
     @gated
+    def has_live_ext_id(self, project: str, thread_id: str, ext_id: str) -> bool:
+        check_str(ext_id, "ext_id")
+        with self._store.locked():
+            return self._store.has_exact_live_ext_id(project, thread_id, ext_id)
+
+    @gated
     def thread_log(self, project: str, thread_id: str) -> T.ThreadLog:
         with self._store.locked():
             self._store.require(project, thread_id)

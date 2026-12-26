@@ -451,15 +451,18 @@ class CachedLog:
                     self.ext_chunk_any.setdefault(chunk, idx)
                     self.ext_chunk_live.setdefault(chunk, idx)
 
-    def find_ext(self, ext_id: str, *, live_only: bool) -> LogEntry | None:
+    def find_ext(
+        self, ext_id: str, *, live_only: bool, exact_only: bool = False
+    ) -> LogEntry | None:
         if not ext_id:
             return None
         self.ensure_ext_index()
         exact = self.ext_exact_live if live_only else self.ext_exact_any
-        chunk = self.ext_chunk_live if live_only else self.ext_chunk_any
-        assert exact is not None and chunk is not None
+        assert exact is not None
         idx = exact.get(ext_id)
-        if idx is None:
+        if idx is None and not exact_only:
+            chunk = self.ext_chunk_live if live_only else self.ext_chunk_any
+            assert chunk is not None
             idx = chunk.get(ext_id)
         return None if idx is None else self.entries[idx]
 

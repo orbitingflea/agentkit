@@ -459,3 +459,43 @@ def test_list_all_with_mtime_validation_errors_and_clone_isolation(
     )
     with pytest.raises(ValueError, match="Invalid thread_id"):
         store.list_all_with_mtime("p1", status="open")
+
+
+def test_has_exact_live_ext_id_ignores_deleted_and_comma_chunks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ThreadStore(tmp_path)
+    read_calls = 0
+    real_read = chat_log.read_log
+
+    def spy_read(path: Path) -> Any:
+        nonlocal read_calls
+        read_calls += 1
+        return real_read(path)
+
+    monkeypatch.setattr(chat_log, "read_log", spy_read)
+
+    m_chunked = store.append_message("p1", "t1", "agent", "split", ext_id="100,101")
+    m_single = store.append_message("p1", "t1", "user", "exact", ext_id="200")
+    assert read_calls == 0
+
+    assert store.has_exact_live_ext_id("p1", "t1", "200") is True
+    assert store.has_exact_live_ext_id("p1", "t1", "100,101") is True
+    assert store.has_exact_live_ext_id("p1", "t1", "100") is False
+    assert store.has_exact_live_ext_id("p1", "t1", "101") is False
+    assert store.has_exact_live_ext_id("p1", "t1", "") is False
+    assert store.has_exact_live_ext_id("p1", "missing", "200") is False
+
+    store.append_delete("p1", "t1", m_single.id)
+    assert store.has_exact_live_ext_id("p1", "t1", "200") is False
+    assert store.find_by_ext_id_any("p1", "t1", "200") is not None
+
+    # A later live entry with the same ext_id restores exact live match.
+    store.append_message("p1", "t1", "user", "exact-again", ext_id="200")
+    assert store.has_exact_live_ext_id("p1", "t1", "200") is True
+
+    # Editing an entry's ext_id invalidates the old exact match and indexes the new one.
+    store.append_edit("p1", "t1", m_chunked.id, "merged", ext_id="100")
+    assert store.has_exact_live_ext_id("p1", "t1", "100,101") is False
+    assert store.has_exact_live_ext_id("p1", "t1", "100") is True
+    assert read_calls == 0
