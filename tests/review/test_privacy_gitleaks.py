@@ -151,6 +151,30 @@ def test_patch_files_are_scanned_by_changed_file_inside_the_scan_folder(
     assert not outside.exists()
 
 
+def test_every_word_of_a_subject_and_no_git_hash_of_a_patch_is_scanned(
+    tmp_path: Path, git_repo: Any
+) -> None:
+    repo = git_repo.path
+    base = git_repo.commit("init", files={"a.txt": "v1\n"})
+    subject = "fix\u2028one\x0btwo three\x85four"
+    head = git_repo.commit(subject, files={"a.txt": "v2\n"})
+    with freeze_workspace(
+        GitTarget(repo=repo, base=base, head=head), staging_dir=tmp_path / "git"
+    ) as ws:
+        assert ws.commits == (f"{head} {subject}",)
+        assert workspace_texts(ws)[0].text == subject
+
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    rename = "Subject: a rename\nrename from a\nrename to b"
+    (payload / "r.patch").write_text(
+        f"From {head} Mon Sep 17 00:00:00 2001\n{rename}\n", encoding="utf-8"
+    )
+    with freeze_workspace(PathTarget(payload), staging_dir=tmp_path / "path") as ws:
+        texts = [t.text for t in workspace_texts(ws) if t.scope == "file"]
+    assert texts == [rename]
+
+
 @needs_gitleaks
 def test_real_gitleaks_commit_hashes_patch_surrounding_timestamps_and_attachments(
     tmp_path: Path, git_repo: Any

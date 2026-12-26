@@ -133,7 +133,7 @@ def _freeze_git_tree(
         f"^{diff_base}",
     ).stdout
     commits = tuple(
-        line for line in log_out.decode("utf-8", "replace").splitlines() if line
+        line for line in log_out.decode("utf-8", "replace").split("\n") if line
     )
     diff_bytes = run_git(
         repo.git_dir,

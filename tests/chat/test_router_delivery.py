@@ -102,7 +102,7 @@ def test_lazy_per_subscriber_claim_unblocks_other_threads_and_isolates_errors(
         assert not router.snapshot().active_sessions
 
 
-def test_lazy_claim_base_exception_leaves_other_subscribers_unclaimed(
+def test_an_aborted_turn_frees_its_session_and_the_others_still_get_the_message(
     tmp_path: Path,
 ) -> None:
     class _AbortError(BaseException):
@@ -122,7 +122,10 @@ def test_lazy_claim_base_exception_leaves_other_subscribers_unclaimed(
         router.subscribe("b-sess", "k1")
         with pytest.raises(_AbortError):
             router.on_message("p1", "k1", "boom")
-        assert not router.snapshot().active_sessions
+        wait_until(
+            lambda: {"a-sess", "b-sess"} == {sid for sid, _, _ in runtime.calls}
+            and not router.snapshot().active_sessions
+        )
         router.on_message("p1", "k1", "after")
         assert any(
             sid == "b-sess" and "after" in prompt for sid, prompt, _ in runtime.calls
