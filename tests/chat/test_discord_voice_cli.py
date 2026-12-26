@@ -60,7 +60,7 @@ def test_example_config_loads() -> None:
         ({"t3code": []}, "t3code"),
         ({"use_t3_turn_endpoint": 1}, "use_t3_turn_endpoint"),
         ({"voice": {"pause_check_s": 9}}, "pause_check_s must not exceed"),
-        ({"voice": {"sample_rate": 48000}}, "voice.sample_rate must be 16000"),
+        ({"voice": {"sample_rate": 48000}}, "voice sample_rate must be 16000"),
     ],
 )
 def test_cli_reports_config_errors(

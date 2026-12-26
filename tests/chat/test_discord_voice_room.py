@@ -101,6 +101,25 @@ def test_listens_again_after_the_receiver_stops() -> None:
     in_call(scenario)
 
 
+def test_stops_listening_at_once_when_moved_during_a_slow_end_of_turn_check() -> None:
+    checking, answer = threading.Event(), threading.Event()
+
+    def slow_check(_wav: bytes) -> bool:
+        checking.set()
+        return answer.wait(5)
+
+    async def scenario(call: Call, _task: asyncio.Task[None]) -> None:
+        call.voice.say(call.alice)
+        call.now += 1.0
+        await until(checking.is_set)
+        call.voice.channel = FakeVoiceChannel(FakeClient(), call.guild, "private")
+        await until(lambda: not call.voice.is_listening())
+        answer.set()
+
+    call = in_call(scenario, slow_check)
+    assert [clip.speaker_id for clip in call.clips] == [str(call.alice.id)]
+
+
 def test_stopping_during_a_slow_end_of_turn_check_keeps_every_clip() -> None:
     checking, answer = threading.Event(), threading.Event()
     bob = FakeUser("Bob")

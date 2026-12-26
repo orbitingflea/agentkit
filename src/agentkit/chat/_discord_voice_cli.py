@@ -63,9 +63,6 @@ def load_config(path: str | Path) -> DiscordVoiceConfig:
     data = load_object(path)
     reject_unknown_keys(data, _CONFIG_KEYS, "config")
     allowed = data.get("allowed_user_ids")
-    voice = parse_voice(data.get("voice"))
-    if voice.sample_rate != 16_000:
-        raise ValueError("config.voice.sample_rate must be 16000")
     return DiscordVoiceConfig(
         data_dir=require_path(data, "data_dir"),
         socket_path=require_path(data, "socket_path"),
@@ -77,7 +74,7 @@ def load_config(path: str | Path) -> DiscordVoiceConfig:
             else check_snowflakes(allowed, "config.allowed_user_ids")
         ),
         use_t3_turn_endpoint=opt_bool(data, "use_t3_turn_endpoint"),
-        voice=voice,
+        voice=parse_voice(data.get("voice")),
         t3code=parse_t3code(data.get("t3code"), attach_only=False),
     )
 

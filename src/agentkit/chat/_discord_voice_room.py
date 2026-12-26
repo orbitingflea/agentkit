@@ -93,21 +93,25 @@ class VoiceRoom:
             self._last_occupied = self._clock()
         return self._clock() - self._last_occupied >= EMPTY_GRACE_S
 
-    async def _tick(self) -> None:
-        """Tick off the event loop, and keep the clips even when cancelled."""
-        ticking = asyncio.create_task(asyncio.to_thread(self._segmenter.tick))
-        try:
-            await asyncio.shield(ticking)
-        finally:
-            self._on_clips(await ticking)
+    def _tick(self) -> None:
+        self._on_clips(self._segmenter.tick())
 
     async def run(self) -> None:
+        ticking: asyncio.Task[None] | None = None
         try:
             while not self._is_over():
                 if self._voice.is_connected() and not self._voice.is_listening():
                     self._voice.listen(self._make_sink(self._voice, self._segmenter))
-                await self._tick()
+                if ticking is None:
+                    ticking = asyncio.create_task(asyncio.to_thread(self._tick))
                 await asyncio.sleep(POLL_S)
+                if ticking.done():
+                    await ticking
+                    ticking = None
         finally:
             self._voice.stop_listening()
-            self._on_clips(self._segmenter.flush_all())
+            try:
+                if ticking is not None:
+                    await asyncio.wait({ticking})
+            finally:
+                self._on_clips(self._segmenter.flush_all())

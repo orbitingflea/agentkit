@@ -91,6 +91,8 @@ class DiscordVoiceAdapter:
         self._send_timeout = check_seconds(
             send_timeout, "send_timeout", allow_zero=False
         )
+        if voice_config is not None and voice_config.sample_rate != 16_000:
+            raise ValueError("voice sample_rate must be 16000")
         self._client_factory = client_factory or self._create_client
         self._clock = clock
         self._make_segmenter = partial(
