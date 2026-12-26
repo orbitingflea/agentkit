@@ -341,26 +341,20 @@ def test_session_stream_event_constructor_backward_compat_and_raw_event(
         "2026-12-20",
         cur,
     )
-    assert (four_pos.item_id, four_pos.kind, four_pos.event) == (None, None, None)
+    assert (four_pos.item_id, four_pos.event) == (None, None)
 
     five_pos = SessionStreamEvent(2, "User: hi", None, cur, "item-2")
     assert five_pos.item_id == "item-2"
-    assert (five_pos.kind, five_pos.event) == (None, None)
+    assert five_pos.event is None
 
-    kw_without_kind = SessionStreamEvent(
-        seq=3, text="User: hi", as_of=None, cursor_after=cur
-    )
-    assert (kw_without_kind.seq, kw_without_kind.kind, kw_without_kind.event) == (
-        3,
-        None,
-        None,
-    )
+    kw = SessionStreamEvent(seq=3, text="User: hi", as_of=None, cursor_after=cur)
+    assert (kw.seq, kw.item_id, kw.event) == (3, None, None)
 
     raw = SessionEvent(kind="assistant", text="done")
     from_event = SessionStreamEvent(
         seq=4, text="Assistant: done", as_of=None, cursor_after=cur, event=raw
     )
-    assert from_event.kind == "assistant" and from_event.event == raw
+    assert from_event.event == raw
 
     tr = tmp_path / "s.jsonl"
     tr.write_text(
@@ -369,8 +363,8 @@ def test_session_stream_event_constructor_backward_compat_and_raw_event(
     )
     file_batch = FileSessionTarget.from_input(tr).read()
     assert file_batch is not None and len(file_batch.events) == 1
-    assert file_batch.events[0].kind == "user"
     assert file_batch.events[0].event is not None
+    assert file_batch.events[0].event.kind == "user"
     assert file_batch.events[0].event.text == "Hello from file"
 
     serve_t3(
@@ -399,6 +393,6 @@ def test_session_stream_event_constructor_backward_compat_and_raw_event(
     )
     t3_batch = T3SessionTarget(thread_id="thr-compat").read()
     assert t3_batch is not None and len(t3_batch.events) == 1
-    assert t3_batch.events[0].kind == "user"
     assert t3_batch.events[0].event is not None
+    assert t3_batch.events[0].event.kind == "user"
     assert t3_batch.events[0].event.text == "Hello from t3"

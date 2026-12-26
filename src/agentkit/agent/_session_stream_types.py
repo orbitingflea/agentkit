@@ -16,7 +16,7 @@ from agentkit._source_hash import (
     sanitize_source_session_id,
 )
 from agentkit.agent._errors import ConfigError
-from agentkit.agent._view_types import SessionEvent, SessionEventKind
+from agentkit.agent._view_types import SessionEvent
 
 if TYPE_CHECKING:
     from agentkit.agent._session_stream import SessionTarget
@@ -156,12 +156,7 @@ class SessionStreamEvent:
     as_of: str | None
     cursor_after: SessionCursor
     item_id: str | None = None
-    kind: SessionEventKind | None = None
     event: SessionEvent | None = None
-
-    def __post_init__(self) -> None:
-        if self.kind is None and self.event is not None:
-            object.__setattr__(self, "kind", self.event.kind)
 
 
 @dataclass(frozen=True, slots=True)

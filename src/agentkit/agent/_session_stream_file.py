@@ -155,7 +155,6 @@ class FileSessionTarget:
                         as_of=extract_iso_date(event.ts)
                         or extract_record_iso_date(lines[event.line - 1]),
                         cursor_after=cursor_after,
-                        kind=event.kind,
                         event=event,
                     )
                 )

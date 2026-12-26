@@ -70,7 +70,6 @@ def _make_batch(
                 as_of=extract_iso_date(ev.ts),
                 cursor_after=T3SessionCursor(position=ev.line - 1),
                 item_id=ev.item_id,
-                kind=ev.kind,
                 event=ev,
             )
         )
