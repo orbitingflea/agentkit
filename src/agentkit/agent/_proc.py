@@ -190,6 +190,8 @@ def _session_pids(
         if pid == self_pid or pid == exclude:
             continue
         try:
+            if os.getsid(pid) != sid:
+                continue
             stat_text = (_PROC / name / "stat").read_text("ascii", errors="ignore")
             fields = stat_text[stat_text.rindex(")") + 2 :].split()
             if (
