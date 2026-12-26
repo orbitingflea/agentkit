@@ -89,19 +89,24 @@ class RouterStore:
             "rows": [_item(row) for row in rows],
         }
         body = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-        with self._locked():
-            before = _file_identity(self._path)
-            try:
-                atomic_write_text(self._path, body, prefix=".subscriptions.")
-            except Exception as exc:
+        replaced = False
+        try:
+            with self._locked():
+                before = _file_identity(self._path)
                 try:
-                    changed = _file_identity(self._path) != before
-                except OSError:
-                    changed = True
-                if changed:
-                    args = exc.args if isinstance(exc, OSError) else (str(exc),)
-                    raise AmbiguousSaveError(*args) from exc
-                raise
+                    atomic_write_text(self._path, body, prefix=".subscriptions.")
+                except Exception:
+                    try:
+                        replaced = _file_identity(self._path) != before
+                    except OSError:
+                        replaced = True
+                    raise
+                replaced = True
+        except Exception as exc:
+            if replaced:
+                args = exc.args if isinstance(exc, OSError) else (str(exc),)
+                raise AmbiguousSaveError(*args) from exc
+            raise
 
     @contextmanager
     def _locked(self) -> Generator[None]:

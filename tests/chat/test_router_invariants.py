@@ -357,6 +357,33 @@ def test_post_replace_fsync_dir_failure_fails_closed_without_diverging_from_disk
         with pytest.raises(RuntimeError, match="has stopped"):
             router.subscribers_of(thread.id)
 
+    # 3. Ambiguous `claim` save does not discard the session already written to disk.
+    d3 = tmp_path / "claim"
+    discarded: list[str] = []
+
+    class _DiscardTrackingRuntime(MockRuntime):
+        def discard(self, session_id: str) -> None:
+            discarded.append(session_id)
+
+    monkeypatch.setattr(_slots, "fsync_dir", real_fsync_dir)
+    with chat(d3, RecordingAdapter(), _DiscardTrackingRuntime()) as (_core, router):
+        ing = router.ingest_message("p1", "k1", "first")
+        calls = {"n": 0}
+
+        def fail_second_fsync(path: str | Path) -> None:
+            if Path(path) == d3 / "router":
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise OSError(errno.EIO, "claim dir fsync failed")
+            real_fsync_dir(path)
+
+        monkeypatch.setattr(_slots, "fsync_dir", fail_second_fsync)
+        with pytest.raises(AmbiguousSaveError, match="claim dir fsync failed"):
+            router.dispatch_ingested(ing)
+        assert discarded == []
+        rows, _ = RouterStore(d3).load_v2()
+        assert {row.session_id for row in rows} == {"sess-1"}
+
 
 def test_concurrent_external_post_during_sync_open_files_does_not_skip_undelivered_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

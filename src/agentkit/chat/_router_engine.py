@@ -245,9 +245,9 @@ class DeliveryEngine:
         first_tid: str,
         prompt: str | None,
         stack: contextlib.ExitStack,
-    ) -> tuple[list[str], tuple[str, str, list[Attachment]] | None]:
+    ) -> tuple[list[str], tuple[str, str, dict[str, str], list[Attachment]] | None]:
         logs: Logs = {}
-        # Hold the session's thread locks across pick + file open so a
+        # Hold the session's thread locks across pick + file open + token issue so a
         # concurrent post_for cannot acknowledge undelivered files before
         # runtime.turn runs.
         lock_ctx: AbstractContextManager[None] = (
@@ -308,7 +308,7 @@ class DeliveryEngine:
                         assert prepared is not None
                         try:
                             try:
-                                self._run_turn(*prepared)
+                                self.runtime.turn(*prepared)
                             finally:
                                 file_stack.close()
                         except T.SessionInvalidError:
@@ -345,15 +345,19 @@ class DeliveryEngine:
 
     def _start(self, question: str, name: str) -> Owner:
         """Put a new session where `name` was."""
-        sid, answer = self.runtime.start(self._sys_prompt), [""]
+        sid, answer, keep = self.runtime.start(self._sys_prompt), [""], False
         try:
             answer = (
                 self._ask_renew(name, sid)
                 if question == "renew"
                 else self.ask(question, name, sid)
             )
+            keep = answer[0] == "given"
+        except AmbiguousSaveError:
+            keep = True
+            raise
         finally:
-            if answer[0] != "given":
+            if not keep:
                 self.runtime.discard(sid)
         if answer == ["in_use"]:
             raise ValueError(f"New session {sid!r} is already in use")
@@ -376,7 +380,7 @@ class DeliveryEngine:
         logs: Logs,
         prompt: str | None,
         stack: contextlib.ExitStack,
-    ) -> tuple[str, str, list[Attachment]]:
+    ) -> tuple[str, str, dict[str, str], list[Attachment]]:
         tid, sid = step[1:3]
         fresh, renewed, shared = (flag == "1" for flag in step[3:6])
         start, *places = map(int, step[6:])
@@ -400,15 +404,10 @@ class DeliveryEngine:
             if msg.role == "user"
             for file in self._core.open_files(project, tid, msg, stack)
         ]
-        return sid, text, files
-
-    def _run_turn(self, sid: str, text: str, files: list[Attachment]) -> None:
         token = self._ipc.issue_token(sid)
+        stack.callback(self._ipc.revoke_token, token)
         env = {T.ENV_SOCKET: self._ipc.socket_path, T.ENV_TOKEN: token}
-        try:
-            self.runtime.turn(sid, text, env, files)
-        finally:
-            self._ipc.revoke_token(token)
+        return sid, text, env, files
 
     def show_typing(self, *, strict: bool = False, retry: bool = False) -> None:
         """Make each typing call that is due; with `strict`, raise the error of a new one."""
