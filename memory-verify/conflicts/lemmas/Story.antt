@@ -1,7 +1,8 @@
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, false, inl, inr, refl, true, ℕ, ◌≡◌, ◌≢◌, ◌⊎◌
 from Rattle.conflicts.specs.Base use
-    H7Gate, HasReceipt, In, Resolves, SideHasReceipt, card_live_winner, effective_rev_of
+    H7Gate, HasReceipt, In, Resolves, SideHasReceipt, card_live_winner, effective_rev_of,
+    last_matching_receipt
 from Rattle.conflicts.types use
     Action, Allow, Block, CardStatus, GateDecision, KeepA, KeepB, KeptA, KeptB, Local, Pool,
     Receipt, Rejected, ResolveOutcome, SideInput, Synced
@@ -42,35 +43,37 @@ cross_pool_keep_b_never_deletes_local_when_synced_absent card_a card_b outcome _
 
 pub h7_live_partner_requires_live_receipt
   : (receipts : List Receipt) (local_card synced_partner : SideInput) (live_rev : ℕ)
-    (synced_loaded after_rec_removed local_unchanged_or_deleted : Bool)
+    (synced_loaded after_rec_removed any_redirect_target_live local_unchanged_or_deleted : Bool)
     → synced_partner.live_before_rev ≡ Some live_rev
     → synced_partner.after_present ≡ true
-    → H7Gate receipts local_card synced_partner false synced_loaded after_rec_removed local_unchanged_or_deleted Allow
-    → (r : Receipt) × HasReceipt receipts synced_partner.item_id live_rev r
-h7_live_partner_requires_live_receipt receipts local_card synced_partner live_rev _ _ _ live after_live gate =
+    → H7Gate receipts local_card synced_partner false synced_loaded after_rec_removed any_redirect_target_live local_unchanged_or_deleted Allow
+    → (r : Receipt)
+      × (last_matching_receipt receipts synced_partner.item_id live_rev ≡ Some r)
+      × HasReceipt receipts synced_partner.item_id live_rev r
+h7_live_partner_requires_live_receipt receipts local_card synced_partner live_rev _ _ _ _ live after_live gate =
   elim (gate.0 refl) [
     | inl unch ↦ absurd (grind only (unch))
-    | inr (inl (_, _, _, absent, _)) ↦ absurd (grind only (live, absent))
-    | inr (inr (inl (_, (r, (rev, eff, has)), _))) ↦
+    | inr (inl (_, _, _, absent, _, _)) ↦ absurd (grind only (live, absent))
+    | inr (inr (inl (_, (r, (rev, eff, is_last, has), _)))) ↦
       let eq_rev : rev ≡ live_rev = grind only (live, eff) in
-      (r, (has.0, has.1, has.2 ∙ eq_rev))
-    | inr (inr (inr (_, _, not_after, _))) ↦ absurd (grind only (after_live, not_after))
+      (r, grind only (eq_rev, is_last), (has.0, has.1, has.2 ∙ eq_rev))
+    | inr (inr (inr (_, (_, _, not_after, _, _, _, _, _)))) ↦ absurd (grind only (after_live, not_after))
   ]
 
 pub h7_rejects_stale_recorded_rev
   : (receipts : List Receipt) (local_card synced_partner : SideInput) (live_rev : ℕ)
-    (synced_loaded after_rec_removed local_unchanged_or_deleted : Bool)
+    (synced_loaded after_rec_removed any_redirect_target_live local_unchanged_or_deleted : Bool)
     (decision : GateDecision)
     → synced_partner.live_before_rev ≡ Some live_rev
     → synced_partner.after_present ≡ true
     → live_rev ≢ synced_partner.recorded_rev
     → ((r : Receipt) → In r receipts → r.item_id ≡ synced_partner.item_id → r.item_rev ≡ synced_partner.recorded_rev)
-    → H7Gate receipts local_card synced_partner false synced_loaded after_rec_removed local_unchanged_or_deleted decision
+    → H7Gate receipts local_card synced_partner false synced_loaded after_rec_removed any_redirect_target_live local_unchanged_or_deleted decision
     → decision ≡ Block
-h7_rejects_stale_recorded_rev receipts local_card synced_partner live_rev sl ar lu Allow live after_live neq only_stale gate =
-  let (r, (in_r, same_id, rev_is_live)) =
-    h7_live_partner_requires_live_receipt receipts local_card synced_partner live_rev sl ar lu live after_live gate
+h7_rejects_stale_recorded_rev receipts local_card synced_partner live_rev sl ar art lu Allow live after_live neq only_stale gate =
+  let (r, _, (in_r, same_id, rev_is_live)) =
+    h7_live_partner_requires_live_receipt receipts local_card synced_partner live_rev sl ar art lu live after_live gate
   in
   let rev_is_recorded : r.item_rev ≡ synced_partner.recorded_rev = only_stale r in_r same_id in
   absurd (neq (sym rev_is_live ∙ rev_is_recorded))
-h7_rejects_stale_recorded_rev _ _ _ _ _ _ _ Block _ _ _ _ _ = refl
+h7_rejects_stale_recorded_rev _ _ _ _ _ _ _ _ Block _ _ _ _ _ = refl

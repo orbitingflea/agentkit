@@ -54,9 +54,19 @@ scan_receipt item_id item_rev acc (r ∷ rest) =
 abbrev pub last_matching_receipt : List Receipt → ℕ → ℕ → Option Receipt
 last_matching_receipt receipts item_id item_rev = scan_receipt item_id item_rev None receipts
 
+abbrev pub side_receipt : List Receipt → SideInput → Option Receipt
+side_receipt receipts side =
+  elim (effective_rev_of side.live_before_rev side.recorded_rev) [
+    | None ↦ None
+    | Some rev ↦ last_matching_receipt receipts side.item_id rev
+  ]
+
 abbrev pub SideHasReceipt : List Receipt → SideInput → Receipt → Type 0
 SideHasReceipt receipts side r =
-  (rev : ℕ) × (effective_rev_of side.live_before_rev side.recorded_rev ≡ Some rev) × HasReceipt receipts side.item_id rev r
+  (rev : ℕ)
+    × (effective_rev_of side.live_before_rev side.recorded_rev ≡ Some rev)
+    × (last_matching_receipt receipts side.item_id rev ≡ Some r)
+    × HasReceipt receipts side.item_id rev r
 
 abbrev pub can_retire_for : SideInput → SideInput → Option Receipt → Bool
 can_retire_for loser winner None = false
@@ -69,22 +79,32 @@ can_retire_for loser winner (Some r) =
     && not winner.after_is_legacy
 
 abbrev pub H7Gate
-  : List Receipt → SideInput → SideInput → Bool → Bool → Bool → Bool → GateDecision → Type 0
-H7Gate receipts local_card synced_partner conflict_unchanged synced_loaded after_rec_removed local_unchanged_or_deleted decision =
+  : List Receipt → SideInput → SideInput → Bool → Bool → Bool → Bool → Bool → GateDecision → Type 0
+H7Gate receipts local_card synced_partner conflict_unchanged synced_loaded after_rec_removed any_redirect_target_live local_unchanged_or_deleted decision =
   (decision ≡ Allow →
     (conflict_unchanged ≡ true)
       ⊎ ((conflict_unchanged ≡ false)
         × (synced_loaded ≡ true)
         × (after_rec_removed ≡ true)
         × (synced_partner.live_before_rev ≡ None)
+        × (any_redirect_target_live ≡ false)
         × (((local_unchanged_or_deleted ≡ true) × (local_card.before_is_legacy ≡ true))
           ⊎ ((r : Receipt) × SideHasReceipt receipts local_card r)))
       ⊎ ((conflict_unchanged ≡ false)
-        × ((r : Receipt) × SideHasReceipt receipts synced_partner r)
-        × (((rc : Receipt) × SideHasReceipt receipts local_card rc)
-          ⊎ ((local_card.after_present ≡ false) × (local_card.before_is_legacy ≡ true))))
+        × ((r : Receipt) × SideHasReceipt receipts synced_partner r
+            × (((rc : Receipt) × SideHasReceipt receipts local_card rc)
+              ⊎ ((local_card.after_present ≡ false)
+                × (local_card.before_is_legacy ≡ true)
+                × (r.is_legacy ≡ false)
+                × (synced_partner.after_present ≡ true)
+                × (synced_partner.before_is_legacy ≡ false)
+                × (synced_partner.after_is_legacy ≡ false)))))
       ⊎ ((conflict_unchanged ≡ false)
-        × ((rc : Receipt) × SideHasReceipt receipts local_card rc)
-        × (synced_partner.after_present ≡ false)
-        × (synced_partner.before_is_legacy ≡ true)))
+        × ((rc : Receipt) × SideHasReceipt receipts local_card rc
+            × (synced_partner.after_present ≡ false)
+            × (synced_partner.before_is_legacy ≡ true)
+            × (rc.is_legacy ≡ false)
+            × (local_card.after_present ≡ true)
+            × (local_card.before_is_legacy ≡ false)
+            × (local_card.after_is_legacy ≡ false))))
     × (decision ≡ Block → conflict_unchanged ≡ false)

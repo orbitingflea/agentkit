@@ -18,17 +18,23 @@ Before trusting a clean pass on Python code that is modeled rather than compiled
 ```sh
 git diff --stat aac206e4329bef9c3cc72a34520325a7d392ab8f -- \
   memory-verify/ store-core/ delivery-core/ \
+  src/agentkit/_slots.py \
   src/agentkit/store/ src/agentkit/_store_access/_core.py \
-  src/agentkit/chat/_router.py src/agentkit/chat/_router_core.py \
-  src/agentkit/memory/_publish_gates.py src/agentkit/memory/_compactor_ops.py \
-  src/agentkit/memory/_compactor_plan.py src/agentkit/memory/_publish.py \
-  src/agentkit/memory/_journal.py src/agentkit/memory/_conflicts.py \
-  src/agentkit/memory/_source.py src/agentkit/review/ src/agentkit/task/
+  src/agentkit/chat/_log.py src/agentkit/chat/_router.py \
+  src/agentkit/chat/_router_core.py src/agentkit/chat/_router_engine.py \
+  src/agentkit/chat/_router_store.py src/agentkit/chat/_store.py \
+  src/agentkit/chat/_store_cache.py \
+  src/agentkit/memory/_locks.py src/agentkit/memory/_publish_gates.py \
+  src/agentkit/memory/_compactor_ops.py src/agentkit/memory/_compactor_plan.py \
+  src/agentkit/memory/_publish.py src/agentkit/memory/_journal.py \
+  src/agentkit/memory/_conflicts.py src/agentkit/memory/_source.py \
+  src/agentkit/review/ src/agentkit/task/
 git status --short -- \
   memory-verify/ store-core/ delivery-core/ \
+  src/agentkit/_slots.py \
   src/agentkit/store/ src/agentkit/_store_access/_core.py \
-  src/agentkit/chat/_router.py src/agentkit/chat/_router_core.py \
-  src/agentkit/memory/ src/agentkit/review/ src/agentkit/task/
+  src/agentkit/chat/ src/agentkit/memory/ \
+  src/agentkit/review/ src/agentkit/task/
 ```
 
 Move `sync_commit` forward only after confirming that the Rattle models and specs still match the covered Python code at the new commit and every proof target passes fresh.
@@ -44,10 +50,10 @@ Move `sync_commit` forward only after confirming that the Rattle models and spec
 
 ### 2. Memory H7 live-revision receipt soundness (`memory-verify/conflicts`)
 
-- **Property:** When a cross-pool conflict is modified or resolved while a live `synced` partner exists, the H7 gate computes the partner's effective revision from its live bytes (never falling back to a stale `recorded_rev`), selects the newest matching receipt, and allows the publish only if a valid source receipt matches `(partner.item_id, live_rev)`.
+- **Property:** Whenever a cross-pool conflict edit changes a card's bytes, removes the conflict record, or changes `(rev_a, rev_b)` or `partner_snapshot` while a live `synced` partner exists (metadata-only updates such as `status` or `recheck_after` with unchanged revisions, snapshot, and card bytes are skipped), the H7 gate computes the partner's effective revision from its live bytes (never falling back to a stale `recorded_rev`), binds both presence and legacy-retirement checks to the newest matching receipt (`last_matching_receipt`), and allows the publish only if that receipt matches `(partner.item_id, live_rev)`.
 - **Harm if broken:** A compactor resolves a conflict using a stale receipt from an older `synced` revision, overwriting or retiring cards against outdated facts.
 - **Python code:** `src/agentkit/memory/_publish_gates.py` (`evaluate_conflict_gate`, `_Side.may_retire_for`, `_require_receipts`), `src/agentkit/memory/_source.py` (`find_valid_receipt`), `src/agentkit/memory/_conflicts.py` (`resolve_redirect`).
-- **Rattle / AnTT proof:** `memory-verify/conflicts/src/lib.rt` (`effective_rev`, `find_valid_receipt`, `may_retire_for`, `lookup_side_receipt`, `h7_cross_pool_gate`), `memory-verify/conflicts/specs/Base.antt` (`effective_rev_of`, `last_matching_receipt`, `HasReceipt`, `SideHasReceipt`, `H7Gate`), `memory-verify/conflicts/lemmas/Story.antt` (`h7_live_partner_requires_live_receipt`, `h7_rejects_stale_recorded_rev`).
+- **Rattle / AnTT proof:** `memory-verify/conflicts/src/lib.rt` (`effective_rev`, `find_valid_receipt`, `may_retire_for`, `lookup_side_receipt`, `h7_cross_pool_gate`), `memory-verify/conflicts/specs/Base.antt` (`effective_rev_of`, `last_matching_receipt`, `side_receipt`, `HasReceipt`, `SideHasReceipt`, `H7Gate`), `memory-verify/conflicts/lemmas/Story.antt` (`h7_live_partner_requires_live_receipt`, `h7_rejects_stale_recorded_rev`).
 
 ### 3. Memory WAL crash-recovery atomicity and idempotence (`memory-verify/journal`)
 
@@ -65,9 +71,9 @@ Move `sync_commit` forward only after confirming that the Rattle models and spec
 
 ### 5. Chat router delivery, restart, and typing signs (`delivery-core/`)
 
-- **Property:** An agent moves past an addressed message only after a completed turn, a post acknowledgement, or joining the thread after that message; every waiting thread has an active owner except when the router is closed, after a failed turn, or when its log cannot be read (waiting for the next message or restart); restarts preserve router state across incomplete saves; and each thread has at most one active typing-sign call.
+- **Property:** An agent moves past an addressed message only after a completed turn, a post acknowledgement, or joining the thread after that message; every waiting thread has either an active session at work or a thread inspection still due (for example after a restart), except when the router is closed, after a failed turn, or when its log cannot be read (waiting for the next message or restart); restarts preserve router state across incomplete saves; and each thread has at most one active typing-sign call.
 - **Harm if broken:** Silently dropped user messages, stuck threads with no worker, duplicate concurrent turns on one session, or stale typing indicators.
-- **Python glue:** `src/agentkit/chat/_router.py` (`Router`), `src/agentkit/chat/_router_core.py` (`DeliveryCore`).
+- **Python glue:** `src/agentkit/chat/_router.py` (`Router`), `src/agentkit/chat/_router_core.py` (`DeliveryCore`), `src/agentkit/chat/_router_engine.py`, `src/agentkit/chat/_router_store.py`, `src/agentkit/chat/_store.py`, `src/agentkit/chat/_log.py`.
 - **Rattle / AnTT proof:** `delivery-core/history/` (`//history:history`), `delivery-core/desk/` (`//desk:desk`), `delivery-core/signs/` (`//signs:signs`), and `delivery-core/program/` (`//program:program`).
 
 ### 6. Python boundary and glue invariants (`src/agentkit/{store,chat,memory,review,task}`)
@@ -122,6 +128,7 @@ env -u AGENT_LAUNCH_HOOK \
   AGENTKIT_DELIVERY_CORE_BIN="$PWD/delivery-core/out/agentkit-delivery-core" \
   python -m pytest -q \
   tests/store/test_store_core.py \
+  tests/store/test_cold_archive.py \
   tests/chat/test_delivery_core.py \
   tests/chat/test_router_invariants.py \
   tests/chat/test_store_invariants.py \
@@ -151,11 +158,11 @@ env -u AGENT_LAUNCH_HOOK \
 
 ## Deliberate-fault verification
 
-When changing a spec, proof, or modeled rule, prove that the Rattle proof targets alone still catch breaks. Back up only the single file you plan to mutate in `/tmp` before planting a scratch fault so unrelated edits and your in-progress proof changes stay intact, run Step 1 only (never relying on unit tests), confirm rejection, and restore that backup:
+When changing a spec, proof, or modeled rule, prove that the Rattle proof targets alone still catch breaks. Back up only the single file you plan to mutate to a unique file in `/tmp` via `mktemp` so unrelated edits, in-progress proof changes, and concurrent checkouts cannot collide; run Step 1 only (never relying on unit tests), confirm rejection, and restore that backup:
 
-1. **Cross-pool live-winner check:** Copy `memory-verify/conflicts/src/lib.rt` to `/tmp/conflicts_lib.rt.bak`, remove `if !is_live_winner(compactor_pool, card_b) { return ResolveOutcome::Rejected; }` from `resolve_conflict`, run `(cd memory-verify && bazel build --jobs=1 //conflicts:conflicts)`, and confirm Rattle rejects `resolve_conflict` with an unprovable `Resolves` goal. Restore with `mv /tmp/conflicts_lib.rt.bak memory-verify/conflicts/src/lib.rt`.
-2. **H7 live-revision receipt check:** Copy `memory-verify/conflicts/src/lib.rt` to `/tmp/conflicts_lib.rt.bak`, change `effective_rev` so `Some(_)` returns `Some(recorded_rev)`, run `(cd memory-verify && bazel build --jobs=1 //conflicts:conflicts)`, and confirm Rattle rejects `effective_rev`. Restore with `mv /tmp/conflicts_lib.rt.bak memory-verify/conflicts/src/lib.rt`.
-3. **WAL idempotence check:** Copy `memory-verify/journal/src/lib.rt` to `/tmp/journal_lib.rt.bak`, remove `if current == new_val { return OpAction::SkipAlreadyApplied; }` from `decide_op`, run `(cd memory-verify && bazel build --jobs=1 //journal:journal)`, and confirm Rattle rejects `decide_op`. Restore with `mv /tmp/journal_lib.rt.bak memory-verify/journal/src/lib.rt`.
+1. **Cross-pool live-winner check:** Save `bak=$(mktemp /tmp/memory-verify-XXXXXX.rt)` and `cp memory-verify/conflicts/src/lib.rt "$bak"`. Remove `if !is_live_winner(compactor_pool, card_b) { return ResolveOutcome::Rejected; }` from `resolve_conflict`, run `(cd memory-verify && bazel build --jobs=1 //conflicts:conflicts)`, and confirm Rattle rejects `resolve_conflict` with an unprovable `Resolves` goal. Restore with `mv "$bak" memory-verify/conflicts/src/lib.rt`.
+2. **H7 live-revision receipt check:** Save `bak=$(mktemp /tmp/memory-verify-XXXXXX.rt)` and `cp memory-verify/conflicts/src/lib.rt "$bak"`. Change `effective_rev` so `Some(_)` returns `Some(recorded_rev)`, run `(cd memory-verify && bazel build --jobs=1 //conflicts:conflicts)`, and confirm Rattle rejects `effective_rev`. Restore with `mv "$bak" memory-verify/conflicts/src/lib.rt`.
+3. **WAL idempotence check:** Save `bak=$(mktemp /tmp/memory-verify-XXXXXX.rt)` and `cp memory-verify/journal/src/lib.rt "$bak"`. Remove `if current == new_val { return OpAction::SkipAlreadyApplied; }` from `decide_op`, run `(cd memory-verify && bazel build --jobs=1 //journal:journal)`, and confirm Rattle rejects `decide_op`. Restore with `mv "$bak" memory-verify/journal/src/lib.rt`.
 
 After restoring the backup file, re-run Step 1 to confirm a clean pass.
 

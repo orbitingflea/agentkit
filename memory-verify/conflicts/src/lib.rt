@@ -155,6 +155,7 @@ pub fn may_retire_for(
 }
 
 pub fn lookup_side_receipt(receipts: &Vec<Receipt>, side: SideInput) -> Option<Receipt>
+    ensures exact { result ≡ specs.side_receipt receipts.now side }
     ensures some { (r : types.Receipt) → result ≡ Some r → specs.SideHasReceipt receipts.now side r }
     ensures none { result ≡ None → (r : types.Receipt) → ¬ specs.SideHasReceipt receipts.now side r }
 {
@@ -171,6 +172,7 @@ pub fn h7_cross_pool_gate(
     conflict_unchanged: bool,
     synced_loaded: bool,
     after_rec_removed: bool,
+    any_redirect_target_live: bool,
     local_unchanged_or_deleted: bool,
 ) -> GateDecision
     requires { synced_partner.after_present ≡ specs.opt_is_some synced_partner.live_before_rev }
@@ -182,6 +184,7 @@ pub fn h7_cross_pool_gate(
             conflict_unchanged
             synced_loaded
             after_rec_removed
+            any_redirect_target_live
             local_unchanged_or_deleted
             result
     }
@@ -190,7 +193,11 @@ pub fn h7_cross_pool_gate(
         return GateDecision::Allow;
     }
     let card_receipt = lookup_side_receipt(receipts, local_card);
-    if synced_loaded && after_rec_removed && synced_partner.live_before_rev.is_none() {
+    if synced_loaded
+        && after_rec_removed
+        && synced_partner.live_before_rev.is_none()
+        && !any_redirect_target_live
+    {
         if local_unchanged_or_deleted && local_card.before_is_legacy {
             return GateDecision::Allow;
         }
