@@ -28,7 +28,7 @@ def blob_relpath(sha256: str) -> Path:
 
 def _local_repository_path(repository: str) -> str | None:
     kind, sep, rest = repository.partition(":")
-    if not sep or not kind or "/" in kind:
+    if not sep or len(kind) <= 1 or "/" in kind:
         return repository
     if kind == "local":
         return rest

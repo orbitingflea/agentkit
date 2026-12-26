@@ -530,8 +530,20 @@ class LocalStore:
                 artifact = self._fetch_artifact(conn, artifact_id)
                 conn.commit()
             except BaseException:
-                if created_blob and conn.in_transaction:
-                    dest.unlink(missing_ok=True)
+                if created_blob:
+                    uncommitted = conn.in_transaction
+                    if not uncommitted:
+                        with contextlib.suppress(sqlite3.Error):
+                            uncommitted = (
+                                conn.execute(
+                                    "SELECT 1 FROM artifacts "
+                                    "WHERE artifact_id = ? AND sha256 = ?",
+                                    (artifact_id, staged.sha256),
+                                ).fetchone()
+                                is None
+                            )
+                    if uncommitted:
+                        dest.unlink(missing_ok=True)
                 raise
             for sha256 in stale:
                 self.blob_path(sha256).unlink(missing_ok=True)

@@ -820,6 +820,7 @@ def test_sync_keeps_backed_up_blobs_evictable_under_concurrent_list_blobs(
         "../repo",
         "./a:b",
         ":repo",
+        "C:/repo",
         "local:",
         "local:repo",
         "local:./repo",
