@@ -6,7 +6,7 @@ These two Rattle libraries check models of [review](../src/agentkit/review). Nei
 
 `World` maps ledger keys to rows. A privacy key identifies the input, policy digest and repository. A push key identifies the classifier and raw Git change records. Editing rule text leaves a push key unchanged. `Run` permits any sequence of writes, including late results from concurrent checks. SQLite serializes each update at the row in [the store](../src/agentkit/review/_store.py).
 
-A fast write fills an empty row. Only a fast block can advance to a recheck. An inline size failure may lead directly to a recheck on an empty row. A fast privacy pass and either final decision persist through every later write. For push checks the first pass writes nothing, and only a block offers a rebuttal. A temporary failure leaves that block available for retry. A completed rebuttal settles it. Writes leave all other keys alone.
+A fast write fills an empty row. A completed recheck supersedes either fast result. An inline size failure may lead directly to a recheck on an empty row. A recheck that detects a leak blocks even when a concurrent fast check passes, whichever result arrives first. Both recheck outcomes persist through every later write. For push checks the first pass writes nothing, and only a block offers a rebuttal. A temporary failure leaves that block available for retry. A completed rebuttal settles it. Writes leave all other keys alone.
 
 ## Quorum
 
@@ -26,4 +26,4 @@ Run from this directory.
 bazel build --jobs=2 --override_module="rattle=$RATTLE/rattle" //verdicts:verdicts //quorum:quorum
 ```
 
-To check the proofs independently, change the `FastClean` arm of `save` to return `FastBlock`, or change `pass > block` to `pass >= block` in `decide`. Each corresponding target must fail. Restore the changed file and rebuild both targets.
+To check the proofs independently, make the `FastVerdict` arm of `save` ignore `Finish`, or change `pass > block` to `pass >= block` in `decide`. Each corresponding target must fail. Restore the changed file and rebuild both targets.

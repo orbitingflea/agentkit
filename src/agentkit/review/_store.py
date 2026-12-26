@@ -14,7 +14,6 @@ from typing import Any, Literal
 
 from agentkit.agent import SecretScrubber
 from agentkit.review import ConfigFileDigest
-from agentkit.review._config import PRIVACY_PASS_CHOICE
 
 SCHEMA_VERSION = 3
 _BUSY_MS = 60_000
@@ -373,11 +372,7 @@ def read_privacy_verdict_by_id(db_path: Path, verdict_id: str) -> PrivacyVerdict
 
 
 def save_privacy_verdict(
-    db_path: Path,
-    verdict: PrivacyVerdict,
-    scrubber: SecretScrubber,
-    *,
-    pass_choice: str | None = PRIVACY_PASS_CHOICE,
+    db_path: Path, verdict: PrivacyVerdict, scrubber: SecretScrubber
 ) -> PrivacyVerdict:
     """Persist a monotonic privacy verdict (fast never overwrites; recheck is final) and return the stored row."""
     reason = scrubber.scrub_text(verdict.reason)
@@ -394,17 +389,23 @@ def save_privacy_verdict(
         verdict.updated_at,
     )
     with contextlib.closing(_connect(db_path)) as con, con:
-        con.execute(
-            f"INSERT INTO privacy_verdict ({_VERDICT_COLS}) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(payload_hash, rules_digest, repo_slug) DO UPDATE SET "
-            "stage = excluded.stage, choice = excluded.choice, "
-            "reason = excluded.reason, run_id = excluded.run_id, "
-            "updated_at = excluded.updated_at "
-            "WHERE excluded.stage = 'recheck' AND privacy_verdict.stage = 'fast' "
-            "AND privacy_verdict.choice IS NOT ?",
-            (*params, pass_choice),
-        )
+        if verdict.stage == "fast":
+            con.execute(
+                f"INSERT OR IGNORE INTO privacy_verdict ({_VERDICT_COLS}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params,
+            )
+        else:
+            con.execute(
+                f"INSERT INTO privacy_verdict ({_VERDICT_COLS}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(payload_hash, rules_digest, repo_slug) DO UPDATE SET "
+                "stage = excluded.stage, choice = excluded.choice, "
+                "reason = excluded.reason, run_id = excluded.run_id, "
+                "updated_at = excluded.updated_at "
+                "WHERE privacy_verdict.stage != 'recheck'",
+                params,
+            )
         row = con.execute(
             f"SELECT {_VERDICT_COLS} FROM privacy_verdict "
             "WHERE payload_hash = ? AND rules_digest = ? AND repo_slug = ?",

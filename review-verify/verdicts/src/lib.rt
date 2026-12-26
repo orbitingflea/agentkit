@@ -4,8 +4,7 @@
 #[derive(Clone, Copy, Drop, PartialEq, Eq)]
 pub enum Verdict {
     Absent,
-    FastClean,
-    FastBlock,
+    FastVerdict { clean: bool },
     Recheck { allowed: bool },
 }
 
@@ -21,15 +20,14 @@ pub fn save(current: Verdict, attempt: Attempt) -> Verdict
 {
     match current {
         Verdict::Absent => match attempt {
-            Attempt::Fast { clean } => if clean { Verdict::FastClean } else { Verdict::FastBlock },
+            Attempt::Fast { clean } => Verdict::FastVerdict { clean },
             Attempt::Finish { allowed } => Verdict::Recheck { allowed },
             Attempt::Transient => current,
         },
-        Verdict::FastBlock => match attempt {
+        Verdict::FastVerdict { .. } => match attempt {
             Attempt::Finish { allowed } => Verdict::Recheck { allowed },
             _ => current,
         },
-        Verdict::FastClean => current,
         Verdict::Recheck { .. } => current,
     }
 }

@@ -1,14 +1,13 @@
 from RattleGenerated.Prelude use Bool, cond, eqb, false, true, ℕ, ◌≡◌
 from Rattle.verdicts.types use
-    Absent, Attempt, Fast, FastBlock, FastClean, Finish, Recheck, Transient, Verdict
+    Absent, Attempt, Fast, FastVerdict, Finish, Recheck, Transient, Verdict
 
 abbrev pub advance : Verdict → Attempt → Verdict
-advance Absent (Fast clean) = cond clean FastClean FastBlock
+advance Absent (Fast clean) = FastVerdict clean
 advance Absent (Finish allowed) = Recheck allowed
 advance Absent Transient = Absent
-advance FastBlock (Finish allowed) = Recheck allowed
-advance FastBlock _ = FastBlock
-advance FastClean _ = FastClean
+advance (FastVerdict _) (Finish allowed) = Recheck allowed
+advance (FastVerdict clean) _ = FastVerdict clean
 advance (Recheck allowed) _ = Recheck allowed
 
 abbrev pub World : Type 0

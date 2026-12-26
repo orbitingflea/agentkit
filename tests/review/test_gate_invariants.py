@@ -188,7 +188,7 @@ def test_privacy_ties_and_runtime_escalation_race(
     assert load_recheck_snapshot(db, blocked_ids[0]) is None
 
 
-def test_fast_clean_is_final_and_recheck_scrubs_reminders(
+def test_cached_fast_pass_scrubs_reminders_and_yields_to_recheck(
     tmp_path: Path, host_config_writer: Any
 ) -> None:
     doc = tmp_path / "doc"
@@ -218,7 +218,8 @@ def test_fast_clean_is_final_and_recheck_scrubs_reminders(
     cached = privacy_recheck(verdict_id=result.verdict_id, host_config=host)
     assert cached.reminder and secret not in cached.reminder
     late = replace(original, stage="recheck", choice="leak", run_id="late")
-    assert save_privacy_verdict(db, late, SecretScrubber()) == original
+    assert save_privacy_verdict(db, late, SecretScrubber()) == late
+    assert save_privacy_verdict(db, original, SecretScrubber()) == late
 
 
 def test_recheck_can_finish_while_fast_snapshot_is_being_written(
@@ -250,3 +251,31 @@ def test_recheck_can_finish_while_fast_snapshot_is_being_written(
     )
     assert result.verdict_stage == "recheck" and result.choice == "clean"
     assert result.verdict_id and load_recheck_snapshot(db, result.verdict_id) is None
+
+
+def test_push_recheck_blocks_despite_overlapping_fast_pass(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    bare, work = init_pair(tmp_path)
+    base = commit(work, "file", "public", "base")
+    git(work, "push", "origin", "main")
+    commit(work, "file", "private", "edit")
+    host = host_config_writer.privacy(
+        runs_database=tmp_path / "runs.sqlite",
+        retries=(),
+        extra_toml=GATE_ALL_REMOTES + 'recheck_classifier = "strong"\n',
+    )
+    calls: list[str] = []
+
+    def race(req: SeatRequest) -> SeatResult:
+        calls.append(req.seat.name)
+        if req.seat.name == "fast":
+            return SeatResult(error_kind="input_too_large", error_message="too long")
+        assert check_push(host, leak_runner(), work, "origin", "main") == (0, "")
+        return SeatResult(reply='{"choice":"leak","reason":"private edit"}')
+
+    for _ in range(2):
+        rc, err = check_push(host, race, work, "origin", "main", execute=True)
+        assert rc == 1 and "private edit" in err
+        assert git(bare, "rev-parse", "main") == base
+    assert calls == ["fast", "strong"]

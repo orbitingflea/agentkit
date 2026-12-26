@@ -147,7 +147,7 @@ def _save_verdict(
     if host.runs_database is None:
         return verdict
     return save_privacy_verdict(
-        host.runs_database, verdict, initial_scrubber(host.harnesses), pass_choice=None
+        host.runs_database, verdict, initial_scrubber(host.harnesses)
     )
 
 
