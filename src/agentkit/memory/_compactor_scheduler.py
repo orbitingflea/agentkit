@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal, TypeVar
@@ -296,48 +296,69 @@ def _eligible_buffer_sorted(
     return sort_buffer_by_age(eligible_ids, buffer_created_at)
 
 
+def _patrol_candidates(
+    routing: PoolRouting,
+    compactor_state: CompactorState,
+    policy: CompactorConfig,
+    now: float,
+) -> list[Channel]:
+    patrol_interval_s = policy.patrol_interval_hours * 3600.0
+    if (now - compactor_state.last_patrol_at) < patrol_interval_s:
+        return []
+    candidates: list[Channel] = []
+    for ch in routing.channels.values():
+        prog = compactor_state.channels.get(ch.slug)
+        if prog is not None and prog.retry_after > now:
+            continue
+        if not ch.members and ch.slug == "global":
+            continue
+        candidates.append(ch)
+    return candidates
+
+
+def _select_patrol_unit(
+    pool: Pool,
+    candidates: Sequence[Channel],
+    miss_counts: Mapping[str, int] | Callable[[], Mapping[str, int]] | None,
+) -> CompactorUnit:
+    if miss_counts is None:
+        counts: Mapping[str, int] = {}
+    elif callable(miss_counts):
+        counts = miss_counts()
+    else:
+        counts = miss_counts
+    chosen = min(candidates, key=lambda ch: patrol_sort_key(ch, counts))
+    return CompactorUnit(
+        kind="patrol",
+        pool=pool,
+        reason=f"reserved periodic patrol (checked={chosen.checked})",
+        channel=chosen.slug,
+    )
+
+
 def next_unit(
     routing: PoolRouting,
     compactor_state: CompactorState,
     policy: CompactorConfig,
     now: float,
     *,
-    miss_counts: Mapping[str, int] = {},
+    miss_counts: Mapping[str, int] | Callable[[], Mapping[str, int]] | None = None,
     buffer_created_at: Mapping[str, float],
 ) -> CompactorUnit | None:
     """Select the next starvation-free Compactor wake unit per R6 priority ordering."""
 
     min_gap_s = policy.min_gap_minutes * 60.0
     patrol_interval_s = policy.patrol_interval_hours * 3600.0
-    patrol_unit: CompactorUnit | None = None
-    if (now - compactor_state.last_patrol_at) >= patrol_interval_s:
-        patrol_candidates = []
-        for ch in routing.channels.values():
-            prog = compactor_state.channels.get(ch.slug)
-            if prog is not None and prog.retry_after > now:
-                continue
-            if not ch.members and ch.slug == "global":
-                continue
-            patrol_candidates.append(ch)
-        if patrol_candidates:
-            patrol_candidates.sort(key=lambda ch: patrol_sort_key(ch, miss_counts))
-            chosen = patrol_candidates[0]
-            patrol_unit = CompactorUnit(
-                kind="patrol",
-                pool=routing.pool,
-                reason=f"reserved periodic patrol (checked={chosen.checked})",
-                channel=chosen.slug,
-            )
-
+    patrol_candidates = _patrol_candidates(routing, compactor_state, policy, now)
     defer_patrol = (
-        patrol_unit is not None
+        bool(patrol_candidates)
         and min_gap_s > 0.0
         and patrol_interval_s <= min_gap_s
         and compactor_state.last_patrol_at > 0.0
         and compactor_state.last_patrol_at >= compactor_state.last_run_at
     )
-    if patrol_unit is not None and not defer_patrol:
-        return patrol_unit
+    if patrol_candidates and not defer_patrol:
+        return _select_patrol_unit(routing.pool, patrol_candidates, miss_counts)
 
     eligible_buffer = _eligible_buffer_sorted(
         routing, compactor_state, buffer_created_at, now=now
@@ -390,4 +411,6 @@ def next_unit(
             buffer_ids=batch,
         )
 
-    return patrol_unit
+    if patrol_candidates:
+        return _select_patrol_unit(routing.pool, patrol_candidates, miss_counts)
+    return None

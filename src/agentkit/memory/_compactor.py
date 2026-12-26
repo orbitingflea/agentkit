@@ -118,19 +118,23 @@ def select_unit(
         if not batch:
             return None
         return CompactorUnit("buffer", pool, "explicit flush", buffer_ids=batch)
-    signals = compute_channel_signals(state_dir, routing, now=now)
-    miss_counts = {slug: sig.miss_count_14d for slug, sig in signals.items()}
+
+    def _load_miss_counts() -> dict[str, int]:
+        signals = compute_channel_signals(state_dir, routing, now=now)
+        return {slug: sig.miss_count_14d for slug, sig in signals.items()}
+
     if mode == "auto":
         return next_unit(
             routing,
             state,
             config.compactor,
             now,
-            miss_counts=miss_counts,
+            miss_counts=_load_miss_counts,
             buffer_created_at=created_at,
         )
     if not routing.channels:
         return None
+    miss_counts = _load_miss_counts()
     first = min(
         routing.channels.values(), key=lambda ch: patrol_sort_key(ch, miss_counts)
     )
