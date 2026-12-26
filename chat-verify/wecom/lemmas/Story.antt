@@ -1,0 +1,116 @@
+from RattleGenerated.Prelude use Bool, false, refl, true, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.wecom.specs.Base use
+    BeforeAck, Event, Group, Live, Poll, Restart, Settle, acknowledge, apply, callback,
+    close, history, next, poll, receive, start, step
+from Rattle.wecom.types use
+    Action, AddLive, Addressed, Duplicate, Failed, Outcome, PairHistory, PairLive, Passive, Skip, Stored
+from std.Path use ap
+from Prim.Native.Nat use suc, zero
+
+pub replay : (g : Group) (id : ℕ) (o : Outcome)
+  → g.known id ≡ true → receive g id o ≡ g
+replay g id o known =
+  let skipped : callback (g.known id) g.polled o ≡ Skip = grind only (known) in ap (apply g id) skipped
+
+pub duplicate : (g : Group) (id : ℕ) → receive g id Duplicate ≡ g
+duplicate g id =
+  let skipped : callback (g.known id) g.polled Duplicate ≡ Skip = grind in ap (apply g id) skipped
+
+pub failed_callback : (g : Group) (id : ℕ) → receive g id Failed ≡ g
+failed_callback g id =
+  let skipped : callback (g.known id) g.polled Failed ≡ Skip = grind in ap (apply g id) skipped
+
+pub failed_poll : (g : Group) (t lo hi n : ℕ) → poll g t lo hi n Failed ≡ g
+failed_poll g t lo hi n = refl
+
+pub callback_remembered : (g : Group) (id : ℕ) → g.known id ≡ false
+  → (receive g id Stored).known id ≡ true
+callback_remembered g id fresh = grind only (fresh)
+
+pub fresh_live : (g : Group) (id : ℕ) → g.known id ≡ false → g.polled ≡ 0
+  → ((receive g id Stored).live ≡ g.live + 1) × ((receive g id Stored).pending ≡ true)
+fresh_live g id fresh none = grind only (fresh, none)
+
+pub one_more_copy : (g : Group) (t lo hi n : ℕ)
+  → g.cursor < t → g.seen < n → 0 < g.live
+  → history t lo hi g.cursor g.seen n g.live Stored ≡ PairLive
+one_more_copy g t lo hi n newer more available = grind only (newer, more, available)
+
+pub matched_restart : (g : Group) (id : ℕ) → g.known id ≡ false → 0 < g.polled
+  → ((receive g id Stored).polled + 1 ≡ g.polled)
+    × ((receive g id Stored).live ≡ g.live)
+    × (receive (step (receive g id Stored) Restart) id Stored ≡ receive g id Stored)
+matched_restart g id fresh available =
+  (grind only (fresh, available), grind only (fresh, available),
+    replay (receive g id Stored) id Stored (callback_remembered g id fresh))
+
+pub pair_live_once : (g : Group) (t lo hi n : ℕ) (o : Outcome)
+  → history t lo hi g.cursor g.seen n g.live o ≡ PairLive
+  → (0 < g.live) × (g.seen < n) × (g.cursor < t)
+    × ((poll g t lo hi n o).live + 1 ≡ g.live)
+    × ((poll g t lo hi n o).seen ≡ g.seen + 1)
+pair_live_once g t lo hi n o paired = grind only (paired)
+
+pub covered : (g : Group) (t lo hi n : ℕ) (o : Outcome)
+  → (t ≤ g.cursor) ⊎ (n ≤ g.seen) → poll g t lo hi n o ≡ g
+covered g t lo hi n o bound = grind only (bound)
+
+pub outside : (g : Group) (t lo hi n : ℕ) (o : Outcome)
+  → (t < lo) ⊎ (hi < t) → (poll g t lo hi n o).pending ≡ g.pending
+outside g t lo hi n o out = grind only (out)
+
+pub eligible : (g : Group) (t lo hi n : ℕ)
+  → g.cursor < t → g.seen < n → g.live ≡ 0 → lo ≤ t → t ≤ hi
+  → (poll g t lo hi n Stored).pending ≡ true
+eligible g t lo hi n newer more none lower upper = grind only (newer, more, none, lower, upper)
+
+keeps : (g : Group) (id : ℕ) (a : Action) → g.pending ≡ true → (apply g id a).pending ≡ true
+keeps _ _ Skip h = h
+keeps _ _ AddLive _ = refl
+keeps _ _ PairHistory h = h
+keeps _ _ PairLive h = h
+keeps _ _ Addressed _ = refl
+keeps _ _ Passive h = h
+
+preserve : (g : Group) (e : Event) → g.pending ≡ true → (step g e).pending ≡ true
+preserve g (Live id o) h = keeps g id (callback (g.known id) g.polled o) h
+preserve g (Poll t lo hi n o) h = keeps g 0 (history t lo hi g.cursor g.seen n g.live o) h
+preserve g (Settle t n) h = h
+preserve g Restart h = h
+
+pub until_ack : {first last : Group}
+  → first.pending ≡ true → BeforeAck first last → last.pending ≡ true
+until_ack h start = h
+until_ack h (next {g} prior e) = preserve g e (until_ack h prior)
+
+pub prior_ids_survive : (g : Group) (id : ℕ) (e : Event)
+  → g.known id ≡ true → (step g e).known id ≡ true
+prior_ids_survive g id (Live other o) known = grind only (known)
+prior_ids_survive g id (Poll t lo hi n o) known = grind only (known)
+prior_ids_survive g id (Settle _ _) known = known
+prior_ids_survive g id Restart known = known
+
+pub durable_replay : {first last : Group} (id : ℕ) (o : Outcome)
+  → first.known id ≡ true → BeforeAck first last → receive last id o ≡ last
+durable_replay {first} {last} id o known run = replay last id o (preserved run)
+  where
+    preserved : {g : Group} → BeforeAck first g → g.known id ≡ true
+    preserved start = known
+    preserved (next {g} prior e) = prior_ids_survive g id e (preserved prior)
+
+pub ack_clears : (g : Group) → (acknowledge g).pending ≡ false
+ack_clears g = refl
+
+pub cannot_close_early : (g : Group) (t n : ℕ) → g.seen < n → (close g t n).cursor ≡ g.cursor
+cannot_close_early g t n incomplete = grind only (incomplete)
+
+abbrev pub drain : ℕ → Group → ℕ → ℕ → ℕ → ℕ → Group
+drain zero g t lo hi n = close g t n
+drain (suc k) g t lo hi n = drain k (poll g t lo hi n Stored) t lo hi n
+
+pub progress : (k : ℕ) (g : Group) (t lo hi n : ℕ) → g.cursor < t → g.seen + k ≡ n
+  → ((drain k g t lo hi n).seen ≡ n) × ((drain k g t lo hi n).cursor ≡ t)
+progress zero g t lo hi n newer count = (grind only (count), grind only (newer, count))
+progress (suc k) g t lo hi n newer count =
+  progress k (poll g t lo hi n Stored) t lo hi n
+    (grind only (newer, count)) (grind only (newer, count))

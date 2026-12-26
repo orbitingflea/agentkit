@@ -1,0 +1,65 @@
+from RattleGenerated.Prelude use Bool, cond, eqb, false, ltb, true, ℕ, ◌+◌, ◌-◌, ◌≡◌
+from Rattle.wecom.types use Action, AddLive, Addressed, Duplicate, Failed, Outcome, PairHistory, PairLive, Passive, Skip, Stored
+
+abbrev pub callback : Bool → ℕ → Outcome → Action
+callback false n Stored = cond (eqb n 0) AddLive PairHistory
+callback _ _ _ = Skip
+
+abbrev pub classify : ℕ → ℕ → ℕ → Action
+classify t lo hi = cond (ltb t lo) Passive (cond (ltb hi t) Passive Addressed)
+
+abbrev pub history : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Outcome → Action
+history _ _ _ _ _ _ _ Failed = Skip
+history t lo hi cursor seen total live _ =
+  cond (ltb cursor t) (cond (ltb seen total)
+    (cond (eqb live 0) (classify t lo hi) PairLive) Skip) Skip
+
+abbrev pub settle : ℕ → ℕ → ℕ → ℕ → ℕ
+settle cursor t seen total = cond (ltb seen total) cursor (cond (ltb cursor t) t cursor)
+
+pub record Group : Type 0 where
+  pub known : ℕ → Bool
+  pub live : ℕ
+  pub polled : ℕ
+  pub seen : ℕ
+  pub cursor : ℕ
+  pub pending : Bool
+
+abbrev pub remember : Group → ℕ → ℕ → Bool
+remember g id k = cond (eqb k id) true (g.known k)
+
+abbrev pub apply : Group → ℕ → Action → Group
+apply g _ Skip = g
+apply g id AddLive = record g { known = remember g id; live = g.live + 1; pending = true }
+apply g id PairHistory = record g { known = remember g id; polled = g.polled - 1 }
+apply g _ PairLive = record g { live = g.live - 1; seen = g.seen + 1 }
+apply g _ Addressed = record g { polled = g.polled + 1; seen = g.seen + 1; pending = true }
+apply g _ Passive = record g { seen = g.seen + 1 }
+
+abbrev pub receive : Group → ℕ → Outcome → Group
+receive g id o = apply g id (callback (g.known id) g.polled o)
+
+abbrev pub poll : Group → ℕ → ℕ → ℕ → ℕ → Outcome → Group
+poll g t lo hi n o = apply g 0 (history t lo hi g.cursor g.seen n g.live o)
+
+abbrev pub close : Group → ℕ → ℕ → Group
+close g t n = record g { cursor = settle g.cursor t g.seen n }
+
+pub data Event : Type 0 where
+  Live : ℕ → Outcome → Event
+  Poll : ℕ → ℕ → ℕ → ℕ → Outcome → Event
+  Settle : ℕ → ℕ → Event
+  Restart : Event
+
+abbrev pub step : Group → Event → Group
+step g (Live id o) = receive g id o
+step g (Poll t lo hi n o) = poll g t lo hi n o
+step g (Settle t n) = close g t n
+step g Restart = g
+
+abbrev pub acknowledge : Group → Group
+acknowledge g = record g { pending = false }
+
+pub data BeforeAck (first : Group) : Group → Type 0 where
+  start : BeforeAck first first
+  next : {g : Group} → BeforeAck first g → (event : Event) → BeforeAck first (step g event)
