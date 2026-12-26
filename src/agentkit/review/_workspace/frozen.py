@@ -7,8 +7,9 @@ import hashlib
 import json
 import os
 import stat
+import threading
 from collections.abc import Generator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
@@ -39,6 +40,45 @@ _DIFF_ARGS = (
 )
 
 
+class _DeferredGitCode:
+    """Thread-safe one-shot materializer for a deferred GitTarget /code mount."""
+
+    __slots__ = (
+        "_code_dir",
+        "_diff_bytes",
+        "_done",
+        "_error",
+        "_lock",
+        "_source",
+        "reflink_used",
+    )
+
+    def __init__(self, source: GitSource, code_dir: Path, diff_bytes: bytes) -> None:
+        self._source = source
+        self._code_dir = code_dir
+        self._diff_bytes = diff_bytes
+        self._lock = threading.Lock()
+        self._done = False
+        self._error: BaseException | None = None
+        self.reflink_used = False
+
+    def ensure(self) -> None:
+        with self._lock:
+            if self._done:
+                if self._error is not None:
+                    raise self._error
+                return
+            try:
+                self.reflink_used = _materialize_git_tree(
+                    self._source, self._code_dir, self._diff_bytes
+                )
+            except BaseException as exc:
+                self._error = exc
+                self._done = True
+                raise
+            self._done = True
+
+
 @dataclass(frozen=True, slots=True)
 class FrozenWorkspace:
     """Frozen read-only inputs for one review run, mapped to virtual mounts."""
@@ -57,16 +97,70 @@ class FrozenWorkspace:
     attachment_digests: Mapping[str, str]
     reflink_used: bool = False
     inspected_attachments: frozenset[str] = frozenset()
+    _code_stager: _DeferredGitCode | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def ensure_code(self) -> None:
+        """Build and lock /code once when deferred for a GitTarget workspace."""
+        if self._code_stager is not None:
+            self._code_stager.ensure()
 
 
-def _freeze_git_tree(
+def _read_git_change(
     source: GitSource,
-    stage_code: Path,
     max_bytes: int,
-) -> tuple[tuple[str, ...], tuple[str, ...], bytes, bool]:
+) -> tuple[tuple[str, ...], tuple[str, ...], bytes]:
     repo = source.repo
     diff_base = source.diff_base
     head_commit = source.head_commit
+
+    log_out = run_git(
+        repo.git_dir,
+        "rev-list",
+        "--reverse",
+        "--date-order",
+        "--no-commit-header",
+        "--encoding=UTF-8",
+        "--format=%H %s",
+        head_commit,
+        f"^{diff_base}",
+    ).stdout
+    commits = tuple(
+        line for line in log_out.decode("utf-8", "replace").split("\n") if line
+    )
+    diff_bytes = run_git(
+        repo.git_dir,
+        "diff-tree",
+        "-r",
+        "-p",
+        *_DIFF_ARGS,
+        diff_base,
+        head_commit,
+    ).stdout
+    if len(diff_bytes) > max_bytes:
+        raise InputError(f"diff exceeds max_bytes {max_bytes}")
+    names_raw = run_git(
+        repo.git_dir,
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--no-renames",
+        diff_base,
+        head_commit,
+    ).stdout
+    changed = tuple(sorted(os.fsdecode(p) for p in names_raw.split(b"\0") if p))
+    return commits, changed, diff_bytes
+
+
+def _materialize_git_tree(
+    source: GitSource,
+    stage_code: Path,
+    diff_bytes: bytes,
+) -> bool:
+    repo = source.repo
+    diff_base = source.diff_base
 
     stage_code.mkdir(parents=True, exist_ok=True)
     dest_git = stage_code / ".git"
@@ -120,32 +214,6 @@ def _freeze_git_tree(
             extra_env={**dest_env, "GIT_WORK_TREE": str(stage_code)},
         )
     reflink_used = reflink_used or checkout_reflinked
-
-    log_out = run_git(
-        repo.git_dir,
-        "rev-list",
-        "--reverse",
-        "--date-order",
-        "--no-commit-header",
-        "--encoding=UTF-8",
-        "--format=%H %s",
-        head_commit,
-        f"^{diff_base}",
-    ).stdout
-    commits = tuple(
-        line for line in log_out.decode("utf-8", "replace").split("\n") if line
-    )
-    diff_bytes = run_git(
-        repo.git_dir,
-        "diff-tree",
-        "-r",
-        "-p",
-        *_DIFF_ARGS,
-        diff_base,
-        head_commit,
-    ).stdout
-    if len(diff_bytes) > max_bytes:
-        raise InputError(f"diff exceeds max_bytes {max_bytes}")
     if diff_bytes:
         run_git(
             stage_code,
@@ -156,19 +224,9 @@ def _freeze_git_tree(
             "-",
             stdin=diff_bytes,
         )
-    names_raw = run_git(
-        repo.git_dir,
-        "diff-tree",
-        "-r",
-        "-z",
-        "--name-only",
-        "--no-renames",
-        diff_base,
-        head_commit,
-    ).stdout
-    changed = tuple(sorted(os.fsdecode(p) for p in names_raw.split(b"\0") if p))
     run_git(stage_code, "update-index", "-q", "--refresh", check=False)
-    return commits, changed, diff_bytes, reflink_used
+    _lock_readonly(stage_code)
+    return reflink_used
 
 
 def _compute_input_id(
@@ -207,6 +265,7 @@ def freeze_workspace(
     *,
     staging_dir: Path,
     max_bytes: int = 536_870_912,
+    defer_git_code: bool = False,
 ) -> Generator[FrozenWorkspace, None, None]:
     """Create and lock /code and /attachments/<name> mounts; clean up on exit."""
     protected_dirs = _ancestor_dir_ids(resolved.raw_input_paths)
@@ -219,17 +278,18 @@ def freeze_workspace(
         att_mounts: dict[str, PurePosixPath] = {}
         att_digests: dict[str, str] = {}
         inspected: set[str] = set()
+        code_stager: _DeferredGitCode | None = None
 
         if isinstance(resolved.source, GitSource):
             git_src = resolved.source
-            commits, changed, diff_bytes, reflink_used = _freeze_git_tree(
-                git_src, code_dir, max_bytes
-            )
+            commits, changed, diff_bytes = _read_git_change(git_src, max_bytes)
             base_commit: str | None = git_src.base_commit
             diff_base: str | None = git_src.diff_base
             head_commit: str | None = git_src.head_commit
             loader: LoaderKind = "git"
             digest_payload = diff_bytes
+            code_stager = _DeferredGitCode(git_src, code_dir, diff_bytes)
+            reflink_used = False
         else:
             file_list, tree_digest, reflink_used = _copy_plain_tree(
                 resolved.source.real_path,
@@ -237,6 +297,7 @@ def freeze_workspace(
                 max_bytes=max_bytes,
                 allow_git_skip=True,
             )
+            _lock_readonly(code_dir)
             base_commit = diff_base = head_commit = None
             commits = ()
             changed = tuple(file_list)
@@ -281,9 +342,12 @@ def freeze_workspace(
             if att.inspect:
                 inspected.add(name)
 
-        _lock_readonly(code_dir)
         if att_dir.exists():
             _lock_readonly(att_dir)
+
+        if code_stager is not None and not defer_git_code:
+            code_stager.ensure()
+            reflink_used = code_stager.reflink_used
 
         inspected_frozen = frozenset(inspected)
         input_id = _compute_input_id(
@@ -311,4 +375,5 @@ def freeze_workspace(
             attachment_digests=MappingProxyType(att_digests),
             reflink_used=reflink_used,
             inspected_attachments=inspected_frozen,
+            _code_stager=code_stager,
         )
