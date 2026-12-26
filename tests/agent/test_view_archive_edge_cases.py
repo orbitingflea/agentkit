@@ -6,9 +6,10 @@ import json
 from pathlib import Path
 
 import pytest
-import test_view_archive as arc_t
+from archive_helpers import agy_jsonl, claude_jsonl
 from fake_t3 import serve_t3
 from fakes import outcome as _outcome
+from fakes import write_text as _write
 
 import agentkit.agent
 from agentkit.agent._view_archive_config import (
@@ -19,18 +20,12 @@ from agentkit.agent._view_archive_config import (
 UID = "55555555-5555-4555-8555-555555555555"
 
 
-def _write(path: Path, text: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    return path
-
-
 def _agy_full(prompt: str, reply: str) -> str:
-    return arc_t._agy(prompt, reply).decode("utf-8")
+    return agy_jsonl(prompt, reply).decode("utf-8")
 
 
 def _claude(prompt: str, reply: str) -> str:
-    return arc_t._claude(prompt, reply).decode("utf-8")
+    return claude_jsonl(prompt, reply).decode("utf-8")
 
 
 def test_direct_dir_prefers_transcript_full_over_compact_without_provider_hint(

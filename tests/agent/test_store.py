@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import contextlib
 import os
-import sqlite3
 import subprocess
 import sys
 import zlib
@@ -12,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import REPO_ROOT
+from fakes import sql as _sql
 
 import agentkit.agent
 from agentkit.agent import (
@@ -27,12 +27,7 @@ from agentkit.agent import (
 )
 
 MakeRecord = Callable[..., CallRecord]
-SRC = Path(__file__).resolve().parents[2] / "src"
-
-
-def _sql(path: Path, statement: str, params: tuple[Any, ...] = ()) -> list[Any]:
-    with contextlib.closing(sqlite3.connect(path)) as con, con:
-        return con.execute(statement, params).fetchall()
+SRC = REPO_ROOT / "src"
 
 
 def test_round_trip_scrubs_payload_and_keeps_metadata(

@@ -9,6 +9,7 @@ from collections.abc import Callable, Generator
 from pathlib import Path
 
 import pytest
+from fakes import REPO_ROOT
 
 from agentkit.agent import (
     FULL_TOOLS,
@@ -30,8 +31,6 @@ from agentkit.agent._argv import (
 )
 from agentkit.agent._builtin import SpawnPlan, resolve_binary, run_builtin
 from agentkit.agent._env_hook import PreparedLaunch
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_d18_codex_allowlist_mcp_env_scrubbed_in_run_and_session(

@@ -5,54 +5,33 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import test_view_archive_t3 as t3
+from archive_helpers import (
+    T3_PREFIX,
+    T3_THREAD,
+    TREE_TABLE,
+    setup_t3_archive,
+    t3_fixture,
+    t3_write,
+)
+from archive_helpers import (
+    TREE_FAILED as FAILED,
+)
+from archive_helpers import (
+    TREE_PENDING as PENDING,
+)
+from archive_helpers import (
+    tree_row as _tree_row,
+)
 
 import agentkit.agent
 from agentkit._source_hash import parse_source_locator
 from agentkit.agent._cli import main
 from agentkit.agent._errors import SessionViewError
 
-PENDING = "[Voice message: transcription pending]"
-FAILED = "[Voice message: transcription failed]"
-TREE_TABLE = "fork_tree_chat_nodes"
-archive = t3.archive
 
-
-def _tree_row(
-    card_id: str,
-    seq: int,
-    *,
-    role: str = "user",
-    text: str = "",
-    quote: str | None = None,
-    voice: dict[str, Any] | None = None,
-    voice_attachment: dict[str, Any] | None = None,
-    parents: list[str] | None = None,
-    consolidated_by: str | None = None,
-    consolidated_from: list[str] | None = None,
-    thread_id: str = t3.THREAD,
-) -> dict[str, Any]:
-    return {
-        "id": card_id,
-        "thread_id": thread_id,
-        "role": role,
-        "text": text,
-        "quote": quote,
-        "parents_json": json.dumps(parents or []),
-        "seq": seq,
-        "consolidated_by_id": consolidated_by,
-        "consolidated_from_json": (
-            json.dumps(consolidated_from) if consolidated_from is not None else None
-        ),
-        "voice_json": (
-            json.dumps(voice, ensure_ascii=False) if voice is not None else None
-        ),
-        "voice_attachment_json": (
-            json.dumps(voice_attachment, ensure_ascii=False)
-            if voice_attachment is not None
-            else None
-        ),
-    }
+@pytest.fixture(autouse=True)
+def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    setup_t3_archive(tmp_path, monkeypatch)
 
 
 def _silent_voice_rows(
@@ -61,7 +40,7 @@ def _silent_voice_rows(
     entry: dict[str, Any],
     *,
     ordinal: int,
-    thread_id: str = t3.THREAD,
+    thread_id: str = T3_THREAD,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     msg_id = f"message:silent:tree-chat:{card_id}"
     trigger_text = f"[Tree Chat] User added card {card_id}"
@@ -114,17 +93,17 @@ def _voice_meta(attachment_id: str) -> dict[str, Any]:
 def test_archived_tree_voice_hydrates_transcripts_and_hides_silent_triggers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fixture = t3.fixture()
+    fixture = t3_fixture()
     msg_rows: list[dict[str, Any]] = [
         {
-            "thread_id": t3.THREAD,
+            "thread_id": T3_THREAD,
             "message_id": "m-chat-1",
             "role": "user",
             "created_at": "2026-12-20T12:00:00Z",
             "payload_json": json.dumps(
                 {
                     "id": "m-chat-1",
-                    "threadId": t3.THREAD,
+                    "threadId": T3_THREAD,
                     "role": "user",
                     "text": "Chat hello",
                 }
@@ -133,7 +112,7 @@ def test_archived_tree_voice_hydrates_transcripts_and_hides_silent_triggers(
     ]
     turn_rows: list[dict[str, Any]] = [
         {
-            "thread_id": t3.THREAD,
+            "thread_id": T3_THREAD,
             "turn_item_id": "ti-1",
             "type": "user_message",
             "ordinal": 1,
@@ -178,8 +157,8 @@ def test_archived_tree_voice_hydrates_transcripts_and_hides_silent_triggers(
         msg_rows.append(mrow)
         turn_rows.append(trow)
 
-    fixture["tables"][t3.PREFIX + "messages"] = msg_rows
-    fixture["tables"][t3.PREFIX + "turn_items"] = turn_rows
+    fixture["tables"][T3_PREFIX + "messages"] = msg_rows
+    fixture["tables"][T3_PREFIX + "turn_items"] = turn_rows
     fixture["tables"][TREE_TABLE] = [
         _tree_row("c1", 1, text="root text"),
         _tree_row(
@@ -222,9 +201,9 @@ def test_archived_tree_voice_hydrates_transcripts_and_hides_silent_triggers(
             voice_attachment=_voice_meta("att-missing"),
         ),
     ]
-    t3.write(tmp_path, fixture)
+    t3_write(tmp_path, fixture)
 
-    messages = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    messages = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     assert [(e.kind, e.text, e.from_voice) for e in messages.events] == [
         ("user", "Chat hello", None)
     ]
@@ -246,11 +225,11 @@ def test_archived_tree_voice_hydrates_transcripts_and_hides_silent_triggers(
         f"{PENDING}"
     )
 
-    trace = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="trace")
+    trace = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="trace")
     assert [(e.kind, e.text) for e in trace.events] == [("user", "Chat hello")]
     assert trace.design_tree_markdown is None
 
-    activity = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="activity")
+    activity = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="activity")
     silent_events = [e for e in activity.events if e.kind == "control"]
     assert len(silent_events) == len(silent_specs)
 
@@ -259,25 +238,25 @@ def test_archived_tree_voice_hydrates_transcripts_and_hides_silent_triggers(
 def test_malformed_tree_voice_attachment_json_fails_on_messages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_voice: str
 ) -> None:
-    fixture = t3.fixture()
+    fixture = t3_fixture()
     row = _tree_row("c1", 1, text="")
     row["voice_attachment_json"] = raw_voice
     fixture["tables"][TREE_TABLE] = [row]
-    t3.write(tmp_path, fixture)
+    t3_write(tmp_path, fixture)
 
-    assert agentkit.agent.read_session_view(thread_id=t3.THREAD, view="trace").events
+    assert agentkit.agent.read_session_view(thread_id=T3_THREAD, view="trace").events
     with pytest.raises(SessionViewError):
-        agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+        agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
 
 
 def test_turn_only_silent_tree_trigger_is_hidden_and_hydrates_voice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fixture = t3.fixture()
-    fixture["tables"][t3.PREFIX + "messages"] = []
-    fixture["tables"][t3.PREFIX + "turn_items"] = [
+    fixture = t3_fixture()
+    fixture["tables"][T3_PREFIX + "messages"] = []
+    fixture["tables"][T3_PREFIX + "turn_items"] = [
         {
-            "thread_id": t3.THREAD,
+            "thread_id": T3_THREAD,
             "turn_item_id": "turn-item:message:message:silent:tree-chat:card-123",
             "type": "user_message",
             "ordinal": 1,
@@ -305,14 +284,14 @@ def test_turn_only_silent_tree_trigger_is_hidden_and_hydrates_voice(
             voice_attachment=_voice_meta("att-123"),
         )
     ]
-    t3.write(tmp_path, fixture)
+    t3_write(tmp_path, fixture)
 
-    messages = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    messages = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     assert messages.events == ()
     assert messages.design_tree_markdown == (
         "## Design Tree\n\n### User `card-123`\n\ntyped caption\n\nSpoken from turn item"
     )
-    activity = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="activity")
+    activity = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="activity")
     assert [e.kind for e in activity.events] == ["control"]
 
 
@@ -321,10 +300,10 @@ def test_raw_bytes_do_not_depend_on_the_design_tree(
     monkeypatch: pytest.MonkeyPatch,
     capsysbinary: pytest.CaptureFixture[bytes],
 ) -> None:
-    fixture = t3.fixture()
+    fixture = t3_fixture()
     fixture["tables"][TREE_TABLE] = [{**_tree_row("c1", 1), "parents_json": "{"}]
-    raw = t3.write(tmp_path, fixture)
-    command = ["view", t3.THREAD, "--source", "t3", "--view", "messages"]
+    raw = t3_write(tmp_path, fixture)
+    command = ["view", T3_THREAD, "--source", "t3", "--view", "messages"]
     assert main([*command, "--raw"]) == 0
     assert capsysbinary.readouterr().out == raw
     assert main(command) == 1
@@ -333,12 +312,12 @@ def test_raw_bytes_do_not_depend_on_the_design_tree(
 def test_a_source_in_a_damaged_thread_is_not_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fixture = t3.fixture()
-    fixture["tables"][t3.PREFIX + "turn_items"][0]["payload_json"] = "{"
-    t3.write(tmp_path, fixture)
+    fixture = t3_fixture()
+    fixture["tables"][T3_PREFIX + "turn_items"][0]["payload_json"] = "{"
+    t3_write(tmp_path, fixture)
     with pytest.raises(SessionViewError):
-        agentkit.agent.read_session_view(thread_id=t3.THREAD, view="activity")
-    source = parse_source_locator(f"t3:{t3.THREAD}#item:a#sha:{'0' * 12}")
+        agentkit.agent.read_session_view(thread_id=T3_THREAD, view="activity")
+    source = parse_source_locator(f"t3:{T3_THREAD}#item:a#sha:{'0' * 12}")
     found = agentkit.agent.resolve_session_source_excerpt(source, base_dir=tmp_path)
     assert (found.found, found.reason) == (False, "source_not_found")
 
@@ -356,14 +335,14 @@ def test_a_finished_recording_wins(
     turn["payload_json"] = json.dumps({**record, "type": "user_message"})
     message["payload_json"] = json.dumps({**record, "voiceTranscripts": stored})
     message["message_id"] = message_id
-    fixture = t3.fixture()
-    fixture["tables"][t3.PREFIX + "messages"] = [message]
-    fixture["tables"][t3.PREFIX + "turn_items"] = [turn]
+    fixture = t3_fixture()
+    fixture["tables"][T3_PREFIX + "messages"] = [message]
+    fixture["tables"][T3_PREFIX + "turn_items"] = [turn]
     fixture["tables"][TREE_TABLE] = [
         _tree_row("card", 1, voice_attachment=_voice_meta("v"))
     ]
-    t3.write(tmp_path, fixture)
-    view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="messages")
+    t3_write(tmp_path, fixture)
+    view = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
     if message_id == "b":
         assert "Spoken" in [event.text for event in view.events]
     else:
@@ -376,10 +355,10 @@ def test_a_silent_message_of_the_system_is_a_control_event(
     message, turn = _silent_voice_rows("card", "v", {}, ordinal=1)
     payload = {**json.loads(message["payload_json"]), "createdBy": "system"}
     message["payload_json"] = json.dumps(payload)
-    fixture = t3.fixture()
-    fixture["tables"][t3.PREFIX + "messages"] = [message]
-    fixture["tables"][t3.PREFIX + "turn_items"] = [turn]
-    t3.write(tmp_path, fixture)
-    view = agentkit.agent.read_session_view(thread_id=t3.THREAD, view="activity")
+    fixture = t3_fixture()
+    fixture["tables"][T3_PREFIX + "messages"] = [message]
+    fixture["tables"][T3_PREFIX + "turn_items"] = [turn]
+    t3_write(tmp_path, fixture)
+    view = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="activity")
     kinds = [event.kind for event in view.events if event.text == payload["text"]]
     assert kinds == ["control"]

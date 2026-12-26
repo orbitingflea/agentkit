@@ -7,98 +7,54 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
-import test_view_archive_t3 as t3
+from archive_helpers import (
+    PACK_AGY as AGY,
+)
+from archive_helpers import (
+    PACK_CHILD as CHILD,
+)
+from archive_helpers import (
+    PACK_CLAUDE as CLAUDE,
+)
+from archive_helpers import (
+    PACK_CODEX as CODEX,
+)
+from archive_helpers import (
+    PACK_NAME as NAME,
+)
+from archive_helpers import (
+    PACK_NATIVE as NATIVE,
+)
+from archive_helpers import (
+    PACK_OLD as OLD,
+)
+from archive_helpers import (
+    PACK_STAMP as STAMP,
+)
+from archive_helpers import (
+    PACK_WORKER as WORKER,
+)
+from archive_helpers import (
+    pack_combine as combine,
+)
+from archive_helpers import (
+    pack_direct as direct,
+)
+from archive_helpers import (
+    pack_packed as packed,
+)
+from archive_helpers import (
+    setup_pack_archive,
+    t3_public_view,
+)
 
 import agentkit.agent
 from agentkit.agent._cli import main
 
-NATIVE = "aaaa1111-1111-4111-8111-111111111111"
-WORKER = "thread:delegated-task:sample"
-CLAUDE = (
-    '{"type":"user","message":{"role":"user","content":"ask"}}\n'
-    '{"type":"assistant","message":{"role":"assistant","content":"reply"}}\n'
-)
-AGY = (
-    '{"type":"USER_INPUT","step_index":0,"content":"ask"}\n'
-    '{"type":"PLANNER_RESPONSE","step_index":1,"content":"reply"}\n'
-)
-CODEX = (
-    '{"type":"response_item","payload":{"type":"message","role":"user","content":"ask"}}\n'
-    '{"type":"response_item","payload":{"type":"message","role":"assistant","content":"reply"}}\n'
-)
-STAMP = "2026-12-01T00:00:00Z"
-OLD = "2026-11-30T00:00:00Z"
-NAME = f"{NATIVE}.jsonl"
-CHILD = f"{NATIVE}/subagents/agent-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl"
-
 
 @pytest.fixture(autouse=True)
 def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("T3CODE_BASE_DIR", str(tmp_path))
-    monkeypatch.setenv("PATH", str(tmp_path))
-    (tmp_path / "packs").mkdir()
-    (tmp_path / ".agentkit").mkdir()
-    (tmp_path / ".agentkit/config.json").write_text(
-        json.dumps(
-            {
-                "transcriptArchive": {
-                    "dir": "~/direct",
-                    "index": "~/index",
-                    "packDir": "~/packs",
-                }
-            }
-        )
-    )
-
-
-def direct(home: Path, version: int, stamp: str = STAMP) -> Path:
-    key = f"claude/2026-12-01/{NATIVE}__v{version}"
-    path = home / "direct" / key / NAME
-    path.parent.mkdir(parents=True)
-    path.write_text(CLAUDE.replace("ask", "direct"))
-    with (home / "index").open("a") as out:
-        print(
-            f"store:{key}\tclaude\t{NATIVE}\towner\tverified\t{NAME}\t{path.stat().st_size}\t{stamp}",
-            file=out,
-        )
-    return path
-
-
-def packed(
-    home: Path,
-    origin: Path,
-    *,
-    version: int = 1,
-    stamp: str = STAMP,
-    provider: str = "claude",
-    data: str = CLAUDE,
-    kind: str = "primary",
-    rel: str | None = None,
-    uid: str = NATIVE,
-) -> Path:
-    rel = rel or origin.name
-    raw = data.encode()
-    digest = sha256(raw).hexdigest()
-    frames = []
-    for offset in range(0, len(raw), 16 << 20):
-        chunk = raw[offset : offset + (16 << 20)]
-        prefix = gzip.compress(b"unrelated")
-        frame = gzip.compress(chunk)
-        payload = prefix + frame + b"other"
-        name = sha256(payload).hexdigest() + ".gz"
-        (home / "packs" / name).write_bytes(payload)
-        frames.append([name, len(prefix), len(frame), len(payload)])
-    src = [provider, uid, str(origin), rel, stamp, version, len(raw), digest, kind]
-    manifest = (json.dumps([src, frames], separators=(",", ":")) + "\n").encode()
-    batch = home / "packs" / (sha256(manifest).hexdigest() + ".batch")
-    batch.write_bytes(manifest)
-    with (home / "index").open("a") as out:
-        print(
-            f"store:trial/sessions/{batch.name}\t{provider}\t{uid}\towner\tverified\t{rel}\t{len(raw)}\t{stamp}\tpack1\t{digest}",
-            file=out,
-        )
-    return batch
+    setup_pack_archive(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize(
@@ -117,7 +73,7 @@ def test_packed_cli(
     name: str,
     data: str,
 ) -> None:
-    t3.public_view(
+    t3_public_view(
         monkeypatch,
         WORKER,
         {"nativeSessions": [{"provider": provider, "sessionId": NATIVE.upper()}]},
@@ -276,8 +232,6 @@ def test_shared_pack_selects_only_requested_member(tmp_path: Path) -> None:
     with (tmp_path / "packs" / file).open("r+b") as stream:
         stream.seek(offset)
         stream.write(b"!")
-    from test_view_archive_attachments import combine
-
     combine(tmp_path, batch, child)
     assert agentkit.agent.read_session_view(thread_id=NATIVE).events[0].text == "ask"
     with pytest.raises(agentkit.agent.SessionViewError):
@@ -378,8 +332,6 @@ def test_newer_sibling_cannot_rank_primary(tmp_path: Path, kind: str) -> None:
     old = packed(tmp_path, tmp_path / NAME, stamp=OLD)
     rel = CHILD if kind == "child" else "tools.bin"
     sibling = packed(tmp_path, tmp_path / rel, kind=kind, rel=rel)
-    from test_view_archive_attachments import combine
-
     combine(tmp_path, old, sibling)
     packed(
         tmp_path,

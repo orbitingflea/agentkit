@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import contextlib
-import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import sql as _sql
 
 from agentkit.agent import (
     CallRecord,
@@ -26,11 +25,6 @@ EXPECTED_INDEXES = {
     "agent_call_runner_written",
     "agent_call_payload_written",
 }
-
-
-def _sql(path: Path, statement: str, params: tuple[Any, ...] = ()) -> list[Any]:
-    with contextlib.closing(sqlite3.connect(path)) as con, con:
-        return con.execute(statement, params).fetchall()
 
 
 def _index_names(path: Path) -> set[str]:

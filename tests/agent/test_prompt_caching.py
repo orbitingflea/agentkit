@@ -3,27 +3,24 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
 
 import pytest
-
-from agentkit.agent import (
-    HostWorkspace,
-    LaunchConfig,
-    SandboxWorkspace,
-    Session,
-    run,
+from fakes import (
+    RUNNER_NAMES,
+    RunnerName,
+    bwrap_setenv_map,
+    run_host_env_probe,
+    run_sandbox_env_probe,
 )
+
+from agentkit.agent import LaunchConfig, SandboxWorkspace, run
 from agentkit.agent._host import _host_env
 from agentkit.agent._sandbox import _bwrap_options, _sandbox_env
 
-_Runner = Literal["claude", "codex", "agy"]
-_RUNNERS: tuple[_Runner, ...] = ("claude", "codex", "agy")
 
-
-@pytest.mark.parametrize("runner", _RUNNERS)
+@pytest.mark.parametrize("runner", RUNNER_NAMES)
 def test_host_env_prompt_caching_across_providers(
-    runner: _Runner, monkeypatch: pytest.MonkeyPatch
+    runner: RunnerName, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DISABLE_PROMPT_CACHING", "0")
     disabled_over_outer = _host_env(
@@ -54,21 +51,16 @@ def test_host_env_alternate_provider_agy_does_not_leak_claude_cache_var(
     assert "DISABLE_PROMPT_CACHING" not in routed_env
 
 
-@pytest.mark.parametrize("runner", _RUNNERS)
+@pytest.mark.parametrize("runner", RUNNER_NAMES)
 def test_sandbox_env_prompt_caching_across_providers(
-    runner: _Runner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    runner: RunnerName, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DISABLE_PROMPT_CACHING", "0")
     ws = SandboxWorkspace({}, pass_env=["DISABLE_PROMPT_CACHING"])
 
     disabled_cfg = LaunchConfig(runner=runner, model="m", prompt_caching=False)
     env = _sandbox_env(disabled_cfg, ws, "/usr/bin:/bin")
-    options = _bwrap_options(ws, tmp_path, (), env)
-    pairs = {
-        options[i + 1]: options[i + 2]
-        for i in range(len(options) - 2)
-        if options[i] == "--setenv"
-    }
+    pairs = bwrap_setenv_map(_bwrap_options(ws, tmp_path, (), env))
     if runner == "claude":
         assert env["DISABLE_PROMPT_CACHING"] == "1"
         assert pairs["DISABLE_PROMPT_CACHING"] == "1"
@@ -91,37 +83,25 @@ def test_sandbox_env_prompt_caching_across_providers(
     assert "DISABLE_PROMPT_CACHING" not in routed_env
 
 
-@pytest.mark.parametrize("runner", _RUNNERS)
+@pytest.mark.parametrize("runner", RUNNER_NAMES)
 def test_host_run_and_session_propagate_prompt_caching_env(
-    runner: _Runner,
+    runner: RunnerName,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_cli: Callable[..., Path],
 ) -> None:
     monkeypatch.delenv("DISABLE_PROMPT_CACHING", raising=False)
-    work = tmp_path / "work"
-    work.mkdir()
-    script = fake_cli(
-        tmp_path / "bin" / runner,
+    one_shot, t1, t2, _sess, ws, script = run_host_env_probe(
+        runner,
+        tmp_path,
+        fake_cli,
         env_fields={"disable_cache": "DISABLE_PROMPT_CACHING"},
+        prompt_caching=False,
     )
-    ws = HostWorkspace(work)
-
-    cfg_off = LaunchConfig(
-        runner=runner, model="m", binary_path=script, prompt_caching=False
-    )
-    one_shot = run("hi", config=cfg_off, workspace=ws, ledger_path=None).record
-    assert one_shot.ok, one_shot.error_message
     expected = "1" if runner == "claude" else None
-    assert json.loads(one_shot.reply or "")["disable_cache"] == expected
-
-    sess = Session(cfg_off, ws, ledger_path=None)
-    t1 = sess.turn("first").record
-    assert t1.ok, t1.error_message
-    assert json.loads(t1.reply or "")["disable_cache"] == expected
-    t2 = sess.turn("second").record
-    assert t2.ok, t2.error_message
-    assert json.loads(t2.reply or "")["disable_cache"] == expected
+    assert one_shot["disable_cache"] == expected
+    assert t1["disable_cache"] == expected
+    assert t2["disable_cache"] == expected
 
     cfg_on = LaunchConfig(
         runner=runner, model="m", binary_path=script, prompt_caching=True
@@ -132,27 +112,20 @@ def test_host_run_and_session_propagate_prompt_caching_env(
 
 
 @pytest.mark.usefixtures("require_bwrap")
-@pytest.mark.parametrize("runner", _RUNNERS)
+@pytest.mark.parametrize("runner", RUNNER_NAMES)
 def test_sandbox_run_propagates_prompt_caching_env(
-    runner: _Runner,
+    runner: RunnerName,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_cli: Callable[..., Path],
 ) -> None:
     monkeypatch.delenv("DISABLE_PROMPT_CACHING", raising=False)
-    script = fake_cli(
-        tmp_path / "tool" / "bin" / runner,
+    reply = run_sandbox_env_probe(
+        runner,
+        tmp_path,
+        fake_cli,
         env_fields={"disable_cache": "DISABLE_PROMPT_CACHING"},
-    )
-    cfg = LaunchConfig(
-        runner=runner,
-        model="m",
-        binary_path=script,
-        timeout_seconds=30,
         prompt_caching=False,
     )
-    ws = SandboxWorkspace({}, scratch_dir=tmp_path / "scratch")
-    rec = run("hello", config=cfg, workspace=ws, ledger_path=None).record
-    assert rec.ok, rec.error_message
     expected = "1" if runner == "claude" else None
-    assert json.loads(rec.reply or "")["disable_cache"] == expected
+    assert reply["disable_cache"] == expected

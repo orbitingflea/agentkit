@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fakes import arm_sigterm_interrupt
+from fakes import REPO_ROOT, arm_sigterm_interrupt
 from fakes import kill_pid as _kill_pid
 from fakes import pid_exists as _pid_exists
 from fakes import wait_dead as _wait_dead
@@ -26,7 +26,6 @@ from agentkit.agent._env_hook import (
 from agentkit.agent._proc import run_process
 
 PY = sys.executable
-REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
 
 

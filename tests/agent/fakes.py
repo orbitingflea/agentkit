@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -19,7 +21,10 @@ from agentkit.agent import _proc
 CODEX_TID = "019d0000-0000-7000-8000-000000000001"
 NOOP_SH = "#!/bin/sh\nexit 0\n"
 _EMPTY_MAP: Mapping[str, str] = {}
-_SRC = Path(__file__).resolve().parents[2] / "src"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+_SRC = REPO_ROOT / "src"
+RunnerName = Literal["claude", "codex", "agy"]
+RUNNER_NAMES: tuple[RunnerName, ...] = ("claude", "codex", "agy")
 HAS_PROC = Path("/proc/self/status").exists()
 BAD_UUIDS = (
     "not-a-uuid",
@@ -205,6 +210,105 @@ def write_exe(path: Path, body: str = NOOP_SH) -> Path:
     path.write_text(body, encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def write_text(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def write_bytes(path: Path, data: bytes) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def write_config(home: Path, payload: object) -> Path:
+    return write_text(home / ".agentkit" / "config.json", json.dumps(payload))
+
+
+def sql(path: Path, statement: str, params: tuple[Any, ...] = ()) -> list[Any]:
+    with contextlib.closing(sqlite3.connect(path)) as con, con:
+        return con.execute(statement, params).fetchall()
+
+
+def bwrap_setenv_map(options: Sequence[str]) -> dict[str, str]:
+    return {
+        options[i + 1]: options[i + 2]
+        for i in range(len(options) - 2)
+        if options[i] == "--setenv"
+    }
+
+
+def run_host_env_probe(
+    runner: RunnerName,
+    tmp_path: Path,
+    fake_cli: Callable[..., Path],
+    *,
+    env_fields: Mapping[str, str],
+    extra_env: Mapping[str, str] = _EMPTY_MAP,
+    prompt_caching: bool = True,
+) -> tuple[
+    dict[str, Any],
+    dict[str, Any],
+    dict[str, Any],
+    agentkit.agent.Session,
+    agentkit.agent.HostWorkspace,
+    Path,
+]:
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
+    script = fake_cli(tmp_path / "bin" / runner, env_fields=env_fields)
+    cfg = agentkit.agent.LaunchConfig(
+        runner=runner,
+        model="m",
+        binary_path=script,
+        extra_env=extra_env,
+        prompt_caching=prompt_caching,
+    )
+    ws = agentkit.agent.HostWorkspace(work)
+    one_shot = agentkit.agent.run(
+        "hi", config=cfg, workspace=ws, ledger_path=None
+    ).record
+    assert one_shot.ok, one_shot.error_message
+    session = agentkit.agent.Session(cfg, ws, ledger_path=None)
+    turn1 = session.turn("first").record
+    assert turn1.ok, turn1.error_message
+    turn2 = session.turn("second").record
+    assert turn2.ok, turn2.error_message
+    return (
+        json.loads(one_shot.reply or ""),
+        json.loads(turn1.reply or ""),
+        json.loads(turn2.reply or ""),
+        session,
+        ws,
+        script,
+    )
+
+
+def run_sandbox_env_probe(
+    runner: RunnerName,
+    tmp_path: Path,
+    fake_cli: Callable[..., Path],
+    *,
+    env_fields: Mapping[str, str],
+    extra_env: Mapping[str, str] = _EMPTY_MAP,
+    prompt_caching: bool = True,
+) -> dict[str, Any]:
+    script = fake_cli(tmp_path / "tool" / "bin" / runner, env_fields=env_fields)
+    cfg = agentkit.agent.LaunchConfig(
+        runner=runner,
+        model="m",
+        binary_path=script,
+        timeout_seconds=30,
+        extra_env=extra_env,
+        prompt_caching=prompt_caching,
+    )
+    ws = agentkit.agent.SandboxWorkspace({}, scratch_dir=tmp_path / "scratch")
+    rec = agentkit.agent.run("hello", config=cfg, workspace=ws, ledger_path=None).record
+    assert rec.ok, rec.error_message
+    return json.loads(rec.reply or "")
 
 
 def alive(pid: int) -> bool:

@@ -4,12 +4,23 @@ import json
 from pathlib import Path
 
 import pytest
-import test_view_archive_t3 as t3
+from archive_helpers import (
+    T3_PREFIX,
+    T3_STAMP,
+    T3_THREAD,
+    setup_t3_archive,
+    t3_fixture,
+    t3_write,
+)
 
 import agentkit.agent
 from agentkit.agent._cli import main
 
-archive = t3.archive
+
+@pytest.fixture(autouse=True)
+def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    setup_t3_archive(tmp_path, monkeypatch)
+
 
 HEADER = (
     '{"source": "archive", "provider": "t3", "native": false, '
@@ -30,10 +41,10 @@ PURGE = {
 def test_backup_origin(
     tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes], kind: str, empty: bool
 ) -> None:
-    data = t3.fixture()
+    data = t3_fixture()
     if empty:
         for table in ("messages", "turn_items"):
-            data["tables"][t3.PREFIX + table] = []
+            data["tables"][T3_PREFIX + table] = []
     if kind != "legacy":
         source = {"name": "early.sqlite.zst", "sha256": "a" * 64}
         counts = {k: len(rows) for k, rows in data["tables"].items()}
@@ -49,17 +60,17 @@ def test_backup_origin(
                 for key in ("b", "c")
             )
         data["metadata"].update(
-            source_backup={**source, "completed_at": t3.STAMP}, checked_backups=checked
+            source_backup={**source, "completed_at": T3_STAMP}, checked_backups=checked
         )
-    raw = t3.write(tmp_path, data)
-    args = ["view", t3.THREAD, "--source", "t3"]
+    raw = t3_write(tmp_path, data)
+    args = ["view", T3_THREAD, "--source", "t3"]
 
     def output(*flags: str) -> bytes:
         assert main([*args, *flags]) == 0
         return capsysbinary.readouterr().out
 
     assert output("--raw") == raw
-    view = agentkit.agent.read_session_view(thread_id=t3.THREAD)
+    view = agentkit.agent.read_session_view(thread_id=T3_THREAD)
     expected = json.dumps(view.to_dict(), ensure_ascii=False, indent=2) + "\n"
     assert output("--json") == expected.encode()
     assert json.loads(expected)["thread"].items() >= data["metadata"].items()

@@ -7,7 +7,8 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
-from test_session_stream_native_source import _locator, _write
+from archive_helpers import file_locator as _locator
+from fakes import write_text as _write
 
 from agentkit._source_hash import (
     format_file_source_locator,
