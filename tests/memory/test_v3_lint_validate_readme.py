@@ -53,7 +53,6 @@ def _make_window(quote: str) -> TranscriptWindow:
         events=(
             SessionStreamEvent(
                 seq=1,
-                kind="user",
                 text=quote,
                 as_of="2026-12-13",
                 cursor_after=cur,
