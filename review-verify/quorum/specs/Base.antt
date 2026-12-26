@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, true, ℕ, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.quorum.types use Allow, Ballot, Block, Decision, Exhausted, Failed, Partial, Slot
+
+abbrev pub missed : Slot → Bool
+missed (Ballot _ _) = false
+missed (Exhausted size) = size
+
+abbrev pub any_missed : List Slot → Bool
+any_missed [] = false
+any_missed (s ∷ rest) = cond (missed s) true (any_missed rest)
+
+abbrev pub HasFailedSize : List Slot → Type 0
+HasFailedSize [] = ⊥
+HasFailedSize (slot ∷ rest) = (slot ≡ Exhausted true) ⊎ HasFailedSize rest
+
+abbrev pub votes : List Slot → ℕ
+votes [] = 0
+votes (Ballot _ _ ∷ rest) = votes rest + 1
+votes (Exhausted _ ∷ rest) = votes rest
+
+abbrev pub count : List Slot → ℕ → ℕ
+count [] _ = 0
+count (Ballot choice _ ∷ rest) c = count rest c + cond (eqb c choice) 1 0
+count (Exhausted _ ∷ rest) c = count rest c
+
+abbrev pub Decides : ℕ → ℕ → ℕ → ℕ → Decision → Type 0
+Decides n required pass block out =
+  ((n ≡ 0) × (out ≡ Failed))
+    ⊎ ((0 < n) × (n < required) × (out ≡ Partial))
+    ⊎ ((0 < n) × (required ≤ n) × (block < pass) × (out ≡ Allow))
+    ⊎ ((0 < n) × (required ≤ n) × (pass ≤ block) × (out ≡ Block))
+
+abbrev pub Escalates : Decision → Bool → Bool → Type 0
+Escalates Failed size out = out ≡ size
+Escalates Partial size out = out ≡ size
+Escalates Allow _ out = out ≡ false
+Escalates Block _ out = out ≡ false

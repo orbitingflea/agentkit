@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use Bool, cond, eqb, false, true, ℕ, ◌≡◌
+from Rattle.verdicts.types use
+    Absent, Attempt, Fast, FastBlock, FastClean, Finish, Recheck, Transient, Verdict
+
+abbrev pub advance : Verdict → Attempt → Verdict
+advance Absent (Fast clean) = cond clean FastClean FastBlock
+advance Absent (Finish allowed) = Recheck allowed
+advance Absent Transient = Absent
+advance FastBlock (Finish allowed) = Recheck allowed
+advance FastBlock _ = FastBlock
+advance FastClean _ = FastClean
+advance (Recheck allowed) _ = Recheck allowed
+
+abbrev pub World : Type 0
+World = ℕ → Verdict
+
+abbrev pub write : World → ℕ → Attempt → World
+write world digest attempt key = cond (eqb key digest) (advance (world key) attempt) (world key)
+
+pub data Run (first : World) : World → Type 0 where
+  start : Run first first
+  next : {world : World} → Run first world → (digest : ℕ) (attempt : Attempt)
+    → Run first (write world digest attempt)

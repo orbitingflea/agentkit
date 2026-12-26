@@ -1,0 +1,21 @@
+# Review gate proofs
+
+These two Rattle libraries check models of [review](../src/agentkit/review). Neither builds a runtime executable. The Python package has no dependency on them.
+
+## Verdicts
+
+`World` maps ledger keys to rows. A privacy key identifies the input, policy digest and repository. A push key identifies the classifier and raw Git change records. Editing rule text leaves a push key unchanged. `Run` permits any sequence of writes, including late results from concurrent checks. SQLite serializes each update at the row in [the store](../src/agentkit/review/_store.py).
+
+A fast write fills an empty row. Only a fast block can advance to a recheck. An inline size failure may lead directly to a recheck on an empty row. A fast privacy pass and either final decision persist through every later write. For push checks the first pass writes nothing, and only a block offers a rebuttal. A temporary failure leaves that block available for retry. A completed rebuttal settles it. Writes leave all other keys alone.
+
+## Quorum
+
+Each entry in the unbounded list represents one seat after its fallback chain runs. A ballot carries a choice and a flag for an earlier size error. An exhausted chain carries only that flag. [The classifier](../src/agentkit/review/_workflow/flows.py) keeps all errors for diagnostics and counts at most one ballot per seat.
+
+The decision compares the highest count for a passing choice with the highest count for a blocking choice, taking an absent side as zero. The proofs apply to any pair of choice counts. A pass needs a nonempty quorum and a strict lead. A tie at quorum blocks. Without quorum, [inline privacy](../src/agentkit/review/_workflow/privacy_fast.py) can escalate a runtime size error only if at least one chain with that error exhausted its fallbacks.
+
+## Boundaries and checks
+
+The models assume distinct ledger keys, atomic database updates and faithful conversion of Python reports into slots and counts. They abstract away Git, prompts, snapshot files and database I/O. [Gate tests](../tests/review/test_gate_invariants.py) and [push tests](../tests/review/test_egress_git_push_commits.py) exercise these boundaries.
+
+From this directory on Linux x86-64, run `bazel build --jobs=2 //verdicts:verdicts //quorum:quorum`. To check the proofs independently, change the `FastClean` arm of `save` to return `FastBlock`, or change `pass > block` to `pass >= block` in `decide`. Each corresponding target must fail. Restore the changed file and rebuild both targets.

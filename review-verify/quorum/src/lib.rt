@@ -1,0 +1,47 @@
+#![targets("x86_64-linux")]
+#![total]
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum Slot {
+    Ballot { choice: u64, had_size_error: bool },
+    Exhausted { had_size_error: bool },
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum Decision {
+    Failed,
+    Partial,
+    Allow,
+    Block,
+}
+
+pub fn size_failure(slot: Slot) -> bool
+    ensures { result ≡ specs.missed slot }
+{
+    match slot {
+        Slot::Ballot { .. } => false,
+        Slot::Exhausted { had_size_error } => had_size_error,
+    }
+}
+
+pub fn decide(votes: usize, required: usize, pass: usize, block: usize) -> Decision
+    ensures { specs.Decides votes required pass block result }
+{
+    if votes == 0 {
+        return Decision::Failed;
+    }
+    if votes < required {
+        return Decision::Partial;
+    }
+    if pass > block { Decision::Allow } else { Decision::Block }
+}
+
+pub fn escalate(decision: Decision, failed_size: bool) -> bool
+    ensures { specs.Escalates decision failed_size result }
+{
+    match decision {
+        Decision::Failed => failed_size,
+        Decision::Partial => failed_size,
+        _ => false,
+    }
+}

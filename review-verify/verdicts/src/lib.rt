@@ -1,0 +1,35 @@
+#![targets("x86_64-linux")]
+#![total]
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum Verdict {
+    Absent,
+    FastClean,
+    FastBlock,
+    Recheck { allowed: bool },
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum Attempt {
+    Fast { clean: bool },
+    Finish { allowed: bool },
+    Transient,
+}
+
+pub fn save(current: Verdict, attempt: Attempt) -> Verdict
+    ensures { result ≡ specs.advance current attempt }
+{
+    match current {
+        Verdict::Absent => match attempt {
+            Attempt::Fast { clean } => if clean { Verdict::FastClean } else { Verdict::FastBlock },
+            Attempt::Finish { allowed } => Verdict::Recheck { allowed },
+            Attempt::Transient => current,
+        },
+        Verdict::FastBlock => match attempt {
+            Attempt::Finish { allowed } => Verdict::Recheck { allowed },
+            _ => current,
+        },
+        Verdict::FastClean => current,
+        Verdict::Recheck { .. } => current,
+    }
+}
