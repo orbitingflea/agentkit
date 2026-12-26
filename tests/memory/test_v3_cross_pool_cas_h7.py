@@ -266,7 +266,7 @@ def test_cross_pool_verify_source_cas_winner_protection_and_redirects(
     assert bad_dismiss.is_error and "synced CAS mismatch" in bad_dismiss.text
 
     assert not sess_del.read_item({"id": s_1}).is_error
-    assert sess_del.seen_synced_revs[item_rel_path(s_1)] is None
+    assert item_rel_path(s_1) not in sess_del.seen_synced_revs
     still_bad_keep = sess_del.apply_operations(
         {"operations": [_resolve_op(l_1, s_1, "keep_b")]}
     )
@@ -436,3 +436,63 @@ def test_h7_rejects_stale_synced_receipt_when_live_synced_card_changed(
         receipt_log=receipt_log,
     )
     assert ok.status == "applied"
+
+
+def test_local_only_session_can_dismiss_cross_pool_conflict_with_snapshot_receipts(
+    tmp_path: Path,
+) -> None:
+    synced, local = tmp_path / "synced", tmp_path / "local"
+    state, code = tmp_path / "state", tmp_path / "code"
+    init_v3_pool(synced, Pool.SYNCED)
+    init_v3_pool(local, Pool.LOCAL)
+
+    src_s = make_src(code, "s.txt", "Synced fact\n")
+    src_l = make_src(code, "l.txt", "Local fact\n")
+    s_1, _ = append_nocommit(
+        synced,
+        Pool.SYNCED,
+        state_dir=state,
+        keywords="k",
+        summary="Synced",
+        sources=(src_s,),
+        body="Synced.",
+    )
+    l_1, _ = append_nocommit(
+        local,
+        Pool.LOCAL,
+        state_dir=state,
+        keywords="k",
+        summary="Local",
+        sources=(src_l,),
+        body="Local.",
+        revises=(s_1,),
+        synced_root=synced,
+    )
+
+    snap = load_pool_snapshot(local, Pool.LOCAL, synced_root=None, state_dir=state)
+    sess = CompactorToolSession(
+        CompactorToolContext(
+            pool=Pool.LOCAL.value,
+            pool_root=str(local),
+            synced_root=None,
+            state_dir=str(state),
+            host_tag="a1",
+            transcript_roots=[],
+            repo_root=str(code),
+            receipt_log=str(tmp_path / "receipts.jsonl"),
+            telemetry_log=str(tmp_path / "telemetry.jsonl"),
+            drawer_soft_min=10,
+            drawer_soft_max=100,
+            now_epoch=1_700_000_000.0,
+            commit_message="test",
+            initial_seen_revs={
+                rel: sha
+                for rel, raw in snap.before_files.items()
+                if (sha := sha256_bytes(raw)) is not None
+            },
+        )
+    )
+    assert not sess.verify_source({"ids": [l_1, s_1]}).is_error
+    res = sess.apply_operations({"operations": [_resolve_op(l_1, s_1, "dismiss")]})
+    assert not res.is_error, res.text
+    assert load_routing(None, local, state_dir=state).conflicts == ()

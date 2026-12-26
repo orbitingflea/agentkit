@@ -95,7 +95,7 @@ def verify_requested_sources(
     repo_root: Path | None,
     receipt_log: Path,
     state_dir: Path,
-    verified_synced_revs: dict[str, str | None] | None = None,
+    verified_synced_revs: dict[str, str] | None = None,
 ) -> tuple[str, int]:
     """Resolve requested item sources via `show_source()`, issuing receipts for verified hits."""
     lines: list[str] = []

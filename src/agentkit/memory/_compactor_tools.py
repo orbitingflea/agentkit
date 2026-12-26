@@ -82,9 +82,7 @@ class CompactorToolSession:
         self.now_epoch = ctx.now_epoch
         self.commit_message = ctx.commit_message
         self.seen_revs: dict[str, str] = dict(ctx.initial_seen_revs)
-        self.seen_synced_revs: dict[str, str | None] = dict(
-            ctx.initial_seen_synced_revs
-        )
+        self.seen_synced_revs: dict[str, str] = dict(ctx.initial_seen_synced_revs)
         self.patrol_channel_rel = (
             channel_rel_path(ctx.patrol_channel)
             if ctx.patrol_channel is not None
@@ -253,14 +251,14 @@ class CompactorToolSession:
             return _ok_json(item_to_dict(s_item, read_only=True))
         for rec in snap.routing.conflicts:
             if rec.id_b == iid and rec.partner_snapshot is not None:
-                self.seen_synced_revs[item_rel_path(iid)] = None
+                self.seen_synced_revs.pop(item_rel_path(iid), None)
                 try:
                     targets = resolve_redirect(iid, snap.synced_redirects)
                 except ValidationError:
                     targets = ()
                 for target_id in targets:
                     if target_id not in snap.synced_items:
-                        self.seen_synced_revs[item_rel_path(target_id)] = None
+                        self.seen_synced_revs.pop(item_rel_path(target_id), None)
                 return _ok_json(
                     {
                         "id": iid,
@@ -367,10 +365,14 @@ class CompactorToolSession:
         read_deps = {
             rel: self.seen_revs.get(rel, sha) for rel, sha in plan.read_deps.items()
         }
-        synced_read_deps = {
-            rel: self.seen_synced_revs.get(rel, sha)
-            for rel, sha in plan.synced_read_deps.items()
-        }
+        synced_read_deps = (
+            {
+                rel: self.seen_synced_revs.get(rel, sha)
+                for rel, sha in plan.synced_read_deps.items()
+            }
+            if self.synced_root is not None
+            else {}
+        )
         pub = publish(
             PublishRequest(
                 pool=self.pool,
