@@ -15,7 +15,12 @@ from typing import Any, TypeVar
 
 from agentkit.chat._attachments import FileInput, resolve_attachments
 from agentkit.chat._discord_chunks import ChunkIO, close_attachments, dup_attachments
-from agentkit.chat._discord_loop import LoopBridge, create_client, wrap_http_timeout
+from agentkit.chat._discord_loop import (
+    LoopBridge,
+    TypingLoops,
+    create_client,
+    wrap_http_timeout,
+)
 from agentkit.chat._discord_names import type_value
 from agentkit.chat._discord_settings import (
     channel_project,
@@ -38,7 +43,12 @@ from agentkit.chat._outbound_text import require_text, split_message
 from agentkit.chat._router import Ingested, Router
 from agentkit.chat._validate import check_seconds, require_str, segment
 from agentkit.chat._voice_connector import ingest_clip
-from agentkit.chat._voice_segmenter import AudioClip
+from agentkit.chat._voice_segmenter import (
+    AudioClip,
+    MultiSpeakerSegmenter,
+    TurnEndpointFn,
+    VoiceSegmenterConfig,
+)
 
 __all__ = ["ENV_DISCORD_VOICE_CONFIG", "DiscordVoiceAdapter", "cli_entrypoint"]
 
@@ -63,6 +73,8 @@ class DiscordVoiceAdapter:
         allowed_user_ids: Collection[int] | None = None,
         project: str = "discord-voice",
         send_timeout: float = 30.0,
+        voice_config: VoiceSegmenterConfig | None = None,
+        turn_endpoint_fn: TurnEndpointFn | None = None,
         client_factory: Callable[[], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -79,9 +91,18 @@ class DiscordVoiceAdapter:
         self._send_timeout = check_seconds(
             send_timeout, "send_timeout", allow_zero=False
         )
+        if voice_config is not None and voice_config.sample_rate != 16_000:
+            raise ValueError("voice sample_rate must be 16000")
         self._client_factory = client_factory or self._create_client
         self._clock = clock
+        self._make_segmenter = partial(
+            MultiSpeakerSegmenter,
+            config=voice_config,
+            turn_endpoint_fn=turn_endpoint_fn,
+            clock=clock,
+        )
         self._bridge = LoopBridge()
+        self._typing = TypingLoops(self._bridge)
         self._chunks = ChunkIO()
         self._router: Router | None = None
         self._rooms: dict[int, tuple[int, asyncio.Task[None]]] = {}
@@ -179,6 +200,10 @@ class DiscordVoiceAdapter:
             lambda c, exp: self._chunks.delete(c, tid, mids, exp, visible), visible
         )
 
+    def set_busy(self, project: str, key: str, busy: bool) -> None:
+        _, tid = self._target(project, key)
+        self._typing.set_busy(tid, busy)
+
     def _accepts(self, user: Any) -> bool:
         return not user.bot and (
             self._allowed_user_ids is None or user.id in self._allowed_user_ids
@@ -260,6 +285,7 @@ class DiscordVoiceAdapter:
                 channel.id,
                 voice,
                 get_channel=guild.get_channel,
+                segmenter=self._make_segmenter(),
                 make_sink=lambda v, seg: SpeechSink(v, seg, self._accepts, deliver),
                 on_clips=deliver,
                 clock=self._clock,
@@ -345,6 +371,7 @@ class DiscordVoiceAdapter:
                 loop.add_signal_handler(signum, self.stop)
         async with client:
             self._bridge.attach(loop, client)
+            self._typing.start_pending_on_loop()
             try:
                 await client.start(self._token)
             finally:
@@ -352,6 +379,7 @@ class DiscordVoiceAdapter:
                     await self._shutdown()
                 finally:
                     self._bridge.attach(None, None)
+                    await self._typing.aclose()
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:

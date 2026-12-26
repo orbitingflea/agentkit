@@ -11,7 +11,7 @@ from typing import Any
 
 from agentkit.chat._voice_segmenter import AudioClip, MultiSpeakerSegmenter
 
-POLL_S = 0.2
+POLL_S = 0.1
 EMPTY_GRACE_S = 5.0
 
 logger = logging.getLogger("agentkit.chat.discord_voice")
@@ -71,6 +71,7 @@ class VoiceRoom:
         voice: Any,
         *,
         get_channel: Callable[[int], Any],
+        segmenter: MultiSpeakerSegmenter,
         make_sink: Callable[[Any, MultiSpeakerSegmenter], Any],
         on_clips: Callable[[list[AudioClip]], None],
         clock: Callable[[], float],
@@ -81,7 +82,7 @@ class VoiceRoom:
         self._make_sink = make_sink
         self._on_clips = on_clips
         self._clock = clock
-        self._segmenter = MultiSpeakerSegmenter(clock=clock)
+        self._segmenter = segmenter
         self._last_occupied = clock()
 
     def _is_over(self) -> bool:
@@ -93,11 +94,16 @@ class VoiceRoom:
         return self._clock() - self._last_occupied >= EMPTY_GRACE_S
 
     async def run(self) -> None:
+        checking: asyncio.Task[None] | None = None
         try:
             while not self._is_over():
                 if self._voice.is_connected() and not self._voice.is_listening():
                     self._voice.listen(self._make_sink(self._voice, self._segmenter))
                 self._on_clips(self._segmenter.tick())
+                if checking is None or checking.done():
+                    checking = asyncio.create_task(
+                        asyncio.to_thread(self._segmenter.check_turn_endpoints)
+                    )
                 await asyncio.sleep(POLL_S)
         finally:
             self._voice.stop_listening()

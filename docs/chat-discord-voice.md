@@ -21,7 +21,7 @@ sources:
     title: "discord-ext-voice-recv"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T14:44:40+00:00
+  at: 2026-12-26T23:21:57+00:00
 status: stable
 ---
 
@@ -32,8 +32,8 @@ status: stable
 ## Behavior
 
 - **Join:** join the call, then mention the bot in the voice channel's text chat. The bot joins muted.
-- **Listen:** each person's speech becomes a separate audio clip, cut at natural pauses. Long speech is sent in parts before the person stops. Text in the voice channel's chat also reaches the agent while the bot is in the call.
-- **Reply:** the agent writes only in the chat of that voice channel, and never speaks. Speech does not require an answer.
+- **Listen:** each person's speech becomes a separate audio clip, cut at natural pauses. By default, 1.4 seconds of silence end a clip. Long speech is sent in parts before the person stops. Text in the voice channel's chat also reaches the agent while the bot is in the call.
+- **Reply:** the agent writes only in the chat of that voice channel, and never speaks. Speech does not require an answer. While the agent works, the chat shows that the bot is typing.
 - **Leave:** the bot leaves when the last person leaves. Anyone with permission to disconnect members can remove it earlier. The agent has no command to leave.[^adapter]
 
 The bot can be in one voice channel per server. Each voice channel keeps one agent thread, so a later call continues the same conversation.
@@ -57,6 +57,8 @@ agentkit chat discord-voice --config /path/to/discord-voice.json
 | `project` | Prefix of the chat project names. The default is `discord-voice`. |
 | `guild_ids` | Servers where the bot may be used. |
 | `allowed_user_ids` | Optional. Only these people can call the bot, and it ignores everyone else's speech and text. |
+| `use_t3_turn_endpoint` | Optional (default `false`). At a short pause, ask T3 Code whether the person has finished, so a finished sentence reaches the agent sooner. Enable only against a T3 Code fork exposing `/api/fork/voice/turn-endpoint`. If T3 Code cannot prepare this check when the bridge starts, the bridge uses only the silence limit until it is restarted. |
+| `voice` | Optional. Changes how speech is cut into clips, for example `{"pause_check_s": 0.6, "silence_commit_s": 1.4}`: the pause before the check above, and the silence that always ends a clip. [`VoiceSegmenterConfig`](../src/agentkit/chat/_voice_segmenter.py) lists every setting and its default. `sample_rate` must stay `16000`. |
 | `t3code` | The same settings as in the [text bridge](chat-discord.md). |
 
 ## Limits

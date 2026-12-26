@@ -18,6 +18,7 @@ from agentkit.chat._app import (
 from agentkit.chat._app_config import (
     load_object,
     parse_t3code,
+    parse_voice,
     reject_unknown_keys,
     require_path,
 )
@@ -26,6 +27,9 @@ from agentkit.chat._discord_settings import (
     check_snowflakes,
 )
 from agentkit.chat._prompts import discord_voice_system_prompt
+from agentkit.chat._validate import opt_bool
+from agentkit.chat._voice_connector import prepare_turn_endpoint
+from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
 from agentkit.chat.discord_voice import ENV_DISCORD_VOICE_CONFIG, DiscordVoiceAdapter
 
 _CONFIG_KEYS = frozenset(
@@ -35,6 +39,8 @@ _CONFIG_KEYS = frozenset(
         "project",
         "guild_ids",
         "allowed_user_ids",
+        "use_t3_turn_endpoint",
+        "voice",
         "t3code",
     }
 )
@@ -47,6 +53,8 @@ class DiscordVoiceConfig:
     project: str
     guild_ids: frozenset[int]
     allowed_user_ids: frozenset[int] | None
+    use_t3_turn_endpoint: bool
+    voice: VoiceSegmenterConfig
     t3code: dict[str, Any]
 
 
@@ -65,6 +73,8 @@ def load_config(path: str | Path) -> DiscordVoiceConfig:
             if allowed is None
             else check_snowflakes(allowed, "config.allowed_user_ids")
         ),
+        use_t3_turn_endpoint=opt_bool(data, "use_t3_turn_endpoint"),
+        voice=parse_voice(data.get("voice")),
         t3code=parse_t3code(data.get("t3code"), attach_only=False),
     )
 
@@ -92,5 +102,9 @@ def run(config_path: str) -> None:
             guild_ids=config.guild_ids,
             allowed_user_ids=config.allowed_user_ids,
             project=config.project,
+            voice_config=config.voice,
+            turn_endpoint_fn=(
+                prepare_turn_endpoint(runtime) if config.use_t3_turn_endpoint else None
+            ),
         )
     run_bridge(config, adapter, runtime, prompt)

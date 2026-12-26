@@ -3,21 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import pytest
 from support.discord_harness import FakeClient, FakeUser
 from support.discord_voice_harness import FakeVoice, FakeVoiceChannel, VoiceGuild
 
 from agentkit.chat._discord_voice_audio import SpeechSink
 from agentkit.chat._discord_voice_room import ChannelFeed, VoiceRoom
-from agentkit.chat._voice_segmenter import AudioClip
+from agentkit.chat._voice_segmenter import (
+    AudioClip,
+    MultiSpeakerSegmenter,
+    TurnEndpointFn,
+)
 
 
 class Call:
     """A `VoiceRoom` in a fake call with Alice, on a clock the test controls."""
 
-    def __init__(self) -> None:
+    def __init__(self, turn_endpoint_fn: TurnEndpointFn | None = None) -> None:
         client, guild = FakeClient(), VoiceGuild(1)
         self.guild, self.bot = guild, client.user
         self.alice = FakeUser("Alice")
@@ -30,6 +36,9 @@ class Call:
             self.channel.id,
             self.voice,
             get_channel=guild.get_channel,
+            segmenter=MultiSpeakerSegmenter(
+                turn_endpoint_fn=turn_endpoint_fn, clock=lambda: self.now
+            ),
             make_sink=lambda voice, segmenter: SpeechSink(
                 voice, segmenter, lambda _user: True, self.clips.extend
             ),
@@ -38,15 +47,20 @@ class Call:
         )
 
 
-def in_call(scenario: Callable[[Call, asyncio.Task[None]], Awaitable[None]]) -> Call:
+def in_call(
+    scenario: Callable[[Call, asyncio.Task[None]], Awaitable[None]],
+    turn_endpoint_fn: TurnEndpointFn | None = None,
+) -> Call:
     """Run `scenario` while the bot listens, then wait until the bot stops."""
 
     async def run() -> Call:
-        call = Call()
+        call = Call(turn_endpoint_fn)
         task = asyncio.create_task(call.room.run())
         await until(call.voice.is_listening)
         await scenario(call, task)
-        await asyncio.wait_for(task, 5)
+        async with asyncio.timeout(5):
+            await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled() or task.exception() is None
         return call
 
     return asyncio.run(run())
@@ -86,6 +100,34 @@ def test_listens_again_after_the_receiver_stops() -> None:
         call.guild.voice_client = None
 
     in_call(scenario)
+
+
+@pytest.mark.parametrize("ending", ["moved", "cancelled"])
+def test_a_slow_end_of_turn_check_holds_back_no_clip_and_no_ending(ending: str) -> None:
+    checking, answer = threading.Event(), threading.Event()
+    bob = FakeUser("Bob")
+
+    def slow_check(_wav: bytes) -> bool:
+        checking.set()
+        return answer.wait(5)
+
+    async def scenario(call: Call, task: asyncio.Task[None]) -> None:
+        call.voice.say(call.alice)
+        call.now += 1.0
+        await until(checking.is_set)
+        call.voice.say(bob)
+        call.now += 1.0
+        await until(lambda: [c.speaker_id for c in call.clips] == [str(call.alice.id)])
+        if ending == "moved":
+            call.voice.channel = FakeVoiceChannel(FakeClient(), call.guild, "private")
+        else:
+            task.cancel()
+        await until(task.done)
+        assert not call.voice.is_listening()
+        assert [c.speaker_id for c in call.clips] == [str(call.alice.id), str(bob.id)]
+        answer.set()
+
+    assert len(in_call(scenario, slow_check).clips) == 2
 
 
 def feed(items: list[Callable[[], Any]], dispatch: Callable[[Any], None]) -> list[str]:

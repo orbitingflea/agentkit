@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import sys
+import time
 import wave
 from pathlib import Path
 from typing import Any
@@ -14,8 +15,9 @@ from support.chat import wait_until
 from support.discord_harness import FakeChannel, FakeUser
 from support.discord_voice_harness import FakeVoiceChannel, running_voice
 
-from agentkit.chat import DuplicateRepostError
+from agentkit.chat import DuplicateRepostError, _discord_loop
 from agentkit.chat._discord_voice_audio import EncryptedVoiceClient
+from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
 
 
 def test_joins_only_when_mentioned_and_hears_speakers(tmp_path: Path) -> None:
@@ -212,3 +214,46 @@ def test_send_rejects_string_files_before_count_check(tmp_path: Path) -> None:
             "hi",
             files="/tmp/this_path_is_longer_than_ten_chars.txt",
         )
+
+
+def test_types_in_the_voice_chat_while_the_agent_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_discord_loop, "TYPING_INTERVAL", 0.01)
+    with running_voice(tmp_path) as h:
+        h.fire("take notes", mention=True)
+        wait_until(lambda: h.router.session("sess-1") is not None)
+        session = h.router.session("sess-1")
+        assert session is not None
+        session.set_busy(True)
+        wait_until(lambda: h.channel.typings >= 3)
+        session.set_busy(False)
+        time.sleep(0.05)
+        count = h.channel.typings
+        time.sleep(0.05)
+        assert h.channel.typings == count
+        with pytest.raises(ValueError, match="is not the chat of"):
+            h.adapter.set_busy(h.project, "999", True)
+        session.set_busy(True)
+        wait_until(lambda: h.channel.typings > count)
+    count = h.channel.typings
+    time.sleep(0.05)
+    assert h.channel.typings == count
+
+
+def test_a_confirmed_end_of_turn_is_heard_before_the_silence_limit(
+    tmp_path: Path,
+) -> None:
+    checked: list[bytes] = []
+
+    def ends_turn(wav: bytes) -> bool:
+        checked.append(wav)
+        return True
+
+    config = VoiceSegmenterConfig(pause_check_s=1.0, silence_commit_s=60.0)
+    with running_voice(tmp_path, voice_config=config, turn_endpoint_fn=ends_turn) as h:
+        h.join().say(h.alice)
+        h.now += 2
+        wait_until(lambda: len(h.heard()) == 1)
+        assert h.heard()[0].startswith("[voice] Alice")
+        assert len(checked) == 1
