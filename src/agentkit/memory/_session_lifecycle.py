@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from agentkit._markdown import render
 from agentkit.agent import SessionTarget
 from agentkit.memory import (
     CatalogEntry,
+    Pool,
     ReadFreshness,
     StoreLayout,
     ValidationError,
@@ -23,7 +25,9 @@ from agentkit.memory._selector_snapshot import (
     _resolve_target_ids,
 )
 from agentkit.memory._session_state import (
+    PendingPost,
     SessionDelivery,
+    _conflict_pools,
     _load_entry,
     _locked_session,
     _validate_session_id,
@@ -152,6 +156,15 @@ def format_read_freshness(
     return "\n".join(lines)
 
 
+def _post_available(post: PendingPost, loaded_pools: Collection[Pool]) -> bool:
+    if post.items:
+        return all(pool_for_item_id(item["id"]) in loaded_pools for item in post.items)
+    return all(
+        _conflict_pools(group_key).issubset(loaded_pools)
+        for group_key in post.seen_conflicts
+    )
+
+
 def replay_session(
     synced: Path | None,
     local: Path | None,
@@ -163,8 +176,9 @@ def replay_session(
 ) -> ReplayPlan:
     """Run 3-tier conflict-aware `PostCompact` replay and update session state.
 
-    The replay shows the cards of all unsent posts and removes these posts from the plan.
-    Cards that do not fit in one hook reply become the new unsent posts.
+    The replay shows the cards of all unsent posts from readable pools and removes
+    them from the plan. Cards from unavailable pools stay in session state until
+    their pool is readable again, and overflow cards become new unsent posts.
     """
     _validate_session_id(session)
     layout = StoreLayout(synced=synced, local=local)
@@ -187,7 +201,7 @@ def replay_session(
             *state.injected,
             *(item["id"] for post in unsent for item in post.items),
         ]
-        if not raw_ids:
+        if not raw_ids and not unsent:
             state.reset_after_replay()
             return ReplayPlan(
                 text="",
@@ -199,18 +213,44 @@ def replay_session(
             return _resolve_target_ids(routing, raw_ids)
 
         snapshot = _load_snapshot_unlocked(layout, target_pools, select_wanted=_select)
-        settle_posts(state, state_dir, unsent)
+        loaded_pools = frozenset(snapshot.routing.pools)
+        settleable = [post for post in unsent if _post_available(post, loaded_pools)]
+        if settleable:
+            settle_posts(state, state_dir, settleable)
         plan = plan_replay(
             snapshot,
             session_id=session,
-            injected=state.injected,
-            read_map=state.read,
+            injected={
+                k: v
+                for k, v in state.injected.items()
+                if pool_for_item_id(k) in loaded_pools
+            },
+            read_map={
+                k: v
+                for k, v in state.read.items()
+                if pool_for_item_id(k) in loaded_pools
+            },
             host_config=host_config,
         )
-        state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
+        state.reset_after_replay(
+            plan.replayed_items,
+            plan.replayed_conflicts,
+            loaded_pools=loaded_pools,
+        )
         if plan.overflow:
-            if state.delivery is None:
-                log = {"session": session, "event": "PostCompact"}
-                state.delivery = SessionDelivery("", state.round, log, [])
-            state.delivery.posts = pending_posts(plan.overflow)
+            prev = state.delivery
+            kept_posts = list(prev.posts) if prev is not None else []
+            batch = prev.batch if prev is not None else ""
+            delivery_round = (
+                max(state.round, prev.round)
+                if kept_posts and prev is not None
+                else state.round
+            )
+            log = {"session": session, "event": "PostCompact"}
+            state.delivery = SessionDelivery(
+                batch,
+                delivery_round,
+                log,
+                kept_posts + pending_posts(plan.overflow),
+            )
         return plan

@@ -10,12 +10,15 @@ import pytest
 
 from agentkit.agent import FileSessionTarget
 from agentkit.memory import (
+    ConflictRecord,
     Pool,
     ReadFreshness,
     StoreLayout,
     ValidationError,
+    canonical_conflict_pair,
     check_read_freshness,
     encode_base32,
+    format_conflicts_json,
     format_read_cmd,
     format_read_freshness,
     list_catalog,
@@ -24,6 +27,7 @@ from agentkit.memory import (
     replay_session,
 )
 from agentkit.memory._cli import main as cli_main
+from agentkit.memory._session_state import _load_session_state, _session_path
 from tests.memory._support import write_item
 from tests.memory.conftest import record_injected
 
@@ -286,6 +290,56 @@ def test_replay_session_clears_read_prunes_deleted_and_returns_live_catalog(
     assert not check_read_freshness(
         synced, local, session="s-compact", state_dir=state
     ).has_changes
+
+
+def test_replay_session_preserves_unavailable_pool_read_injected_and_conflicts(
+    tmp_path: Path,
+) -> None:
+    synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
+    _, rev_s1 = write_item(
+        synced, S1, keywords="k1", summary="Synced 1.", body="Body 1.", source=SRC
+    )
+    _, rev_s2 = write_item(
+        synced, S2, keywords="k2", summary="Synced 2.", body="Body 2.", source=SRC
+    )
+    _write(local, L1, "Local 1.", "Local body 1.")
+    _write(local, L2, "Local 2.", "Local body 2.")
+    id_a, id_b = canonical_conflict_pair(S1, S2)
+    (synced / "v3" / "conflicts.json").write_text(
+        format_conflicts_json(
+            [
+                ConflictRecord(
+                    id_a=id_a, id_b=id_b, rev_a=rev_s1, rev_b=rev_s2, noted_at=TS
+                )
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    session = "s-missing-pool"
+    record_injected(state, session, [S1, S2, L1, L2])
+    initial = replay_session(synced, local, session=session, state_dir=state)
+    assert initial.replayed_conflicts
+    read_item(synced, local, S1, session=session, state_dir=state)
+    read_item(synced, local, L1, session=session, state_dir=state)
+
+    synced.rename(tmp_path / "away")
+    partial = replay_session(synced, local, session=session, state_dir=state)
+    assert [m.id for m in partial.replayed_items] == [L1, L2]
+
+    mid_state = _load_session_state(_session_path(state, session))
+    assert set(mid_state.read) == {S1}
+    assert set(mid_state.injected) == {S1, S2, L1, L2}
+    assert set(mid_state.seen_conflicts) == set(initial.replayed_conflicts)
+
+    (tmp_path / "away").rename(synced)
+    _write(synced, S1, "Synced 1 v2.", "Updated body 1.")
+    freshness = check_read_freshness(synced, local, session=session, state_dir=state)
+    assert [e.id for e in freshness.updated_read] == [S1]
+
+    restored = replay_session(synced, local, session=session, state_dir=state)
+    assert {m.id for m in restored.replayed_items} == {S1, S2, L1, L2}
+    assert set(restored.replayed_conflicts) == set(initial.replayed_conflicts)
 
 
 def test_corrupted_session_state_recovers_and_rejects_blank_session(
