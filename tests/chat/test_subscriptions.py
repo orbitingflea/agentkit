@@ -258,3 +258,53 @@ def test_open_thread_ignores_subscriptions_in_hidden_channels(
         )
         found = core.find_thread_by_id(result["thread_id"])
         assert found is not None and found[0] == "p1"
+
+
+def test_restart_skips_load_log_reads_for_saved_rows_and_preserves_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tstore = ThreadStore(tmp_path)
+    tstore.save("p1", Thread("t_open", "k_open", "Open", status="open"))
+    tstore.append_message("p1", "t_open", "user", "old open")
+    tstore.save("p1", Thread("t_done", "k_done", "Done", status="done"))
+    tstore.append_message("p1", "t_done", "user", "old done")
+    tstore.save("p_hidden", Thread("t_hidden", "k_hidden", "Hidden", status="open"))
+    tstore.append_message("p_hidden", "t_hidden", "user", "old hidden")
+
+    # First run persists saved rows for all three threads.
+    with chat(tmp_path, MockAdapter(), MockRuntime()):
+        pass
+
+    # While down: append a new message to the saved done thread, and add two
+    # unsaved threads (one open, one done).
+    m_done_new = tstore.append_message("p1", "t_done", "user", "new on done")
+    tstore.save("p1", Thread("t_new_open", "k_new_open", "NewOpen", status="open"))
+    m_new_open = tstore.append_message("p1", "t_new_open", "user", "new open")
+    tstore.save("p1", Thread("t_new_done", "k_new_done", "NewDone", status="done"))
+    tstore.append_message("p1", "t_new_done", "user", "new done")
+
+    log_reads: list[str] = []
+    orig_thread_log = Core.thread_log
+
+    def spy_thread_log(self: Core, project: str, thread_id: str) -> object:
+        log_reads.append(thread_id)
+        return orig_thread_log(self, project, thread_id)
+
+    monkeypatch.setattr(Core, "thread_log", spy_thread_log)
+    adapter = RecordingAdapter(hidden_projects={"p_hidden"})
+    runtime = MockRuntime()
+    with chat(tmp_path, adapter, runtime):
+        wait_until(lambda: len(runtime.calls) == 2)
+        # Saved hidden thread is never read in _load (saved row) or recovery (hidden).
+        assert "t_hidden" not in log_reads
+        # Saved caught-up open thread is read once (in start_recovery -> wake), not in _load.
+        assert log_reads.count("t_open") == 1
+        # Unsaved done thread is read in _load (catch-up) + recovery, starts 0 turns.
+        assert log_reads.count("t_new_done") == 2
+        prompts = [prompt for _, prompt, _ in runtime.calls]
+        assert any(f"[{m_done_new.id}] new on done" in p for p in prompts)
+        assert any(f"[{m_new_open.id}] new open" in p for p in prompts)
+        assert all("new done" not in p for p in prompts)
+        # Hidden thread's saved row is preserved across restart.
+        saved_rows, _ = RouterStore(tmp_path).load_v2()
+        assert any(row.thread_id == "t_hidden" for row in saved_rows)

@@ -63,6 +63,49 @@ def test_list_projects_scans_valid_projects_and_skips_foreign_entries(
     assert store.list_projects() == [".dotfiles", "proj-a", "proj-b"]
 
 
+def test_find_by_id_scans_valid_dirs_handles_edge_cases_and_preserves_ambiguity(
+    tmp_path: Path,
+) -> None:
+    assert ThreadStore(tmp_path / "missing").find_by_id("t1") == []
+    file_root = tmp_path / "not-a-dir"
+    file_root.write_text("x", encoding="utf-8")
+    assert ThreadStore(file_root).find_by_id("t1") == []
+
+    loop_a, loop_b = tmp_path / "loop-a", tmp_path / "loop-b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    assert ThreadStore(loop_a).find_by_id("t1") == []
+
+    root = tmp_path / "data"
+    store = ThreadStore(root)
+    for project, tid in (
+        ("proj-b", "shared"),
+        ("proj-a", "shared"),
+        (".dotfiles", "d1"),
+    ):
+        store.save(
+            project,
+            Thread(
+                id=tid,
+                key=f"key-{project}-{tid}",
+                title="T",
+                status="open",
+                title_shown=("T",),
+            ),
+        )
+    (root / "stray-file").write_text("x", encoding="utf-8")
+    (root / "no-threads").mkdir()
+    (root / "bad\\dir" / "threads").mkdir(parents=True)
+    (root / "broken-link").symlink_to(tmp_path / "nowhere")
+    (root / "loop-link").symlink_to(loop_a)
+
+    assert [p for p, _ in store.find_by_id("shared")] == ["proj-a", "proj-b"]
+    assert [p for p, _ in store.find_by_id("d1")] == [".dotfiles"]
+    assert store.find_by_id("missing") == []
+    for bad_tid in ("", "..", ".hidden"):
+        assert store.find_by_id(bad_tid) == []
+
+
 def test_append_edit_and_materialize_messages(tmp_path: Path) -> None:
     store = ThreadStore(tmp_path)
     t1 = Thread(
