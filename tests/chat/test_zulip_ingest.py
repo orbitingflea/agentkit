@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from support.zulip import running
@@ -162,17 +163,17 @@ def test_inbound_early_dedup_ignores_deleted_and_comma_chunks_and_lazy_quote_rep
             list_calls = 0
             real_list = core.list_message_records
 
-            def spy_list(*args: object, **kwargs: object) -> list[tuple[object, str]]:
+            def spy_list(*args: Any, **kwargs: Any) -> Any:
                 nonlocal list_calls
                 list_calls += 1
-                return real_list(*args, **kwargs)  # type: ignore[arg-type]
+                return real_list(*args, **kwargs)
 
             ingest_ids: list[str] = []
             real_ingest = router.ingest_message
 
-            def spy_ingest(*args: object, **kwargs: object) -> object:
+            def spy_ingest(*args: Any, **kwargs: Any) -> Any:
                 ingest_ids.append(str(kwargs.get("ext_id", "")))
-                return real_ingest(*args, **kwargs)  # type: ignore[arg-type]
+                return real_ingest(*args, **kwargs)
 
             monkeypatch.setattr(core, "list_message_records", spy_list)
             monkeypatch.setattr(router, "ingest_message", spy_ingest)
@@ -256,11 +257,7 @@ def test_inbound_early_dedup_ignores_deleted_and_comma_chunks_and_lazy_quote_rep
                     "subject": "topic",
                     "sender_id": 11,
                     "sender_full_name": "Alice",
-                    "content": (
-                        "@_**AgentKitChat Bot|5** "
-                        "[said](https://z.example/#narrow/near/9003):\n"
-                        "```quote\nbot reply\n```\nfollow-up"
-                    ),
+                    "content": "see https://z.example/#narrow/near/9003 follow-up",
                 },
                 [],
                 core,

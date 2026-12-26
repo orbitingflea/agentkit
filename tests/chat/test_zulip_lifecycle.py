@@ -510,8 +510,8 @@ def test_completed_merge_tombstone_updates_catchup_mark_without_polluting_index(
 
             monkeypatch.setattr(adapter._state, "highest_user_ext_id", fail_highest)
             srv.message_fetches.clear()
-            srv.expire_queues()
             srv.mention(10, "main", "after merge reconnect", emit_event=False)
+            srv.expire_queues()
             assert srv.wait_for(lambda: len(rt.calls) == 4)
             assert "after merge reconnect" in rt.calls[3][1]
             assert any(
