@@ -343,7 +343,6 @@ def put(
     pool_root: Path,
     state_dir: Path,
     *ops: FileOp,
-    auto_commit: bool = False,
     **kw: Any,
 ) -> PublishResult:
     return publish(
@@ -352,7 +351,7 @@ def put(
             pool_root=pool_root,
             state_dir=state_dir,
             ops=ops,
-            auto_commit=auto_commit,
+            auto_commit=False,
             **kw,
         )
     )
