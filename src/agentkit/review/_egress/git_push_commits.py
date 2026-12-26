@@ -30,8 +30,11 @@ _DIFF_TREE_ARGS = (
 _REMOTE_TIMEOUT_SECONDS = 60.0
 _TEMP_REMOTE = "agentkit-published"
 # Neither the user's refs nor their settings may take part in the fetch.
+# Every advertised tip (tags included) is passed via --stdin, so --no-tags skips
+# redundant tag auto-following.
 _FETCH_OPTIONS = (
     "--no-write-fetch-head",
+    "--no-tags",
     "--no-prune",
     "--no-prune-tags",
     "--no-recurse-submodules",
