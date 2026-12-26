@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from collections import deque
 from pathlib import Path
+from unittest.mock import call, patch
 
 import pytest
 from fakes import t3_token as _t3_token
@@ -10,6 +11,7 @@ from fakes import t3_token as _t3_token
 from agentkit.agent import (
     FileSessionTarget,
     T3SessionTarget,
+    _session_stream,
     parse_session_target,
     prepare_hook_batch,
     resolve_hook_batch_target,
@@ -125,6 +127,44 @@ def test_t3_text_stays_out_of_a_batch_without_a_target() -> None:
     batch = prepare_hook_batch((event,))
     assert batch.target is None and not batch.requires_trace
     assert batch.events == ({"launch": "t3-thread", "event": "PromptSubmit"},)
+
+
+def test_prepare_hook_batch_only_resolves_the_latest_inbox(tmp_path: Path) -> None:
+    old = {"launch": "t3-thread", "inbox_target": _t3_token(tmp_path, "old")}
+    latest = {"launch": "t3-thread", "inbox_target": _t3_token(tmp_path, "latest")}
+    with patch.object(
+        _session_stream,
+        "resolve_subscription_scope",
+        wraps=_session_stream.resolve_subscription_scope,
+    ) as resolve:
+        batch = prepare_hook_batch(
+            ({**old, "prompt": "first"}, {**latest, "prompt": "last"})
+        )
+    assert batch.target == T3SessionTarget("latest", base_dir=str(tmp_path))
+    assert batch.requires_trace and batch.events == (old, latest)
+    resolve.assert_called_once_with(latest["inbox_target"])
+
+
+def test_fallback_precedes_lazy_inbox_search(tmp_path: Path) -> None:
+    recent = _t3_token(tmp_path, "recent")
+    events = (
+        {"launch": "t3-thread", "inbox_target": _t3_token(tmp_path, "old")},
+        {"launch": "t3-thread", "inbox_target": recent},
+        {"launch": "t3-thread", "inbox_target": "invalid"},
+        {"event": "PostTool"},
+    )
+    fallback = T3SessionTarget("fallback", base_dir=str(tmp_path))
+    with patch.object(
+        _session_stream,
+        "resolve_subscription_scope",
+        wraps=_session_stream.resolve_subscription_scope,
+    ) as resolve:
+        assert resolve_hook_batch_target(events, fallback_target=fallback) == fallback
+        resolve.assert_not_called()
+        assert resolve_hook_batch_target(events) == T3SessionTarget(
+            "recent", base_dir=str(tmp_path)
+        )
+    assert resolve.call_args_list == [call("invalid"), call(recent)]
 
 
 def test_resolve_hook_batch_target_t3_mode_and_fail_closed(
