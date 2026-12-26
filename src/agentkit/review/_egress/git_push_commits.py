@@ -20,7 +20,6 @@ _DIFF_TREE_ARGS = (
     "-r",
     "-p",
     "--cc",
-    "--binary",
     "--full-index",
     "--no-renames",
     "--no-ext-diff",
@@ -301,8 +300,13 @@ def prepare_ref_update(
     diff_patch: bytes | None = None
     if commits:
         stdin = ("\n".join(commits) + "\n").encode("ascii")
+        # Pin core.bigFileThreshold so large text files (or repos configured
+        # with a low threshold) are still diffed as text while real binary
+        # blobs emit only a marker line instead of base85 patch bodies.
         raw_patch = run_git(
             repo_path,
+            "-c",
+            "core.bigFileThreshold=1024g",
             "diff-tree",
             *_DIFF_TREE_ARGS,
             "--stdin",
