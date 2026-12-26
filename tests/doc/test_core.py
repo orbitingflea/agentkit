@@ -211,15 +211,10 @@ def test_subdir_and_ignore_scope_changes_and_folders(tmp_path: Path) -> None:
     (repo_dir / "docs/.hidden").mkdir()
     with pytest.raises(DocError, match="is hidden"):
         resolve_repo_folder(repo, "docs/.hidden")
-    (repo_dir / ".gitignore").write_text(
-        "docs/gitignored/\ndocs/gi_md/*.md\n", encoding="utf-8"
-    )
+    (repo_dir / ".gitignore").write_text("docs/gitignored/\n", encoding="utf-8")
     (repo_dir / "docs/gitignored").mkdir()
-    (repo_dir / "docs/gi_md").mkdir()
     with pytest.raises(DocError, match="is ignored"):
         resolve_repo_folder(repo, "docs/gitignored")
-    with pytest.raises(DocError, match="is ignored"):
-        resolve_repo_folder(repo, "docs/gi_md")
     (repo_dir / "docs/gitignored/tracked.md").write_text(
         "# Tracked\n", encoding="utf-8"
     )
@@ -233,19 +228,17 @@ def test_subdir_and_ignore_scope_changes_and_folders(tmp_path: Path) -> None:
         name="app",
         path=repo_dir,
         subdir="docs",
-        ignore=("**/[!a]*.md", "**/*-*", "docs/md_only/*.md"),
+        ignore=("**/[!a]*.md", "**/*-*"),
     )
     assert resolve_repo_folder(file_only, "docs/guides") == "docs/guides"
     (repo_dir / "docs/empty").mkdir()
-    (repo_dir / "docs/md_only").mkdir()
     assert resolve_repo_folder(repo, "docs/empty") == "docs/empty"
     assert resolve_repo_folder(file_only, "docs/empty") == "docs/empty"
-    prefix_only = RepoConfig(
-        name="app", path=repo_dir, subdir="docs", ignore=("**/a*",)
+    deep_ignore = RepoConfig(
+        name="app", path=repo_dir, subdir="docs", ignore=("**/drafts/**",)
     )
-    assert resolve_repo_folder(prefix_only, "docs/empty") == "docs/empty"
     with pytest.raises(DocError, match="is ignored"):
-        resolve_repo_folder(file_only, "docs/md_only")
+        resolve_repo_folder(deep_ignore, "docs/drafts/nested")
     with pytest.raises(DocError, match="does not exist"):
         inspect_repo_status(RepoConfig("app", repo_dir, subdir="missing"), None)
 

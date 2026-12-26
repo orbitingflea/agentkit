@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import subprocess
-import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -15,7 +15,6 @@ from agentkit.doc._state import DocState, RepoState, normalize_folder, parse_iso
 
 _MAX_COMMIT_LIST = 50
 _MAX_UNTRACKED_BYTES = 131_072
-_FOLDER_PROBES = ("a.md", "Z9.md", "0.md")
 _GIT_ENV_STRIP = frozenset(
     {
         "GIT_DIR",
@@ -72,21 +71,12 @@ def _git_env() -> dict[str, str]:
 
 
 def _run_git(
-    repo_path: Path,
-    args: Sequence[str],
-    *,
-    check: bool = True,
-    extra_env: Mapping[str, str] | None = None,
-    input_text: str | None = None,
+    repo_path: Path, args: Sequence[str], *, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
-    env = _git_env()
-    if extra_env:
-        env.update(extra_env)
     proc = subprocess.run(
         ["git", "-C", str(repo_path), *args],
-        stdin=subprocess.DEVNULL if input_text is None else None,
-        input=input_text,
-        env=env,
+        stdin=subprocess.DEVNULL,
+        env=_git_env(),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -286,54 +276,53 @@ def _resolve_folder(root: Path, folder: str) -> str:
     return target.relative_to(root).as_posix()
 
 
-def _is_folder_ignored(
-    root: Path, resolved: str, pathspec: tuple[str, ...], has_ignore: bool
-) -> bool:
-    probes = tuple(
-        name if resolved == "." else f"{resolved}/{name}" for name in _FOLDER_PROBES
-    )
-    proc = _run_git(
-        root,
-        ["check-ignore", "-z", "--stdin"],
-        check=False,
-        input_text="\0".join(probes) + "\0",
-    )
-    if proc.returncode not in (0, 1):
-        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
-        raise DocError(f"git check-ignore failed in {root}: {detail}")
-    git_ignored = {p for p in proc.stdout.split("\0") if p}
-    surviving = [p for p in probes if p not in git_ignored]
-    if not surviving:
+def _matches_ignore(resolved: str, patterns: tuple[str, ...]) -> bool:
+    parts = () if resolved == "." else PurePosixPath(resolved).parts
+    for raw in patterns:
+        pat = raw.rstrip("/")
+        for suffix in ("/**", "/*"):
+            if pat.endswith(suffix):
+                pat = pat[: -len(suffix)]
+                break
+        if not pat or pat == "**":
+            return True
+        if pat.startswith("**/"):
+            sub = pat[3:]
+            if any(
+                PurePosixPath(*parts[:i]).match(sub) for i in range(1, len(parts) + 1)
+            ):
+                return True
+        else:
+            base = PurePosixPath(pat).parts
+            if len(parts) >= len(base) and all(
+                fnmatch.fnmatchcase(p, b) for p, b in zip(parts, base)
+            ):
+                return True
+    return False
+
+
+def _is_folder_ignored(root: Path, resolved: str, ignore: tuple[str, ...]) -> bool:
+    if (
+        resolved != "."
+        and _run_git(
+            root, ["check-ignore", "-q", "--", f"{resolved}/"], check=False
+        ).returncode
+        == 0
+    ):
         return True
-    if not has_ignore:
-        return False
-    empty_blob = _run_git(
-        root, ["hash-object", "-t", "blob", "/dev/null"]
-    ).stdout.strip()
-    update_args = ["update-index", "--add"]
-    for probe in surviving:
-        update_args.extend(["--cacheinfo", "100644", empty_blob, probe])
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        index_env = {"GIT_INDEX_FILE": str(Path(tmp_dir) / "index")}
-        _run_git(root, update_args, extra_env=index_env)
-        out = _run_git(
-            root,
-            ["ls-files", "-z", "--cached", *pathspec],
-            extra_env=index_env,
-        ).stdout
-    return not out
+    return _matches_ignore(resolved, ignore)
 
 
 def resolve_repo_folder(repo: RepoConfig, folder: str) -> str:
     """Normalize a repository-relative folder and verify it is in the documentation tree."""
-    root, subdir, pathspec = _doc_tree(repo)
+    root, subdir, _ = _doc_tree(repo)
     resolved = _resolve_folder(root, folder)
     if not PurePosixPath(resolved).is_relative_to(subdir):
         raise DocError(f"folder {resolved!r} is outside subdir {subdir!r}")
     if _is_hidden(resolved, subdir):
         raise DocError(f"folder {resolved!r} is hidden")
     if resolved not in discover_folders(repo) and _is_folder_ignored(
-        root, resolved, pathspec, bool(repo.ignore)
+        root, resolved, repo.ignore
     ):
         raise DocError(f"folder {resolved!r} is ignored")
     return resolved
