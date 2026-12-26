@@ -52,7 +52,7 @@ class ResticArchive:
         local_path = _local_repository_path(repository)
         if local_path is not None and not os.path.isabs(local_path):
             raise StoreValidationError(
-                f"cold repository must be a restic URL or absolute path: {repository!r}"
+                "cold repository must be a restic URL or absolute path"
             )
         self.repository = repository
         self._command = (
