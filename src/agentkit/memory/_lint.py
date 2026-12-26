@@ -29,6 +29,7 @@ from agentkit.memory._conflicts import (
     resolve_redirect,
 )
 from agentkit.memory._ids import (
+    LOCAL_ITEM_REF_RE,
     extract_local_item_id_refs,
     item_sort_key,
     pool_for_item_id,
@@ -110,6 +111,16 @@ def _lint_item_content(
             issues.append(LintIssue(label, f"H5 forbidden {desc} in item text"))
 
 
+def _item_rel_sort_key(rel: str) -> tuple[int, str]:
+    base = rel.rpartition("/")[2]
+    stem = (
+        base[:-3]
+        if base.endswith(".md") and not base.startswith(".")
+        else Path(rel).stem
+    )
+    return item_sort_key(stem)
+
+
 def lint_virtual_pool(
     pool: Pool,
     files: Mapping[str, bytes],
@@ -139,9 +150,10 @@ def lint_virtual_pool(
 
     item_rels = sorted(
         (rel for rel in files if rel.startswith(prefix_items)),
-        key=lambda r: item_sort_key(Path(r).stem),
+        key=_item_rel_sort_key,
     )
-    parsed_items: dict[str, Item] = {}
+    own_ids: set[str] = set()
+    h5_local_issues: list[LintIssue] = []
     items_checked = 0
     for rel in item_rels:
         sub = rel[len(prefix_items) :]
@@ -169,7 +181,7 @@ def lint_virtual_pool(
         except (UnicodeDecodeError, ValidationError) as exc:
             issues.append(LintIssue(label, str(exc)))
             continue
-        parsed_items[item.id] = item
+        own_ids.add(item.id)
         _lint_item_content(
             item,
             pool=pool,
@@ -178,20 +190,26 @@ def lint_virtual_pool(
             forbidden=forbidden,
             issues=issues,
         )
-
-    own_ids = set(parsed_items.keys())
-    if pool is Pool.SYNCED:
-        for item in parsed_items.values():
-            label = f"{pool.value}/{item.path.as_posix()}"
-            l_refs = extract_local_item_id_refs(item.body)
-            for extra_txt in (item.keywords, item.summary, *item.sources):
-                l_refs.update(extract_local_item_id_refs(extra_txt))
-            for ref in sorted(l_refs, key=item_sort_key):
-                issues.append(
-                    LintIssue(
-                        label, f"H5 synced item cannot reference local item: {ref}"
+        if pool is Pool.SYNCED:
+            l_refs: set[str] | None = None
+            for txt in (item.body, item.keywords, item.summary, *item.sources):
+                found = LOCAL_ITEM_REF_RE.findall(txt)
+                if found:
+                    if l_refs is None:
+                        l_refs = set(found)
+                    else:
+                        l_refs.update(found)
+            if l_refs:
+                for ref in sorted(l_refs, key=item_sort_key):
+                    h5_local_issues.append(
+                        LintIssue(
+                            label,
+                            f"H5 synced item cannot reference local item: {ref}",
+                        )
                     )
-                )
+
+    if h5_local_issues:
+        issues.extend(h5_local_issues)
 
     channel_rels = sorted(rel for rel in files if rel.startswith(prefix_channels))
     channels: dict[str, Channel] = {}

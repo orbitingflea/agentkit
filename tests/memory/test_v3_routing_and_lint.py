@@ -27,6 +27,7 @@ from agentkit.memory import (
     verify_v3_store,
 )
 from agentkit.memory._cli import main as cli_main
+from agentkit.memory._lint import lint_virtual_pool
 from agentkit.memory.helper_plugin import handle as selector_handle
 from agentkit.memory.helper_plugin import requests as selector_requests
 from tests.memory._support import BatchResult, SelectorCtx
@@ -399,3 +400,67 @@ def test_overlay_merge_combines_distinct_pool_channel_labels(
     assert getattr(more, "agentkit_helper_control", None) == "more_requests"
     ch_req = next(r for r in more.requests if r.key == "channel:personal-wiki")
     assert expected_merged in (ch_req.system_prompt or "")
+
+
+def test_lint_virtual_pool_preserves_dotfile_and_h5_issue_order() -> None:
+    s1_raw = format_item(
+        S1,
+        "kw l-",
+        "03k9ma10003 summary.",
+        [SRC],
+        f"See [rel](other.md) and {L2} before {L1}.",
+        as_of="2026-12-13",
+        recorded_at=TS,
+    )
+    s2_raw = format_item(
+        S2,
+        f"kw {L1}",
+        "Summary with /home/alice/secret.",
+        [SRC],
+        "Clean body.",
+        as_of="2026-12-13",
+        recorded_at=TS,
+    )
+    files: dict[str, bytes] = {
+        "v3/store.toml": b"version = 3\n",
+        "v3/channels/global.md": format_channel(
+            "global", "Global rules.", "always", "2026-12-13", []
+        ).encode("utf-8"),
+        "v3/items/bad.md": b"bad",
+        "v3/items/.md": b"dot",
+        "v3/items/..md": b"dotdot",
+        "v3/items/-bad.md": b"dash-bad",
+        "v3/items/note.txt": b"txt",
+        f"v3/items/{S2}.md": s2_raw.encode("utf-8"),
+        f"v3/items/{S1}.md": s1_raw.encode("utf-8"),
+    }
+
+    checked, issues = lint_virtual_pool(Pool.SYNCED, files)
+    assert checked == 6
+    assert [(i.file, i.message) for i in issues] == [
+        (
+            f"synced/v3/items/{S1}.md",
+            "H3 relative Markdown prose link found; use bare v3 item IDs instead",
+        ),
+        (
+            f"synced/v3/items/{S2}.md",
+            "H5 forbidden machine-local home path in item text",
+        ),
+        ("synced/v3/items/-bad.md", "invalid v3 item id: '-bad'"),
+        ("synced/v3/items/..md", "invalid v3 item id: '.'"),
+        ("synced/v3/items/.md", "invalid v3 item id: ''"),
+        ("synced/v3/items/bad.md", "invalid v3 item id: 'bad'"),
+        ("synced/v3/items/note.txt", "H3 only '.md' files belong inside v3/items/"),
+        (
+            f"synced/v3/items/{S1}.md",
+            f"H5 synced item cannot reference local item: {L1}",
+        ),
+        (
+            f"synced/v3/items/{S1}.md",
+            f"H5 synced item cannot reference local item: {L2}",
+        ),
+        (
+            f"synced/v3/items/{S2}.md",
+            f"H5 synced item cannot reference local item: {L1}",
+        ),
+    ]
