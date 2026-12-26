@@ -5,7 +5,7 @@ import os
 import shutil
 import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -21,6 +21,7 @@ from agentkit.doc import (
     load_config,
     sync_repo,
 )
+from agentkit.doc import _sync as doc_sync
 from agentkit.doc._cli import main
 from agentkit.doc._sync import _anonymous_url
 
@@ -86,6 +87,90 @@ def test_two_machines_share_one_remote(tmp_path: Path, remote: Path) -> None:
     assert pulled.status == "up_to_date"
     assert pulled.head == _git(remote, "rev-parse", "main")
     assert (two.path / "a.md").is_file()
+
+
+def _record_git_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, ...]]:
+    calls: list[tuple[str, ...]] = []
+    real_run_git = doc_sync._run_git
+
+    def wrapped(
+        repo_path: Path, args: Sequence[str], *, check: bool = True
+    ) -> subprocess.CompletedProcess[str]:
+        calls.append(tuple(args))
+        return real_run_git(repo_path, args, check=check)
+
+    monkeypatch.setattr(doc_sync, "_run_git", wrapped)
+    return calls
+
+
+def _subcommands(calls: Sequence[tuple[str, ...]]) -> list[str]:
+    names: list[str] = []
+    for args in calls:
+        idx = 0
+        while idx < len(args) and args[idx] == "-c":
+            idx += 2
+        if idx < len(args):
+            names.append(args[idx])
+    return names
+
+
+def test_up_to_date_sync_skips_fetch_and_merge(
+    tmp_path: Path, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = _machine(tmp_path, "one", remote)
+    calls = _record_git_calls(monkeypatch)
+
+    result = sync_repo(one)
+    assert result.status == "up_to_date"
+    assert result.head == _git(remote, "rev-parse", "main")
+
+    commands = _subcommands(calls)
+    assert commands.count("ls-remote") == 1
+    assert "fetch" not in commands
+    assert "merge-tree" not in commands
+    assert "merge-base" not in commands
+    assert "merge" not in commands
+
+
+def test_sync_lists_remote_once_when_remote_differs_or_is_absent(
+    tmp_path: Path, remote: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = _machine(tmp_path, "one", remote)
+    two = _machine(tmp_path, "two", remote)
+    calls = _record_git_calls(monkeypatch)
+
+    # Local ahead of remote: list once, fetch once, then push.
+    (two.path / "b.md").write_text("two\n", encoding="utf-8")
+    assert sync_repo(two).status == "pushed"
+    commands = _subcommands(calls)
+    assert commands.count("ls-remote") == 1
+    assert commands.count("fetch") == 1
+
+    # Local behind remote: list once, fetch once, then fast-forward.
+    calls.clear()
+    pulled = sync_repo(one)
+    assert pulled.status == "up_to_date"
+    assert (one.path / "b.md").read_text(encoding="utf-8") == "two\n"
+    commands = _subcommands(calls)
+    assert commands.count("ls-remote") == 1
+    assert commands.count("fetch") == 1
+
+    # Remote branch absent: list once, skip fetch, push initial branch.
+    empty_remote = tmp_path / "empty.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(empty_remote)], check=True)
+    local = RepoConfig(name="wiki", path=tmp_path / "local", remote=str(empty_remote))
+    local.path.mkdir()
+    _git(local.path, "init", "-q", "-b", "main")
+    (local.path / "index.md").write_text("# Init\n", encoding="utf-8")
+    _git(local.path, "add", "--all")
+    _git(local.path, "commit", "-qm", "init")
+    calls.clear()
+    assert sync_repo(local).status == "pushed"
+    commands = _subcommands(calls)
+    assert commands.count("ls-remote") == 1
+    assert "fetch" not in commands
 
 
 def test_conflict_keeps_both_sides_until_resolved(tmp_path: Path, remote: Path) -> None:
