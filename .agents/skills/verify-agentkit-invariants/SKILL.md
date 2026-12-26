@@ -74,8 +74,8 @@ Always verify the Rattle proof targets alone **before** running unit tests, so a
 ### Step 1: Rattle proof targets alone
 
 ```sh
-(cd memory-verify && bazel build --jobs=1 //conflicts:conflicts //journal:journal)
-(cd store-core && bazel build --jobs=1 //catalog:catalog //reads:reads //sync:sync)
+(cd memory-verify && bazel build --jobs=1 //conflicts:conflicts //journal:journal) &&
+(cd store-core && bazel build --jobs=1 //catalog:catalog //reads:reads //sync:sync) &&
 (cd delivery-core && bazel build --jobs=1 //history:history //desk:desk //signs:signs)
 ```
 
@@ -97,7 +97,7 @@ Expected result: exit status `1` (zero matches).
 ### Step 2: Build Rattle executables and run Rattle program tests (after proof targets pass)
 
 ```sh
-(cd store-core && bazel build --jobs=1 //program:program && install -D bazel-bin/program/program out/agentkit-store-core && bazel test --jobs=1 //program:program_test)
+(cd store-core && bazel build --jobs=1 //program:program && install -D bazel-bin/program/program out/agentkit-store-core && bazel test --jobs=1 //program:program_test) &&
 (cd delivery-core && bazel build --jobs=1 //program:program && install -D bazel-bin/program/program out/agentkit-delivery-core && bazel test --jobs=1 //program:program_test)
 ```
 
@@ -140,7 +140,7 @@ env -u AGENT_LAUNCH_HOOK \
   - SHA-256 hashes do not collide on distinct file contents.
   - Rattle and AnTT are sound.
 - **Exclusions:**
-  - `h7_cross_pool_gate` models the `conflicts(before_files)` check for one partner side per check, taking `conflict_unchanged` and `synced_resolved` as Boolean inputs. Computing `conflict_unchanged` (including `partner_snapshot` equality) and rejecting snapshot tampering is checked by `tests/memory/test_v3_review_fixes_publish.py`; unchanged pairs that are also listed in `resolved_pairs` are still gated by Python's `resolved_pairs` loop (`tests/memory/test_v3_cross_pool_cas_h7.py`). In Python (`evaluate_conflict_gate`), `is_resolved` is `True` only when the `synced` pool loaded cleanly and `resolve_redirect` succeeded without cycle errors; resolved `synced` redirect targets are checked individually only when every target is live (`all(t.before is not None for t in targets)`), otherwise Python falls back to the original `rec.id_b` partner (or orphaned-partner handling when `is_resolved` holds and neither `partner.before` nor any target is live). Multi-target split-redirect receipt enforcement is checked by `tests/memory/test_v3_slice2_followups.py` and `tests/memory/test_v3_slice4_review_fixes_queue_and_gates.py`, and redirect chain resolution and cycle detection in `resolve_redirect` are checked by `tests/memory/test_v3_routing_and_lint.py` (`test_redirects_chain_resolution_and_cycle_detection`).
+  - `h7_cross_pool_gate` models the `conflicts(before_files)` check for one partner side per check, taking `conflict_unchanged` and `synced_resolved` as Boolean inputs. Computing `conflict_unchanged` (including `partner_snapshot` equality) and rejecting snapshot tampering is checked by `tests/memory/test_v3_review_fixes_publish.py`; unchanged pairs that are also listed in `resolved_pairs` are gated separately by Python's second `resolved_pairs` loop and are not modeled or exercised by the listed checks. In Python (`evaluate_conflict_gate`), `is_resolved` is `True` only when the `synced` pool loaded cleanly and `resolve_redirect` succeeded without cycle errors; resolved `synced` redirect targets are checked individually only when every target is live (`all(t.before is not None for t in targets)`), otherwise Python falls back to the original `rec.id_b` partner (or orphaned-partner handling when `is_resolved` holds and neither `partner.before` nor any target is live). Multi-target split-redirect receipt enforcement is checked by `tests/memory/test_v3_slice2_followups.py` and `tests/memory/test_v3_slice4_review_fixes_queue_and_gates.py`, and redirect chain resolution and cycle detection in `resolve_redirect` are checked by `tests/memory/test_v3_routing_and_lint.py` (`test_redirects_chain_resolution_and_cycle_detection`).
   - Network/HTTP transport, LLM extractor/selector/compactor prompts, git push mechanics, and `review`/`task` business logic outside the listed boundary tests are not formally proved in Rattle.
   - Rattle targets Linux x86-64 only; macOS is excluded.
 
