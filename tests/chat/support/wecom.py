@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from agentkit.chat import Core, Router
+from agentkit.chat._router import DEFAULT_SYSTEM_PROMPT
 from agentkit.chat._wecom_ws import (
     CMD_MSG_CALLBACK,
     CMD_PING,
@@ -85,7 +86,7 @@ def running_bridge(
     data_dir: Path,
     on_turn: Callable[[str, str, Mapping[str, str]], None],
     *,
-    system_prompt: str = "",
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT,
 ) -> Iterator[tuple[Core, Router]]:
     runner = threading.Thread(target=adapter.run, daemon=True)
     with (

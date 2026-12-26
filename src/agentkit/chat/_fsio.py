@@ -22,8 +22,7 @@ def atomic_write_text(
     """Atomically write UTF-8 `text` to `path` with file and parent-directory `fsync`."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_bytes(target, text.encode("utf-8"), prefix=prefix, sync_dir=False)
-    fsync_dir(target.parent)
+    atomic_write_bytes(target, text.encode("utf-8"), prefix=prefix)
 
 
 def read_lines(path: str | Path) -> list[str]:

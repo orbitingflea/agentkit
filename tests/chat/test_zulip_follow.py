@@ -40,25 +40,6 @@ def _wait_typing(
     )
 
 
-def _pulse_typing(
-    srv: FakeZulipServer,
-    adapter: Any,
-    topic: str,
-    *,
-    expect_events: bool,
-    since: int | None = None,
-) -> None:
-    before = len(srv.typing_events) if since is None else since
-    adapter.set_busy("zulip-10", topic, True)
-    if expect_events:
-        _wait_typing(srv, topic, "start", before)
-    adapter.set_busy("zulip-10", topic, False)
-    if expect_events:
-        _wait_typing(srv, topic, "stop", before)
-    else:
-        assert len(srv.typing_events) == before
-
-
 def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
     tmp_path: Path,
 ) -> None:
@@ -110,14 +91,17 @@ def test_named_topic_follow_mute_and_auto_reenable_on_mention_or_quote(
             assert t is not None and (t.status, t.follow) == ("open", True)
 
             # Follow-up non-mention wakes with typing suppressed; agent mutes via CLI IPC.
-            _pulse_typing(srv, adapter, "deploy", expect_events=True)
+            adapter.set_busy("zulip-10", "deploy", True)
+            _wait_typing(srv, "deploy", "start")
+            adapter.set_busy("zulip-10", "deploy", False)
+            _wait_typing(srv, "deploy", "stop")
             typing_before = len(srv.typing_events)
 
             srv.add_message(10, "deploy", "human chatter", sender_id=11)
             assert srv.wait_for(lambda: turns_done == 2)
-            _pulse_typing(
-                srv, adapter, "deploy", expect_events=False, since=typing_before
-            )
+            adapter.set_busy("zulip-10", "deploy", True)
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert len(srv.typing_events) == typing_before
 
             # Thread stays open and subscribed, with follow=False.
             t = core.find_thread_by_key("zulip-10", "deploy")
@@ -329,7 +313,9 @@ def test_typing_starts_mid_run_on_mention_or_quote_and_survives_follow_ups(
             mark = len(srv.typing_events)
             srv.add_message(10, "deploy", "purely unmentioned next turn", sender_id=11)
             assert srv.wait_for(lambda: len(rt.calls) == 5)
-            _pulse_typing(srv, adapter, "deploy", expect_events=False, since=mark)
+            adapter.set_busy("zulip-10", "deploy", True)
+            adapter.set_busy("zulip-10", "deploy", False)
+            assert len(srv.typing_events) == mark
 
             mark = len(srv.typing_events)
             srv.add_message(10, "deploy", "another plain wake", sender_id=11)

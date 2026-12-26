@@ -49,7 +49,7 @@ def test_i8_store_recovers_torn_tail_and_subscriptions_fsync_dir_and_thread_log(
         fsynced.append(Path(path))
         fsync_dir(path)
 
-    monkeypatch.setattr("agentkit.chat._fsio.fsync_dir", spy_fsync_dir)
+    monkeypatch.setattr("agentkit._slots.fsync_dir", spy_fsync_dir)
     rstore = RouterStore(tmp_path)
     row = Row("t1", "s1", 2, False, "s1", 1)
     rstore.save((row,), 2)

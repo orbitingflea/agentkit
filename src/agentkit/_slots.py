@@ -80,7 +80,6 @@ def atomic_write_bytes(
     prefix: str | None = None,
     mode: int | None = None,
     create_only: bool = False,
-    sync_dir: bool = True,
 ) -> None:
     """Write `data` to a temp file, fsync it, and replace (or link) into `path`."""
     fd, tmp_name = tempfile.mkstemp(
@@ -100,8 +99,7 @@ def atomic_write_bytes(
             tmp_path.unlink(missing_ok=True)
         else:
             os.replace(tmp_path, path)
-        if sync_dir:
-            fsync_dir(path.parent)
+        fsync_dir(path.parent)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
