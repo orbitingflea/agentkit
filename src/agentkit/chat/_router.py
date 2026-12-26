@@ -167,7 +167,7 @@ class Router:
         require_str(session_id, "session_id")
         pref = S.sole_channel(self, session_id)
         p, t = self._core.resolve_thread(ref, channel=channel, preferred_channel=pref)
-        with self._core.thread_lock(t.id), self._engine.session_lock(session_id):
+        with self._core.thread_lock(t.id):
             is_new = self._join(t.id, session_id) == "now"
             subs = self.subscribers_of(t.id)
         if is_new:

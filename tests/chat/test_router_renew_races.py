@@ -11,8 +11,10 @@ import pytest
 from support.chat import catch, chat, join_thread, start_thread, thread_id_for
 
 from agentkit.chat import (
+    Core,
     MockAdapter,
     MockRuntime,
+    Router,
     SessionInvalidError,
     Subscription,
 )
@@ -73,21 +75,19 @@ def test_post_for_racing_renew_serializes_and_preserves_in_flight_post(
         assert "in-flight reply" in s2_prompts[0]
 
 
-def test_post_for_after_renew_raises_value_error_not_index_error(
+def test_post_for_racing_renew_before_check_never_raises_index_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    in_renew_log, release_renew = threading.Event(), threading.Event()
+    in_log, release_log = threading.Event(), threading.Event()
     expire = False
-    renewing = False
-    errors: list[Exception] = []
+    posted: list[str] = []
 
     def on_turn(sid: str, _prompt: str, _env: Mapping[str, str]) -> None:
-        nonlocal renewing
         if sid == "sess-1" and expire:
-            renewing = True
             raise SessionInvalidError("gone")
 
-    with chat(tmp_path, RecordingAdapter(), MockRuntime(on_turn)) as (core, router):
+    runtime = MockRuntime(on_turn)
+    with chat(tmp_path, RecordingAdapter(), runtime) as (core, router):
         router.on_message("p1", "k1", "hi k1")
         t2, _ = core.ensure_thread("p1", "k2")
         router.subscribe("sess-1", "k2")
@@ -96,41 +96,42 @@ def test_post_for_after_renew_raises_value_error_not_index_error(
         orig_thread_log = core.thread_log
         paused = False
 
-        def pause_renew_log(project: str, thread_id: str) -> object:
+        def pause_post_log(project: str, thread_id: str) -> object:
             nonlocal paused
-            if renewing and thread_id == t2.id and not paused:
+            if thread_id == t2.id and not paused:
                 paused = True
-                in_renew_log.set()
-                assert release_renew.wait(5)
+                in_log.set()
+                assert release_log.wait(5)
             return orig_thread_log(project, thread_id)
 
-        monkeypatch.setattr(core, "thread_log", pause_renew_log)
+        monkeypatch.setattr(core, "thread_log", pause_post_log)
+
+        post_t = start_thread(
+            lambda: posted.append(
+                router.post_for("p1", t2.id, "sess-1", "before check", after=m1.id)
+            )
+        )
+        assert in_log.wait(5)
 
         expire = True
         renew_t = start_thread(router.on_message, "p1", "k1", "expire")
-        assert in_renew_log.wait(5)
+        renew_t.join(0.1)
+        assert renew_t.is_alive()
 
-        post_t = start_thread(
-            catch,
-            errors,
-            Exception,
-            router.post_for,
-            "p1",
-            t2.id,
-            "sess-1",
-            "late post",
-            after=m1.id,
-        )
-        post_t.join(0.1)
-        assert post_t.is_alive()
-
-        release_renew.set()
-        join_thread(renew_t, timeout=5.0)
+        release_log.set()
         join_thread(post_t, timeout=5.0)
+        join_thread(renew_t, timeout=5.0)
 
-        assert len(errors) == 1
-        assert isinstance(errors[0], ValueError)
-        assert "not subscribed" in str(errors[0])
+        assert len(posted) == 1
+        with pytest.raises(ValueError, match="not subscribed"):
+            router.post_for("p1", t2.id, "sess-1", "stale session", after=m1.id)
+
+        router.on_message("p1", "k2", "follow up")
+        s2_prompts = [
+            p for sid, p, _ in runtime.calls if sid == "sess-2" and "follow up" in p
+        ]
+        assert len(s2_prompts) == 1
+        assert "before check" in s2_prompts[0]
 
 
 def test_subscribe_racing_renew_never_raises_stop_iteration(
@@ -198,7 +199,10 @@ def test_concurrent_renews_on_shared_threads_do_not_deadlock(tmp_path: Path) -> 
         if sid in ("s-a", "s-b") and expire:
             raise SessionInvalidError("gone")
 
-    with chat(tmp_path, MockAdapter(), _BarrierRuntime(on_turn)) as (core, router):
+    core = Core(data_dir=tmp_path, adapter=MockAdapter())
+    router = Router(core, runtime=_BarrierRuntime(on_turn), data_dir=tmp_path)
+    deadlocked = False
+    try:
         t1, _ = core.ensure_thread("p1", "k1")
         t2, _ = core.ensure_thread("p1", "k2")
         router.subscribe("s-a", "k1")
@@ -207,11 +211,24 @@ def test_concurrent_renews_on_shared_threads_do_not_deadlock(tmp_path: Path) -> 
         router.subscribe("s-b", "k1")
 
         expire = True
-        w1 = start_thread(router.on_message, "p1", "k1", "expire-1")
-        w2 = start_thread(router.on_message, "p1", "k2", "expire-2")
-        join_thread(w1, timeout=5.0)
-        join_thread(w2, timeout=5.0)
-
+        errors: list[Exception] = []
+        w1 = threading.Thread(
+            target=catch,
+            args=(errors, Exception, router.on_message, "p1", "k1", "expire-1"),
+            daemon=True,
+        )
+        w2 = threading.Thread(
+            target=catch,
+            args=(errors, Exception, router.on_message, "p1", "k2", "expire-2"),
+            daemon=True,
+        )
+        w1.start()
+        w2.start()
+        w1.join(5.0)
+        w2.join(5.0)
+        deadlocked = w1.is_alive() or w2.is_alive()
+        assert not deadlocked, "Concurrent renews deadlocked"
+        assert errors == []
         assert router.subscriptions_for("s-a") == []
         assert router.subscriptions_for("s-b") == []
         assert {s.thread_id for s in router.subscriptions_for("sess-1")} == {
@@ -222,3 +239,7 @@ def test_concurrent_renews_on_shared_threads_do_not_deadlock(tmp_path: Path) -> 
             t1.id,
             t2.id,
         }
+    finally:
+        if not deadlocked:
+            router.close()
+            core.close()
