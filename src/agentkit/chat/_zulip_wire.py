@@ -5,9 +5,18 @@ from __future__ import annotations
 import re
 import urllib.parse
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
 
 from agentkit._markdown import render
+from agentkit.chat._outbound_text import (
+    EditPlan,
+    is_positive_id,
+)
+from agentkit.chat._outbound_text import (
+    parse_message_ids as _parse_message_ids,
+)
+from agentkit.chat._outbound_text import (
+    plan_edit as _plan_edit,
+)
 
 ZULIP_DEFAULT_MAX_CONTENT = 10_000
 ZULIP_DEFAULT_MAX_TOPIC = 60
@@ -38,12 +47,10 @@ _CODE_SPAN_RE = re.compile(
 )
 
 __all__ = [
-    "REPLY_ARROW",
     "RESOLVED_TOPIC_PREFIX",
     "ZULIP_DEFAULT_MAX_CONTENT",
     "ZULIP_DEFAULT_MAX_TOPIC",
     "ZULIP_DEFAULT_MAX_UPLOAD_MIB",
-    "EditPlan",
     "absolutize_upload_urls",
     "encode_hash_component",
     "extract_near_message_ids",
@@ -73,19 +80,8 @@ __all__ = [
 ]
 
 
-def is_positive_id(value: str) -> bool:
-    return bool(value) and value.isascii() and value.isdigit() and int(value) > 0
-
-
 def parse_message_ids(value: str) -> list[int]:
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"Invalid Zulip message id: {value!r}")
-    ids: list[int] = []
-    for part in value.split(","):
-        if not is_positive_id(part):
-            raise ValueError(f"Invalid Zulip message id: {value!r}")
-        ids.append(int(part))
-    return ids
+    return _parse_message_ids(value, service="Zulip")
 
 
 def normalize_topic(
@@ -266,11 +262,16 @@ def pick_topic_name(
     seq = 2
     while True:
         suffix = f" ({seq})"
-        head_len = max(1, limit - len(suffix))
-        head = clean[:head_len].rstrip() or clean[:head_len]
-        cand = f"{head}{suffix}"
-        if len(cand) > limit:
-            cand = cand[:limit]
+        if len(suffix) < limit:
+            head_len = limit - len(suffix)
+            head = clean[:head_len].rstrip() or clean[:head_len]
+            cand = f"{head}{suffix}"
+        else:
+            cand = str(seq)
+            if len(cand) > limit:
+                raise ValueError(
+                    f"Cannot pick a unique topic name within {limit} characters"
+                )
         if topic_fold(cand) not in existing_folds:
             return cand
         seq += 1
@@ -340,23 +341,6 @@ def neutralize_outbound_mentions(
     return kept if len(kept) <= limit else _neutralize_plain_segment(text)
 
 
-@dataclass(frozen=True, slots=True)
-class EditPlan:
-    """Planned Zulip chunk edits (run first) and dropped message IDs (run second)."""
-
-    edits: tuple[tuple[int, str], ...]
-    drops: tuple[int, ...]
-
-
 def plan_edit(old_ids: Sequence[int], chunks: Sequence[str]) -> EditPlan:
     """Plan Zulip chunk edits and drops (never grows beyond `len(old_ids)`)."""
-    if len(chunks) > len(old_ids):
-        raise ValueError(
-            f"Zulip edit text needs {len(chunks)} messages, "
-            f"exceeding the original {len(old_ids)}"
-        )
-    kept = tuple(old_ids[: len(chunks)])
-    return EditPlan(
-        edits=tuple(zip(kept, chunks, strict=True)),
-        drops=tuple(old_ids[len(chunks) :]),
-    )
+    return _plan_edit(old_ids, chunks, service="Zulip")

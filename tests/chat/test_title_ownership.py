@@ -9,19 +9,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
+from support.chat import thread_for as _t
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, Router, Thread
 from agentkit.chat._store import ThreadStore
-from agentkit.chat.testing import RecordingAdapter
 
 P = "proj"
-
-
-def _t(root: Path, key: str, project: str = P) -> Thread:
-    thread = ThreadStore(root).find_by_key(project, key)
-    assert thread is not None
-    return thread
 
 
 def _raw(root: Path, tid: str = "t") -> dict[str, Any]:

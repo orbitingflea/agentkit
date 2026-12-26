@@ -11,6 +11,7 @@ from typing import Any, cast
 import pytest
 from support.chat import (
     PausedStart,
+    RecordingAdapter,
     catch,
     chat,
     is_msg_id,
@@ -31,7 +32,6 @@ from agentkit.chat import (
 )
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import ENV_SOCKET
-from agentkit.chat.testing import RecordingAdapter
 
 
 def _saved_sessions(data_dir: Path) -> list[str | None]:

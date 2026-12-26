@@ -9,12 +9,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 
 from agentkit.chat import Core, MockRuntime, Router
 from agentkit.chat._attachments import Attachment
 from agentkit.chat._types import ENV_SOCKET, ThreadLog
-from agentkit.chat.testing import RecordingAdapter
 
 Act = Callable[[int, str], None]
 

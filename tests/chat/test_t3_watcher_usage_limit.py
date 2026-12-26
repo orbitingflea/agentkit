@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 from support.t3_server import (
     AUTH_NOTICE,
     FAILED_NOTICE,
@@ -23,7 +23,6 @@ from support.t3_server import (
 
 from agentkit.chat import MockRuntime
 from agentkit.chat.t3code import T3FailureWatcher
-from agentkit.chat.testing import RecordingAdapter
 
 
 def _usage(thread_id: str, run: str, seq: int) -> dict[str, Any]:

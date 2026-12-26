@@ -312,8 +312,6 @@ class MetaCache:
             errors = self.validate_all(d, proj)
         if errors:
             raise errors[min(errors)]
-        if proj.corrupt:
-            self._read(d / f"{min(proj.corrupt)}.json")
         return [clone_thread(proj.entries[tid].thread) for tid in proj.tids]
 
     def scan(self, p: str, d: Path) -> list[tuple[str, Thread | Exception]]:

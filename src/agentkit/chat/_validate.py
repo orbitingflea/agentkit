@@ -18,6 +18,7 @@ __all__ = [
     "command",
     "is_valid_segment",
     "opt_bool",
+    "opt_int",
     "opt_str",
     "positive_int",
     "require_str",
@@ -148,6 +149,11 @@ def command(value: object, name: str = "command") -> tuple[str, ...]:
             f"{name} must be a non-empty sequence of non-empty strings without NUL"
         )
     return tuple(value)
+
+
+def opt_int(value: object) -> int | None:
+    """Return `value` if it is a non-bool `int`, else `None`."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def opt_str(args: Mapping[str, Any], field: str) -> str | None:

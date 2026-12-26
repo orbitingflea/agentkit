@@ -9,14 +9,13 @@ import time
 from pathlib import Path
 
 import pytest
-from support.chat import chat, wait_until
+from support.chat import RecordingAdapter, chat, wait_until
 from support.status_feed import copy_new_text, write_script
 
 from agentkit.chat import MockRuntime
 from agentkit.chat._status_feed import _MAX_LINE_BYTES, StatusFeedWatcher
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import Thread
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_parser_rejects_bad_utf8_duplicates_recursion_huge_int_and_oversized(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -16,6 +17,42 @@ from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat.t3code import ENV_T3_SOCKET, ENV_T3_THREAD_ID, T3Runtime
 
 SRC_DIR = str(Path(__file__).resolve().parents[3] / "src")
+
+
+def write_config(tmp_path: Path, config: object, name: str = "config.json") -> Path:
+    """Write a JSON config file (or raw text) under `tmp_path` and return its path."""
+    path = tmp_path / name
+    path.write_text(
+        config if isinstance(config, str) else json.dumps(config),
+        encoding="utf-8",
+    )
+    return path
+
+
+def bridge_config(
+    tmp_path: Path,
+    sock_dir: Path | None = None,
+    *,
+    socket_name: str = "bridge.sock",
+    t3code_overrides: Mapping[str, Any] | None = None,
+    **overrides: Any,
+) -> dict[str, Any]:
+    """Build a minimal bridge JSON config dict with standard `t3code` defaults."""
+    t3_cfg: dict[str, Any] = {
+        "base_url": "http://127.0.0.1:1",
+        "project_id": "proj-1",
+        "provider": "codex",
+        "model": "gpt-5-codex",
+    }
+    if t3code_overrides:
+        t3_cfg.update(t3code_overrides)
+    sock_root = sock_dir if sock_dir is not None else tmp_path
+    return {
+        "data_dir": str(tmp_path / "data"),
+        "socket_path": str(sock_root / socket_name),
+        "t3code": t3_cfg,
+        **overrides,
+    }
 
 
 def run_cli(

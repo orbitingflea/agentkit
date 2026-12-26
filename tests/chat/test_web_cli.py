@@ -17,12 +17,13 @@ from typing import Any, Self
 
 import pytest
 from support.chat import chat
-from support.cli import SRC_DIR, run_python
+from support.cli import SRC_DIR, run_python, write_config
 from support.status_feed import KillpgAudit
 
 from agentkit.chat import Core, MockRuntime, _web_cli, autotitle
 from agentkit.chat._web_adapter import Subscriber
 from agentkit.chat._web_cli import load_config
+from agentkit.chat._web_http import LOOPBACK_HOSTS, origin_allowed
 from agentkit.chat.web import WebAdapter, WebServer, cli_entrypoint
 
 P = "proj"
@@ -33,11 +34,9 @@ def _write_config(tmp_path: Path, **overrides: Any) -> Path:
         "data_dir": str(tmp_path / "data"),
         "socket_path": str(tmp_path / "bridge.sock"),
         "t3code": {"base_url": "http://127.0.0.1:9"},
+        **overrides,
     }
-    data.update(overrides)
-    path = tmp_path / "web.json"
-    path.write_text(json.dumps(data))
-    return path
+    return write_config(tmp_path, data, "web.json")
 
 
 def test_untokened_server_rejects_non_loopback_host(tmp_path: Path) -> None:
@@ -302,3 +301,59 @@ def test_cli_serves_until_sigterm(tmp_path: Path) -> None:
 def test_core_package_does_not_import_web() -> None:
     code = "import sys, agentkit.chat; print('agentkit.chat.web' in sys.modules)"
     assert run_python(code).strip() == "False"
+
+
+@pytest.mark.parametrize(
+    ("origin", "port", "expected"),
+    [
+        ("http://localhost:17920", 17920, True),
+        ("https://localhost:17920", 17920, True),
+        ("http://[::1]:17920", 17920, True),
+        ("HTTP://LOCALHOST:17920", 17920, True),
+        ("http://localhost", 17920, False),
+        ("http://[::1]", 17920, False),
+        ("http://localhost:80", 17920, False),
+        ("http://localhost:17921", 17920, False),
+        ("http://localhost", 80, True),
+        ("http://[::1]", 80, True),
+        ("http://localhost:80", 80, True),
+        ("https://localhost", 80, False),
+        ("http://localhost:443", 80, False),
+        ("https://localhost", 443, True),
+        ("https://[::1]", 443, True),
+        ("http://localhost", 443, False),
+        ("http://localhost:", 80, False),
+        ("http://localhost:17920/", 17920, False),
+        ("http://localhost:17920?", 17920, False),
+        ("http://localhost:17920#", 17920, False),
+        ("http://user@localhost:17920", 17920, False),
+        ("ftp://localhost:17920", 17920, False),
+        ("http://evil.example:17920", 17920, False),
+        ("null", 17920, False),
+    ],
+)
+def test_origin_allowed_requires_exact_effective_port(
+    origin: str, port: int, expected: bool
+) -> None:
+    assert origin_allowed(origin, LOOPBACK_HOSTS, port) is expected
+
+
+def test_web_adapter_notices_bounded_at_1024_threads(tmp_path: Path) -> None:
+    adapter = WebAdapter(tmp_path)
+    for i in range(1024):
+        adapter.notify(P, f"k{i}", f"notice-{i}")
+
+    adapter.notify(P, "k0", "notice-0-fresh")
+    for i in range(1024, 1034):
+        adapter.notify(P, f"k{i}", f"notice-{i}")
+
+    assert [n["text"] for n in adapter.list_notices(P, "k0")] == [
+        "notice-0",
+        "notice-0-fresh",
+    ]
+    for i in range(1, 11):
+        assert adapter.list_notices(P, f"k{i}") == []
+
+    retained = [i for i in range(1034) if adapter.list_notices(P, f"k{i}")]
+    assert len(retained) == 1024
+    assert retained == [0, *range(11, 1034)]

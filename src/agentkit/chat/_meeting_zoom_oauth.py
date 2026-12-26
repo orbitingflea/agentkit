@@ -197,12 +197,15 @@ class ZoomOAuthCallbacks:
                 ev.get("account_id") if isinstance(ev.get("account_id"), str) else None
             )
             deauth_at = parse_utc_timestamp(ev.get("deauthorization_time"))
-            future = self._executor.submit(
-                self._run_deauthorize,
-                user_id=user_id,
-                account_id=account_id,
-                created_before=deauth_at,
-            )
+            try:
+                future = self._executor.submit(
+                    self._run_deauthorize,
+                    user_id=user_id,
+                    account_id=account_id,
+                    created_before=deauth_at,
+                )
+            except RuntimeError:
+                return _json_response(503, {"error": "shutting_down"})
             try:
                 deleted = future.result(timeout=self._ack_timeout)
             except concurrent.futures.TimeoutError:

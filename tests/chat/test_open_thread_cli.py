@@ -7,14 +7,13 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from support.chat import chat, is_msg_id
+from support.chat import RecordingAdapter, chat, is_msg_id
 from support.cli import run_cli, run_t3_cli
 
 from agentkit.chat import MockRuntime
 from agentkit.chat._store import ThreadStore
 from agentkit.chat.autotitle import AutoTitleWatcher, SetTitle, TitleOutcome
 from agentkit.chat.t3code import T3Bridge, t3_system_prompt
-from agentkit.chat.testing import RecordingAdapter
 
 P = "p1"
 

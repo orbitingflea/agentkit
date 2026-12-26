@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import PausedStart, catch, chat, start_thread
+from support.chat import PausedStart, RecordingAdapter, catch, chat, start_thread
 from support.external import FakeExternal
 
 from agentkit.chat import (
@@ -20,7 +20,6 @@ from agentkit.chat import (
     Router,
     SessionInvalidError,
 )
-from agentkit.chat.testing import RecordingAdapter
 
 _UNGATED_ROUTER_PUBLIC = frozenset(
     {"close", "match_external", "snapshot", "subscribers_of", "subscriptions_for"}

@@ -7,7 +7,8 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from agentkit.chat._zulip_events import RealmState, is_merge_tombstone, opt_int
+from agentkit.chat._validate import opt_int
+from agentkit.chat._zulip_events import RealmState, is_merge_tombstone
 from agentkit.chat._zulip_http import ZulipApiError, ZulipClient
 from agentkit.chat._zulip_settings import ZulipSettings, stream_project
 from agentkit.chat._zulip_typing import TypingManager
@@ -35,11 +36,9 @@ _CATCHUP_MAX_PAGES = 100
 MessageHandler = Callable[[Mapping[str, Any], Any, "Core", "Router"], None]
 
 __all__ = [
-    "apply_same_stream_rename",
     "catch_up_streams",
     "handle_update_message",
     "reconcile_offline_renames",
-    "thread_anchor_id",
 ]
 
 

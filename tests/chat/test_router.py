@@ -6,7 +6,14 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from support.chat import chat, cursor_of, is_msg_id, last_prompt_id, thread_id_for
+from support.chat import (
+    RecordingAdapter,
+    chat,
+    cursor_of,
+    is_msg_id,
+    last_prompt_id,
+    thread_id_for,
+)
 from support.cli import run_t3_cli
 
 from agentkit.chat import MockAdapter, MockRuntime, SessionInvalidError
@@ -14,7 +21,6 @@ from agentkit.chat._rpc import send_command
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
 from agentkit.chat.router import DEFAULT_SYSTEM_PROMPT
 from agentkit.chat.t3code import T3Bridge
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_unsubscribed_thread_spawns_session_and_advances_after_turn(
@@ -251,3 +257,33 @@ def test_t3_cli_external_session_subscribes_posts_and_unsubscribes(
         assert router.session("t3-ext") is None
         code, _, err = run("open-thread", "--subscribe", "--title", "T", "x")
         assert code == 1 and "unknown T3 thread" in err
+
+
+def test_router_notify_session_filters_by_thread_ids(tmp_path: Path) -> None:
+    adapter = RecordingAdapter()
+    with chat(tmp_path, adapter, MockRuntime()) as (core, router):
+        router.on_message("p1", "k1", "one")
+        t1 = core.find_thread_by_key("p1", "k1")
+        assert t1 is not None
+        t2, _, _, _ = core.receive("p1", "k2", "two")
+        router.subscribe("sess-1", t2.id)
+
+        router.notify_session("sess-1", "all threads")
+        assert [key for _, key, _ in adapter.notices] == ["k1", "k2"]
+
+        adapter.notices.clear()
+        router.notify_session("sess-1", "only t2", thread_ids={t2.id})
+        assert adapter.notices == [("p1", "k2", "only t2")]
+
+        adapter.notices.clear()
+        router.notify_session("sess-1", "none", thread_ids=())
+        assert adapter.notices == []
+
+        router.notify_session("sess-1", "unknown", thread_ids={"missing-id"})
+        assert adapter.notices == []
+
+        with pytest.raises(TypeError, match="not str"):
+            router.notify_session("sess-1", "bad", thread_ids=t1.id)
+
+    with pytest.raises(RuntimeError, match="closed"):
+        router.notify_session("sess-1", "after close", thread_ids={t1.id})

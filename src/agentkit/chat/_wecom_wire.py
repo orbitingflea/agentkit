@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agentkit.chat._validate import check_positive_int
+
 DEFAULT_WS_URL = "wss://openws.work.weixin.qq.com"
 DEFAULT_SEND_TIMEOUT = 15.0
 DEFAULT_HEARTBEAT_INTERVAL = 30.0
@@ -212,6 +214,7 @@ def format_inbound_text(
 
 def split_markdown(text: str, max_bytes: int = MAX_MARKDOWN_BYTES) -> list[str]:
     """Split `text` into chunks each fitting within `max_bytes` UTF-8 bytes."""
+    check_positive_int(max_bytes, "max_bytes")
     chunks: list[str] = []
     while text:
         encoded = text.encode("utf-8")
@@ -219,6 +222,10 @@ def split_markdown(text: str, max_bytes: int = MAX_MARKDOWN_BYTES) -> list[str]:
             chunks.append(text)
             break
         cut = len(encoded[:max_bytes].decode("utf-8", errors="ignore"))
+        if cut == 0:
+            raise ValueError(
+                f"max_bytes ({max_bytes}) is smaller than a UTF-8 character"
+            )
         skip = 0
         for sep in ("\n\n", "\n", " "):
             idx = text.rfind(sep, 0, cut)

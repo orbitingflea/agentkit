@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 from support.status_feed import KillpgAudit, write_script
 
 import agentkit.chat._status_feed as status_feed_mod
@@ -18,7 +18,6 @@ from agentkit.chat import MockRuntime
 from agentkit.chat._status_feed import StatusFeedWatcher
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import Thread
-from agentkit.chat.testing import RecordingAdapter
 
 
 def _kill_pid(pid: int | None) -> None:

@@ -121,6 +121,7 @@ class ZoomWebAdapter:
         self._chat = CallChat(max_chat_chars, clock=clock)
         self._router: Router | None = None
         self._lock = threading.Lock()
+        self._drain_lock = threading.Lock()
         self._in_meeting = False
         self._saw_history = False
         self._opened_chat = False
@@ -221,12 +222,16 @@ class ZoomWebAdapter:
 
         A store waits for a chat post that runs, so no other method stores.
         """
-        self._keep_clips(self._segmenter.tick(now=self._clock()), self._room)
+        with self._lock:
+            room = self._room
+        self._keep_clips(self._segmenter.tick(now=self._clock()), room)
         self._store_waiting()
 
     def flush_audio(self) -> None:
         """Store what everyone has said so far."""
-        self._keep_clips(self._segmenter.flush_all(), self._room)
+        with self._lock:
+            room = self._room
+        self._keep_clips(self._segmenter.flush_all(), room)
         self._store_waiting()
 
     def _store(self, room: tuple[str, str], text: str, **opts: Any) -> None:
@@ -244,8 +249,13 @@ class ZoomWebAdapter:
         self._waiting.extend(partial(self._store_clip, clip, room) for clip in clips)
 
     def _store_waiting(self) -> None:
-        while self._waiting:
-            self._waiting.popleft()()
+        with self._drain_lock:
+            while True:
+                try:
+                    task = self._waiting.popleft()
+                except IndexError:
+                    return
+                task()
 
     def _store_clip(self, clip: AudioClip, room: tuple[str, str]) -> None:
         try:
@@ -260,17 +270,15 @@ class ZoomWebAdapter:
         *,
         is_live: bool,
     ) -> None:
+        with self._lock:
+            shown_own_name = self._shown_own_name
         for msg in messages:
             if msg.id in self._seen_chat:
                 continue
             self._seen_chat[msg.id] = True
             is_echo = self._chat.is_echo(msg.text)
             sender = _plain_name(msg.sender)
-            if (
-                is_echo
-                or msg.is_self
-                or sender in {*self._own_names, self._shown_own_name}
-            ):
+            if is_echo or msg.is_self or sender in {*self._own_names, shown_own_name}:
                 continue
             try:
                 self._store(

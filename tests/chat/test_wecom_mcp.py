@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import http.server
+import io
 import subprocess
 import threading
+import urllib.error
+from email.message import Message as EmailMessage
 from pathlib import Path
 from typing import Any
 
 import pytest
 from support.wecom import FAKE_WAV, FakeMcpServer, fake_ffmpeg
 
+from agentkit.chat._t3_client import NO_REDIRECT_OPENER
 from agentkit.chat._wecom_mcp import (
     HistoryMessage,
     WeComMsgMcpClient,
@@ -299,3 +303,29 @@ def test_voice_text_is_equal_in_callback_and_history() -> None:
     )
     assert callback is not None
     assert (callback.msgtype, callback.text) == (copy.msg_type, copy.text)
+
+
+def test_mcp_client_closes_http_error_responses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    closed: list[int] = []
+
+    class TrackedHttpError(urllib.error.HTTPError):
+        def close(self) -> None:
+            closed.append(self.code)
+            super().close()
+
+    def fake_open(*_args: Any, **_kwargs: Any) -> Any:
+        raise TrackedHttpError(
+            "http://127.0.0.1/mcp",
+            502,
+            "Bad Gateway",
+            EmailMessage(),
+            io.BytesIO(b"fail"),
+        )
+
+    monkeypatch.setattr(NO_REDIRECT_OPENER, "open", fake_open)
+    client = WeComMsgMcpClient("http://127.0.0.1/mcp")
+    with pytest.raises(RuntimeError, match="HTTP 502"):
+        client.list_messages("wr-1", 100, 200)
+    assert closed == [502]

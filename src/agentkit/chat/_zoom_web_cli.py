@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from agentkit.chat._app import (
+    ENV_T3_TOKEN,
     CliError,
     install_signals,
     open_runtime,
@@ -54,10 +55,7 @@ from agentkit.chat.zoom_web import (
 )
 
 __all__ = [
-    "DEFAULT_MEETING_URL",
-    "ENV_T3_TOKEN",
     "ENV_ZOOM_WEB_CONFIG",
-    "ZoomWebConfig",
     "load_config",
     "run",
 ]
@@ -65,7 +63,6 @@ __all__ = [
 logger = logging.getLogger("agentkit.chat.zoom_web.cli")
 
 ENV_ZOOM_WEB_CONFIG = "AGENTKIT_CHAT_ZOOM_WEB_CONFIG"
-ENV_T3_TOKEN = "AGENTKIT_CHAT_T3_TOKEN"
 DEFAULT_MEETING_URL = "https://app.zoom.us/wc/home"
 
 _TOP_KEYS = frozenset(
@@ -151,7 +148,7 @@ def load_config(path: str | Path) -> ZoomWebConfig:
     socket_path = require_path(raw, "socket_path")
     project = _check_str(raw, "project", "zoom-web")
     segment(project, "config.project")
-    t3code = {"runtime_mode": "approval-required"} | parse_t3code(
+    t3code = parse_t3code(
         raw.get("t3code"),
         secret_hint=f"pass T3 tokens via {ENV_T3_TOKEN}",
     )

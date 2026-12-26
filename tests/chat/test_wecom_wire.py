@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.cli import bridge_config, write_config
 from support.t3_server import FakeT3
 from support.wecom import FakeWeComGateway, encrypt_wecom
 
@@ -35,7 +37,7 @@ from agentkit.chat._wecom_wire import (
     sanitize_filename,
     split_markdown,
 )
-from agentkit.chat._wecom_ws import CMD_EVENT_CALLBACK
+from agentkit.chat._wecom_ws import CMD_EVENT_CALLBACK, WeComWSClient
 from agentkit.chat.wecom import WeComAdapter, cli_entrypoint
 
 
@@ -97,6 +99,12 @@ def test_wire_split_and_crypto(monkeypatch: pytest.MonkeyPatch) -> None:
     indented = "header line\n    indented_code()\n    second_line()"
     code_chunks = split_markdown(indented, max_bytes=20)
     assert any(chunk.startswith("    indented_code()") for chunk in code_chunks)
+    assert split_markdown("abcd", max_bytes=2) == ["ab", "cd"]
+    for bad_limit in (0, -5):
+        with pytest.raises(ValueError, match="max_bytes"):
+            split_markdown("hello", max_bytes=bad_limit)
+    with pytest.raises(ValueError, match="UTF-8"):
+        split_markdown("你好", max_bytes=2)
 
     assert classify_media_type("photo.JPG") == "image"
     assert classify_media_type("report.pdf") == "file"
@@ -140,24 +148,12 @@ def test_wecom_prompts_omit_edit_and_delete(tmp_path: Path) -> None:
 
 
 def test_config_validation_and_secret_rejection(tmp_path: Path) -> None:
-    cfg = tmp_path / "wecom.json"
-    base = {
-        "data_dir": str(tmp_path / "data"),
-        "socket_path": str(tmp_path / "t3.sock"),
-        "t3code": {
-            "base_url": "http://127.0.0.1:1",
-            "project_id": "proj-1",
-            "provider": "codex",
-            "model": "gpt-5-codex",
-        },
-    }
-    cfg.write_text(json.dumps({**base, "secret": "nope"}), encoding="utf-8")
+    base = bridge_config(tmp_path, socket_name="t3.sock")
+    cfg = write_config(tmp_path, {**base, "secret": "nope"}, "wecom.json")
     with pytest.raises(ValueError, match="must not hold secrets"):
         load_config(cfg)
 
-    cfg.write_text(
-        json.dumps({**base, "allowed_user_ids": ["alice", "bob"]}), encoding="utf-8"
-    )
+    write_config(tmp_path, {**base, "allowed_user_ids": ["alice", "bob"]}, "wecom.json")
     loaded = load_config(cfg)
     assert loaded.project == "wecom"
     assert loaded.allowed_user_ids == frozenset({"alice", "bob"})
@@ -264,3 +260,35 @@ def test_wecom_cli_boots_t3_stack_and_stops_cleanly(
             stopper.join(timeout=5.0)
         gw.stop()
         shutil.rmtree(sock_dir, ignore_errors=True)
+
+
+def test_wecom_ws_stop_suppresses_runtime_error_when_loop_closes_mid_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gw = FakeWeComGateway()
+    gw.start()
+    client = WeComWSClient(bot_id="aib-test", secret="sec-test", ws_url=gw.url)
+    worker = threading.Thread(target=client.run_forever, daemon=True)
+    worker.start()
+    try:
+        assert client.wait_ready(timeout=5.0)
+        real_call = asyncio.BaseEventLoop.call_soon_threadsafe
+        raised = False
+
+        def flaky_call_soon(self: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal raised
+            if not raised:
+                raised = True
+                raise RuntimeError("Event loop is closed")
+            return real_call(self, *args, **kwargs)
+
+        monkeypatch.setattr(
+            asyncio.BaseEventLoop, "call_soon_threadsafe", flaky_call_soon
+        )
+        client.stop()
+        assert raised
+    finally:
+        monkeypatch.undo()
+        client.stop()
+        worker.join(timeout=5.0)
+        gw.stop()

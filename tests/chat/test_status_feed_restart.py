@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from support.chat import chat, wait_until
+from support.chat import RecordingAdapter, chat, wait_until
 from support.status_feed import KillpgAudit, write_script
 
 import agentkit.chat._status_feed as status_feed_mod
@@ -20,7 +20,6 @@ from agentkit.chat import MockRuntime
 from agentkit.chat._status_feed import StatusFeedWatcher
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import Thread
-from agentkit.chat.testing import RecordingAdapter
 
 
 def _stubborn_restart_script(

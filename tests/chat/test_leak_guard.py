@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 from support.cli import run_cli, run_t3_cli
 from support.external import FakeExternal
 
@@ -18,7 +18,6 @@ from agentkit.chat._external import ExternalBackend
 from agentkit.chat._leak_guard import check_outbound_text
 from agentkit.chat._types import Thread
 from agentkit.chat.t3code import T3Bridge
-from agentkit.chat.testing import RecordingAdapter
 
 
 def _tok(*parts: str) -> str:

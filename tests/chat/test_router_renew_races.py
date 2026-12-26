@@ -8,7 +8,14 @@ from pathlib import Path
 from typing import BinaryIO
 
 import pytest
-from support.chat import catch, chat, join_thread, start_thread, thread_id_for
+from support.chat import (
+    RecordingAdapter,
+    catch,
+    chat,
+    join_thread,
+    start_thread,
+    thread_id_for,
+)
 
 from agentkit.chat import (
     Core,
@@ -18,7 +25,6 @@ from agentkit.chat import (
     SessionInvalidError,
     Subscription,
 )
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_post_for_racing_renew_serializes_and_preserves_in_flight_post(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import wave
+from typing import Any, cast
 
 import pytest
 from support.audio import silence, tone
@@ -378,3 +379,14 @@ def test_pre_roll_preserved_after_max_utterance_cap_silence() -> None:
     next_clips = seg.flush_all()
     assert len(next_clips) == 1
     assert _wav_duration(next_clips[0].wav_bytes) == pytest.approx(0.8, abs=0.03)
+
+
+def test_config_and_wav_encoder_reject_non_int_numeric_values() -> None:
+    for bad in (16000.0, 16000.5, True, "16000"):
+        with pytest.raises(ValueError, match="sample_rate"):
+            VoiceSegmenterConfig(sample_rate=cast(Any, bad))
+        with pytest.raises(ValueError, match="sample_rate"):
+            encode_wav_pcm16(b"\x00\x00", sample_rate=cast(Any, bad))
+    for bad in (20.0, 20.5, False, "20"):
+        with pytest.raises(ValueError, match="frame_ms"):
+            VoiceSegmenterConfig(frame_ms=cast(Any, bad))

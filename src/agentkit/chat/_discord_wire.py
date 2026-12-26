@@ -9,7 +9,17 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from agentkit.chat._discord_names import DISCORD_MAX_THREAD_NAME, type_value
-from agentkit.chat._outbound_text import split_message
+from agentkit.chat._outbound_text import (
+    EditPlan,
+    is_positive_id,
+    split_message,
+)
+from agentkit.chat._outbound_text import (
+    parse_message_ids as _parse_message_ids,
+)
+from agentkit.chat._outbound_text import (
+    plan_edit as _plan_edit,
+)
 from agentkit.chat._prompts import snippet
 from agentkit.chat._types import Message
 
@@ -62,47 +72,11 @@ def can_edit_chunks(msg_id: str, text: str, *, allow_append: bool = False) -> bo
     )
 
 
-@dataclass(frozen=True, slots=True)
-class EditPlan:
-    """Planned Discord chunk edits (run first) and dropped message IDs (run second)."""
-
-    edits: tuple[tuple[int, str], ...]
-    drops: tuple[int, ...]
-
-
 def plan_edit(
     old_ids: Sequence[int], chunks: Sequence[str], *, has_files: bool = False
 ) -> EditPlan:
-    """Plan Discord chunk edits and drops.
-
-    Always keeps `old_ids[0]` (reply anchor); also keeps `old_ids[-1]` when
-    `has_files=True` so uploaded attachments stay intact. Edits run before drops.
-    """
-    if not old_ids:
-        raise ValueError("old_ids must be non-empty")
-    if not chunks:
-        raise ValueError("chunks must be non-empty")
-    if len(chunks) > len(old_ids):
-        raise ValueError(
-            f"Discord edit text needs {len(chunks)} messages, "
-            f"exceeding the original {len(old_ids)}"
-        )
-    if not has_files or len(old_ids) == 1:
-        kept = tuple(old_ids[: len(chunks)])
-        return EditPlan(
-            edits=tuple(zip(kept, chunks, strict=True)),
-            drops=tuple(old_ids[len(chunks) :]),
-        )
-    if len(chunks) == 1:
-        return EditPlan(
-            edits=((old_ids[0], chunks[0]), (old_ids[-1], "")),
-            drops=tuple(old_ids[1:-1]),
-        )
-    kept = (*old_ids[: len(chunks) - 1], old_ids[-1])
-    return EditPlan(
-        edits=tuple(zip(kept, chunks, strict=True)),
-        drops=tuple(old_ids[len(chunks) - 1 : -1]),
-    )
+    """Plan Discord chunk edits and drops."""
+    return _plan_edit(old_ids, chunks, has_files=has_files, service="Discord")
 
 
 def format_inbound(
@@ -207,7 +181,7 @@ def parse_inbound(
 
 
 def is_snowflake(value: str) -> bool:
-    return bool(value) and value.isascii() and value.isdigit() and int(value) > 0
+    return is_positive_id(value)
 
 
 def parse_snowflake(value: str, field: str) -> int:
@@ -217,9 +191,7 @@ def parse_snowflake(value: str, field: str) -> int:
 
 
 def parse_message_ids(value: str) -> list[int]:
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"Invalid Discord message id: {value!r}")
-    return [parse_snowflake(part, "message id") for part in value.split(",")]
+    return _parse_message_ids(value, service="Discord")
 
 
 def user_snowflakes(records: Sequence[tuple[Message, str]]) -> list[int]:

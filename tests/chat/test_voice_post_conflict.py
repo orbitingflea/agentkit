@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 from support.audio import silence, tone
-from support.chat import chat, wait_until
+from support.chat import RecordingAdapter, chat, wait_until
 from support.discord_voice_harness import running_voice
 
 from agentkit.chat import MockRuntime, PostConflict
@@ -20,7 +20,6 @@ from agentkit.chat._meeting_attendee import AttendeeClient
 from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
 from agentkit.chat._zoom_web_dom import ZoomChatMessage, ZoomPageState
 from agentkit.chat.meeting import MeetingAdapter
-from agentkit.chat.testing import RecordingAdapter
 from agentkit.chat.zoom_web import ZoomWebAdapter
 
 

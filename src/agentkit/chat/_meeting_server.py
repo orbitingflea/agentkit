@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Self
 from agentkit.chat._meeting_attendee import ListenAddress
 from agentkit.chat._meeting_zoom_oauth import ZoomOAuthCallbacks
 from agentkit.chat._rpc import UnixRpcServer
+from agentkit.chat._web_http import HTTPServer
 
 if TYPE_CHECKING:
     from websockets.sync.server import Server
@@ -81,7 +82,7 @@ class MeetingReceiverServer:
         with contextlib.ExitStack() as stack:
             if zoom_oauth is not None:
                 stack.callback(zoom_oauth.close)
-            webhook = http.server.ThreadingHTTPServer(
+            webhook = HTTPServer(
                 (webhook_listen.host, webhook_listen.port), self._make_http_handler()
             )
             stack.callback(webhook.server_close)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ from agentkit.chat._app import (
     CliError,
     chat_command,
     cli_errors,
+    install_signals,
     open_runtime,
     run_bridge,
 )
@@ -22,6 +25,7 @@ from agentkit.chat._app_config import (
     reject_unknown_keys,
     require_path,
 )
+from agentkit.chat._core import Core
 from agentkit.chat._prompts import zulip_system_prompt
 from agentkit.chat._zulip_settings import (
     ENV_ZULIP_CONFIG,
@@ -90,13 +94,45 @@ def run(config_path: str) -> None:
         )
         prompt = zulip_system_prompt(config.socket_path)
         runtime = open_runtime(config, prompt)
+
+    def start(stack: contextlib.ExitStack, _core: Core) -> None:
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(w_fd, False)
+        stack.callback(os.close, r_fd)
+        stack.callback(os.close, w_fd)
+        done = False
+
+        def wake() -> None:
+            with contextlib.suppress(OSError):
+                os.write(w_fd, b"\x01")
+
+        def watch() -> None:
+            with contextlib.suppress(OSError):
+                os.read(r_fd, 1)
+            if not done:
+                adapter.stop()
+
+        def finish() -> None:
+            nonlocal done
+            done = True
+            wake()
+
+        thread = threading.Thread(
+            target=watch, name="agentkit-chat-zulip-signal", daemon=True
+        )
+        thread.start()
+        stack.callback(thread.join, 2.0)
+        stack.callback(finish)
+        install_signals(stack, wake)
+
     backend = adapter.read_backend
     run_bridge(
         config,
         adapter,
         runtime,
         prompt,
-        handle_signals=True,
+        start=start,
+        handle_signals=False,
         externals=() if backend is None else (backend,),
         resolve_open_project=adapter.resolve_channel_project,
     )

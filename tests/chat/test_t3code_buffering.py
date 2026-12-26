@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat, is_msg_id
+from support.chat import RecordingAdapter, chat, is_msg_id
 from support.cli import run_t3_cli
 from support.t3_server import (
     SYNCED,
@@ -25,7 +25,6 @@ from support.t3_server import (
 
 from agentkit.chat import Adapter, Core, MockAdapter, Router
 from agentkit.chat.t3code import T3Bridge, T3FailureWatcher, T3Runtime
-from agentkit.chat.testing import RecordingAdapter
 
 
 def _seed(fake: FakeT3, thread_id: str) -> None:

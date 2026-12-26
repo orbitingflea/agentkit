@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 from support.t3_server import (
     FAILED_NOTICE,
     SHELL_BASE_PAYLOAD,
@@ -28,7 +28,6 @@ from support.t3_server import (
 import agentkit.chat._t3_client as t3_client_mod
 from agentkit.chat import MockAdapter, MockRuntime
 from agentkit.chat.t3code import T3FailureWatcher
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_watcher_accepts_initial_snapshot_over_16_mib(

@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.chat import wait_until
+from support.chat import RecordingAdapter, wait_until
+from support.chat import thread_for as _t
 from support.discord_title_harness import TITLE_PROJECT, running_title
 from support.names_fakes import AutoTitleEnv
 from support.names_fakes import TitleGen as _Gen
@@ -15,15 +16,8 @@ from support.names_fakes import TitleGen as _Gen
 from agentkit.chat import Core, MockRuntime, Router, Thread
 from agentkit.chat._store import ThreadStore
 from agentkit.chat.autotitle import AutoTitleWatcher, NoResult, SetTitle
-from agentkit.chat.testing import RecordingAdapter
 
 P = "proj"
-
-
-def _t(root: Path, key: str, project: str = P) -> Thread:
-    thread = ThreadStore(root).find_by_key(project, key)
-    assert thread is not None
-    return thread
 
 
 class _Life(AutoTitleEnv):

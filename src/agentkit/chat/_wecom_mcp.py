@@ -243,11 +243,13 @@ class WeComMsgMcpClient:
                     resp, expected_id=expected_id, max_bytes=max_bytes
                 )
         except urllib.error.HTTPError as exc:
-            if exc.code == 404 and session_id:
+            with exc:
+                code = exc.code
+            if code == 404 and session_id:
                 raise _SessionExpiredError(
                     "WeCom Message MCP session expired"
                 ) from None
-            raise RuntimeError(f"WeCom Message MCP HTTP {exc.code}") from None
+            raise RuntimeError(f"WeCom Message MCP HTTP {code}") from None
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             raise RuntimeError(
                 f"WeCom Message MCP transport error: {type(exc).__name__}"

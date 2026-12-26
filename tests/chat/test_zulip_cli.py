@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-import json
+import os
+import signal
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
-from support.cli import run_python, spy_t3_stack
+from support.cli import bridge_config, run_python, spy_t3_stack
+from support.cli import write_config as _write
 
 import agentkit.chat.zulip
 from agentkit.chat import Router
@@ -27,25 +30,7 @@ from agentkit.chat.zulip import (
 
 
 def _config(tmp_path: Path, sock_dir: Path, **overrides: Any) -> dict[str, Any]:
-    config: dict[str, Any] = {
-        "data_dir": str(tmp_path / "data"),
-        "socket_path": str(sock_dir / "bridge.sock"),
-        "streams": [10],
-        "t3code": {
-            "base_url": "http://127.0.0.1:1",
-            "project_id": "proj-1",
-            "provider": "codex",
-            "model": "gpt-5-codex",
-        },
-    }
-    config.update(overrides)
-    return config
-
-
-def _write(tmp_path: Path, config: object) -> Path:
-    path = tmp_path / "config.json"
-    path.write_text(config if isinstance(config, str) else json.dumps(config))
-    return path
+    return bridge_config(tmp_path, sock_dir) | {"streams": [10]} | overrides
 
 
 def _write_rc(tmp_path: Path) -> Path:
@@ -315,3 +300,31 @@ def test_import_stays_zero_dependency() -> None:
         "print('websockets' in sys.modules, 'discord' in sys.modules)\n"
     )
     assert run_python(code) == "False\nFalse False\n"
+
+
+def test_cli_sigterm_stops_adapter_outside_signal_handler(
+    tmp_path: Path, sock_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rc = _write_rc(tmp_path)
+    _cli_env(monkeypatch, rc=rc)
+    cfg = _config(tmp_path, sock_dir)
+    monkeypatch.setenv(ENV_ZULIP_CONFIG, str(_write(tmp_path, cfg)))
+    seen: dict[str, Any] = {"watcher_states": [], "stop_threads": []}
+    stopped = threading.Event()
+    main_tid = threading.get_ident()
+
+    def fake_run(self: ZulipAdapter) -> None:
+        _ = self
+        os.kill(os.getpid(), signal.SIGTERM)
+        assert stopped.wait(timeout=5.0)
+
+    def fake_stop(self: ZulipAdapter) -> None:
+        _ = self
+        seen["stop_threads"].append(threading.get_ident())
+        stopped.set()
+
+    spy_t3_stack(seen, monkeypatch)
+    monkeypatch.setattr(ZulipAdapter, "run", fake_run)
+    monkeypatch.setattr(ZulipAdapter, "stop", fake_stop)
+    assert cli_entrypoint([]) == 0
+    assert seen["stop_threads"] and all(tid != main_tid for tid in seen["stop_threads"])

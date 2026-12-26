@@ -199,3 +199,16 @@ def test_agent_receives_the_audio_of_each_clip(tmp_path: Path) -> None:
     with wave.open(io.BytesIO(audio)) as wav:
         assert (wav.getframerate(), wav.getnchannels()) == (16_000, 1)
         assert 0.9 <= wav.getnframes() / 16_000 <= 1.1
+
+
+def test_send_rejects_string_files_before_count_check(tmp_path: Path) -> None:
+    with (
+        running_voice(tmp_path) as h,
+        pytest.raises(TypeError, match="files must be a sequence"),
+    ):
+        h.adapter.send(
+            h.project,
+            h.key,
+            "hi",
+            files="/tmp/this_path_is_longer_than_ten_chars.txt",
+        )

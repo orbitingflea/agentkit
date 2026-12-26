@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.chat import chat, is_msg_id, last_prompt_id
+from support.chat import RecordingAdapter, chat, is_msg_id, last_prompt_id
 
 from agentkit.chat import (
     Core,
@@ -19,7 +19,6 @@ from agentkit.chat import (
     Thread,
 )
 from agentkit.chat._store import ThreadStore
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_list_messages_limit_and_validation(tmp_path: Path) -> None:

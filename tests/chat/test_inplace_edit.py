@@ -8,7 +8,7 @@ from typing import Any
 
 import discord
 import pytest
-from support.chat import chat, last_prompt_id
+from support.chat import RecordingAdapter, chat, last_prompt_id
 from support.cli import run_cli, run_t3_cli
 from support.discord_harness import running
 
@@ -21,7 +21,6 @@ from agentkit.chat import (
 )
 from agentkit.chat._cli import build_parser
 from agentkit.chat.t3code import T3Bridge
-from agentkit.chat.testing import RecordingAdapter
 
 EN_DRAFT = (
     "Deployment status for the payment service after running the integration suite: "

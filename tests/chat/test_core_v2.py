@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.chat import PartialAdapter
+from support.chat import PartialAdapter, RecordingAdapter
 
 from agentkit.chat import Core, DeliveryUnknown, MockAdapter, PartialDelivery, Thread
 from agentkit.chat._core_outbox import (
@@ -19,7 +19,6 @@ from agentkit.chat._core_outbox import (
     outcome_op,
 )
 from agentkit.chat._store import ThreadStore
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_store_adoption_floor_round_trip_and_validation(tmp_path: Path) -> None:

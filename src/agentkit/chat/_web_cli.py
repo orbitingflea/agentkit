@@ -13,7 +13,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agentkit.chat._app import install_signals, open_t3_stack, start_autotitle
+from agentkit.chat._app import (
+    ENV_T3_TOKEN,
+    install_signals,
+    open_t3_stack,
+    start_autotitle,
+)
 from agentkit.chat._app_config import (
     load_object,
     parse_autotitle,
@@ -26,7 +31,6 @@ from agentkit.chat.web import WebServer
 
 ENV_WEB_CONFIG = "AGENTKIT_CHAT_WEB_CONFIG"
 ENV_WEB_TOKEN = "AGENTKIT_CHAT_WEB_TOKEN"
-ENV_T3_TOKEN = "AGENTKIT_CHAT_T3_TOKEN"
 DEFAULT_PORT = 17920
 DEFAULT_MAX_OPEN_THREADS = 15
 

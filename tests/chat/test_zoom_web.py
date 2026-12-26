@@ -394,3 +394,65 @@ def test_speech_that_waits_at_shutdown_is_saved_and_delivered_later(
     runtime = HearingRuntime()
     with chat(tmp_path, ZoomWebAdapter(dom=dom, meeting_key="zoom-1"), runtime):
         wait_until(lambda: len(runtime.audio) == 3)
+
+
+def test_concurrent_tick_and_flush_serialize_waiting_chat_and_room_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = ZoomPageState(
+        in_meeting=True,
+        chat_input_ready=True,
+        chat_messages=(
+            ZoomChatMessage("m1", "Alice", "hello"),
+            ZoomChatMessage("m2", "Bob", "world"),
+        ),
+    )
+    dom = FakeZoomDom(state)
+    adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-1", dynamic_meeting_key=True)
+    with chat(tmp_path, adapter, HearingRuntime()) as (core, router):
+        adapter.bind(router)
+        orig_ingest = router.ingest_message
+        entered = threading.Event()
+        release = threading.Event()
+        in_flight = 0
+        max_concurrent = 0
+        guard = threading.Lock()
+
+        def slow_ingest(*args: Any, **kwargs: Any) -> Ingested:
+            nonlocal in_flight, max_concurrent
+            with guard:
+                in_flight += 1
+                max_concurrent = max(max_concurrent, in_flight)
+            entered.set()
+            assert release.wait(5.0)
+            try:
+                return orig_ingest(*args, **kwargs)
+            finally:
+                with guard:
+                    in_flight -= 1
+
+        monkeypatch.setattr(router, "ingest_message", slow_ingest)
+        adapter.poll_once()
+        adapter.poll_once()
+
+        t_tick = threading.Thread(target=adapter.tick_audio)
+        t_tick.start()
+        assert entered.wait(5.0)
+
+        t_flush = threading.Thread(target=adapter.flush_audio)
+        t_flush.start()
+        dom.state = ZoomPageState(
+            url="https://app.zoom.us/wc/999888777/join",
+            title="Next Room",
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=state.chat_messages,
+        )
+        adapter.poll_once()
+        release.set()
+        t_tick.join(timeout=5.0)
+        t_flush.join(timeout=5.0)
+        assert not t_tick.is_alive() and not t_flush.is_alive()
+        assert max_concurrent == 1
+        msgs = core.list_messages("zoom-web", "zoom-1")
+        assert len(msgs) == 2

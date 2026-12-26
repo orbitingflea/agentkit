@@ -5,7 +5,7 @@ from __future__ import annotations
 import stat
 from pathlib import Path
 
-from support.chat import chat, is_msg_id
+from support.chat import RecordingAdapter, chat, is_msg_id
 from support.cli import run_t3_cli
 
 from agentkit.chat import MockAdapter, MockRuntime
@@ -15,7 +15,6 @@ from agentkit.chat.t3code import (
     T3Bridge,
     t3_system_prompt,
 )
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_bridge_cli_post_edit_read_update_thread(

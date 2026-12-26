@@ -11,13 +11,12 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.chat import catch, chat, last_prompt_id, wait_until
+from support.chat import RecordingAdapter, catch, chat, last_prompt_id, wait_until
 
 from agentkit.chat import Core, MockAdapter, MockRuntime, Router, Thread, ThreadSummary
 from agentkit.chat._rpc import send_command
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN, SessionInvalidError
-from agentkit.chat.testing import RecordingAdapter
 
 
 def _change_adapter(core_ref: list[Core], *, fail: bool = False) -> RecordingAdapter:

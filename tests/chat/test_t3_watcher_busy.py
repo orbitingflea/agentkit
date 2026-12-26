@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 from support.t3_server import (
     FAILED_NOTICE,
     SHELL_BASE_PAYLOAD,
@@ -26,7 +26,6 @@ from support.t3_server import (
 
 from agentkit.chat import MockRuntime
 from agentkit.chat.t3code import T3FailureWatcher
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_watcher_signals_busy_only_on_transitions(fake: FakeT3, tmp_path: Path) -> None:

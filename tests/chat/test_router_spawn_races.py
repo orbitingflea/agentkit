@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from support.chat import PausedStart as _PausedStart
 from support.chat import (
+    RecordingAdapter,
     catch,
     chat,
     cursor_of,
@@ -25,7 +26,6 @@ from agentkit.chat import (
     Router,
     SessionInvalidError,
 )
-from agentkit.chat.testing import RecordingAdapter
 
 
 def test_coalesced_force_wake_after_post_skips_seen_msg(tmp_path: Path) -> None:

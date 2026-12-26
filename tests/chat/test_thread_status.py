@@ -10,14 +10,14 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from support.chat import chat
+from support.chat import RecordingAdapter, chat
 from support.cli import run_cli, run_t3_cli
 
 from agentkit.chat import Core, Router, SessionInvalidError
 from agentkit.chat._store import ThreadStore
 from agentkit.chat._types import Thread
 from agentkit.chat.t3code import T3Bridge
-from agentkit.chat.testing import MockAdapter, MockRuntime, RecordingAdapter
+from agentkit.chat.testing import MockAdapter, MockRuntime
 
 
 def test_store_find_by_id_scans_projects_and_ignores_unsafe_ids(tmp_path: Path) -> None:

@@ -20,7 +20,8 @@ from agentkit.chat._listing import (
     validate_limit,
 )
 from agentkit.chat._types import Channel, ListedThread, Thread, ThreadPage
-from agentkit.chat._zulip_events import RealmState, opt_int
+from agentkit.chat._validate import opt_int
+from agentkit.chat._zulip_events import RealmState
 from agentkit.chat._zulip_http import ZulipApiError, ZulipClient
 from agentkit.chat._zulip_settings import ZulipSettings
 from agentkit.chat._zulip_wire import (

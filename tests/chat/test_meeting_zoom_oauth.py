@@ -13,10 +13,11 @@ from typing import Any
 
 import pytest
 from support.attendee import FakeAttendee, receiver
+from support.attendee import sample_meeting_config as _sample_config
 
+from agentkit.chat._app import ENV_T3_TOKEN
 from agentkit.chat._meeting_attendee import (
     ENV_ATTENDEE_API_KEY,
-    ENV_T3_TOKEN,
     ENV_ZOOM_SECRET_TOKEN,
     AttendeeClient,
 )
@@ -54,22 +55,6 @@ def _zoom_headers(
         "Content-Type": "application/json",
         "x-zm-request-timestamp": ts,
         "x-zm-signature": sig,
-    }
-
-
-def _sample_config(tmp_path: Path) -> dict[str, Any]:
-    return {
-        "data_dir": str(tmp_path / "data"),
-        "socket_path": str(tmp_path / "t3bridge.sock"),
-        "attendee_url": "http://127.0.0.1:19998",
-        "webhook_url": "https://meet.example.com/hook",
-        "websocket_url": "wss://meet.example.com/ws",
-        "t3code": {
-            "base_url": "http://127.0.0.1:19999",
-            "project_id": "proj_1",
-            "provider": "antigravity",
-            "model": "test-model",
-        },
     }
 
 
@@ -348,3 +333,27 @@ def test_zoom_oauth_config_validation(
     monkeypatch.setenv(ENV_ZOOM_SECRET_TOKEN, "zoom-sec")
     assert cli_entrypoint(["--config", str(path)]) == 2
     assert "/zoom/deauthorize" in capsys.readouterr().err
+
+
+def test_zoom_oauth_deauthorize_post_after_close_returns_503() -> None:
+    attendee = FakeAttendee()
+    try:
+        client = AttendeeClient(base_url=attendee.base_url, api_key=attendee.api_key)
+        callbacks = ZoomOAuthCallbacks(client=client, secret_token="zoom-sec")
+        callbacks.close()
+        raw = json.dumps(
+            {
+                "event": "app_deauthorized",
+                "payload": {"user_id": "u1", "account_id": "a1"},
+            }
+        ).encode("utf-8")
+        hdrs = _zoom_headers("zoom-sec", raw)
+        status, body, _ = callbacks.handle_deauthorize_post(
+            raw,
+            timestamp=hdrs["x-zm-request-timestamp"],
+            signature=hdrs["x-zm-signature"],
+        )
+        assert status == 503
+        assert json.loads(body) == {"error": "shutting_down"}
+    finally:
+        attendee.close()
