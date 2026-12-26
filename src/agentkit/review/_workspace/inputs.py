@@ -77,6 +77,13 @@ def _unwrap_attachment(raw: AttachmentInput) -> tuple[Path | str, bool]:
     return raw, False
 
 
+def repo_roots(info: RepoInfo) -> tuple[Path, ...]:
+    """Return the boundary root paths for a discovered git repository."""
+    if info.work_tree is not None:
+        return (info.given, info.git_dir, info.common_dir, info.work_tree)
+    return (info.given, info.git_dir, info.common_dir)
+
+
 def _stat_real(raw: Path, label: str) -> Path:
     try:
         return Path(os.path.realpath(raw, strict=True))
@@ -127,9 +134,7 @@ def resolve_inputs(
         base_commit = resolve_commit(repo.git_dir, target.base)
         head_commit = resolve_commit(repo.git_dir, target.head)
         diff_base = merge_base(repo.git_dir, base_commit, head_commit)
-        git_paths = [repo.given, repo.git_dir, repo.common_dir]
-        if repo.work_tree is not None:
-            git_paths.append(repo.work_tree)
+        git_paths = repo_roots(repo)
         input_roots.update(git_paths)
         raw_paths.extend(git_paths)
         source: GitSource | PathSource = GitSource(

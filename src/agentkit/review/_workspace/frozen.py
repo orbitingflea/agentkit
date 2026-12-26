@@ -18,7 +18,8 @@ from agentkit.review import (
     InputError,
     LoaderKind,
 )
-from agentkit.review._git import copy_history, run_git
+from agentkit.review._git import run_git
+from agentkit.review._workspace.history import copy_history
 from agentkit.review._workspace.inputs import GitSource, ResolvedInputs
 from agentkit.review._workspace.reflink import _checkout_reflink
 from agentkit.review._workspace.stage import _ancestor_dir_ids, open_stage

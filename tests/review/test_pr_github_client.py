@@ -235,11 +235,11 @@ def test_gh_cli_ensure_pr_repo_shares_local_objects_via_alternates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: Any
 ) -> None:
     from agentkit.review._git import (
-        copy_history,
         discover_repo,
         resolve_commit,
         run_git,
     )
+    from agentkit.review._workspace.history import copy_history
 
     files = {f"f{i}.txt": f"payload-{i}\n" for i in range(110)}
     base_sha = git_repo.commit("base", files=files)

@@ -8,22 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from egress_support import init_bare
 
-from agentkit.review._git import copy_history, discover_repo, run_git
-
-
-def _init_bare(dest_git: Path) -> Path:
-    dest_git.parent.mkdir(parents=True, exist_ok=True)
-    run_git(
-        dest_git.parent,
-        "init",
-        "-q",
-        "--bare",
-        "--template=",
-        str(dest_git),
-        safe_config=False,
-    )
-    return dest_git
+from agentkit.review._git import discover_repo, run_git
+from agentkit.review._workspace.history import copy_history
 
 
 def _install_git_pack_logger(bin_dir: Path) -> None:
@@ -56,7 +44,7 @@ def test_copy_history_passes_window_one_only_to_incremental_pack(
     git_repo.git("repack", "-adq")
     loose_sha = git_repo.commit("loose", files={"loose.txt": "loose-content\n"})
 
-    dest_inc = _init_bare(tmp_path / "dest_inc" / ".git")
+    dest_inc = init_bare(tmp_path / "dest_inc" / ".git")
     copy_history(discover_repo(git_repo.path), loose_sha, dest_inc)
     run_git(dest_inc, "fsck", "--full", "--strict")
     assert run_git(dest_inc, "rev-list", "--count", loose_sha).stdout.strip() == b"2"
@@ -75,7 +63,7 @@ def test_copy_history_passes_window_one_only_to_incremental_pack(
     unpacked = type(git_repo).init(tmp_path / "unpacked")
     unpacked_sha = unpacked.commit("only-loose", files={"u.txt": "unpacked-content\n"})
 
-    dest_full = _init_bare(tmp_path / "dest_full" / ".git")
+    dest_full = init_bare(tmp_path / "dest_full" / ".git")
     copy_history(discover_repo(unpacked.path), unpacked_sha, dest_full)
     run_git(dest_full, "fsck", "--full", "--strict")
     assert (

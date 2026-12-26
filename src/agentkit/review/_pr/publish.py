@@ -5,7 +5,6 @@ from __future__ import annotations
 import sqlite3
 import tempfile
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
@@ -21,13 +20,11 @@ from agentkit.review import (
 from agentkit.review._config import PRIVACY_PASS_CHOICE, HostConfig
 from agentkit.review._git import discover_repo, merge_base, run_git
 from agentkit.review._pr.format import (
+    PublishCandidate,
     finding_fingerprint,
-    format_inline_comment,
-    format_issue_body,
-    format_issue_title,
-    format_pr_comment,
     parse_diff_right_lines,
-    resolve_inline_target,
+    render_candidate,
+    summarize_publish,
 )
 from agentkit.review._pr.github import GitHubClient
 from agentkit.review._pr.models import (
@@ -43,7 +40,6 @@ from agentkit.review._pr.models import (
 from agentkit.review._pr.redact import redact_finding
 from agentkit.review._store import (
     PrPublication,
-    PublicationKind,
     PublicationStatus,
     now_utc_iso,
     read_pr_publication,
@@ -59,15 +55,6 @@ _PublishOutcome = tuple[
     tuple[str, ...],
     tuple[str, ...],
 ]
-
-
-@dataclass(frozen=True, slots=True)
-class _Candidate:
-    kind: PublicationKind
-    title: str
-    body: str
-    inline_target: tuple[str, int, int | None] | None
-    privacy_payload: str
 
 
 def _compute_pr_diff_hunks(
@@ -125,32 +112,6 @@ def _check_finding_privacy(
     return False, False, f"privacy-check {res.status}: {res.reason}", res.call_ids
 
 
-def _render_candidate(
-    pr_state: str,
-    pr_number: int,
-    verdict: str,
-    location: str,
-    problem: str,
-    diff_hunks: Mapping[str, Sequence[frozenset[int]]],
-    *,
-    force_fallback: bool = False,
-) -> _Candidate:
-    if pr_state == "open":
-        inline = None if force_fallback else resolve_inline_target(location, diff_hunks)
-        if inline is not None:
-            body = format_inline_comment(verdict, problem)
-            return _Candidate("review_comment", "", body, inline, body)
-        body = format_pr_comment(verdict, location, problem)
-        return _Candidate("issue_comment", "", body, None, body)
-    title = format_issue_title(location, problem)
-    body = format_issue_body(verdict, location, problem, pr_number)
-    raw_verdict = verdict.strip()
-    label_line = f"Labels: {raw_verdict}\n" if raw_verdict else ""
-    return _Candidate(
-        "issue", title, body, None, f"Title: {title}\n{label_line}\n{body}"
-    )
-
-
 def _publish_one_finding(
     jf: JudgedFinding,
     *,
@@ -198,7 +159,7 @@ def _publish_one_finding(
 
     def _finish(
         status: PublicationStatus,
-        cand: _Candidate,
+        cand: PublishCandidate,
         *,
         remote_id: str | None = None,
         remote_url: str | None = None,
@@ -232,16 +193,23 @@ def _publish_one_finding(
                 stored = save_pr_publication(host.runs_database, pub, scrubber)
             except _DB_ERRORS as exc:
                 db_errors.append(f"runs_database: {type(exc).__name__}: {exc}")
-        use_stored = stored is not None and status == "published"
+        if stored is not None and status == "published":
+            return PublishedItem(
+                status=status,
+                kind=stored.kind,
+                url=stored.remote_url,
+                redacted=stored.redacted,
+                reason=privacy_reason or error,
+            )
         return PublishedItem(
             status=status,
-            kind=stored.kind if use_stored and stored is not None else cand.kind,
-            url=stored.remote_url if use_stored and stored is not None else remote_url,
+            kind=cand.kind,
+            url=remote_url,
             redacted=redacted,
             reason=privacy_reason or error,
         )
 
-    def _on_privacy_block(cand: _Candidate, reason: str) -> PublishedItem | None:
+    def _on_privacy_block(cand: PublishCandidate, reason: str) -> PublishedItem | None:
         nonlocal cur_loc, cur_prob, redaction_tried, redacted
         if redaction_tried:
             return _finish("blocked_privacy", cand, privacy_reason=reason)
@@ -270,7 +238,7 @@ def _publish_one_finding(
         return None
 
     while True:
-        cand = _render_candidate(
+        cand = render_candidate(
             live_pr.state,
             live_pr.number,
             jf.verdict,
@@ -325,65 +293,6 @@ def _publish_one_finding(
             return _finish("failed", cand, error=str(exc) or type(exc).__name__)
 
         return _finish("published", cand, remote_id=remote_id, remote_url=remote_url)
-
-
-def _summarize_publish(
-    live_pr: PrMetadata,
-    policy_reason: str,
-    items: Sequence[PublishedItem],
-    *,
-    recorded_locally: bool,
-) -> PrPublishSummary:
-    pub_n = sum(1 for i in items if i.status == "published")
-    dup_n = sum(1 for i in items if i.status == "skipped_duplicate")
-    blk_n = sum(1 for i in items if i.status == "blocked_privacy")
-    fail_n = sum(1 for i in items if i.status == "failed")
-    total = len(items)
-    pr_tag = f"{live_pr.repo_slug}#{live_pr.number}"
-    noun = "PR comments" if live_pr.state == "open" else "GitHub issues"
-    local_note = " and recorded locally" if recorded_locally else ""
-
-    if blk_n == 0 and fail_n == 0:
-        if pub_n > 0:
-            status: PublishSummaryStatus = "published"
-            extra = f" ({dup_n} already published)" if dup_n else ""
-            msg = f"Published {pub_n} finding(s) as {noun} on {pr_tag}{extra}."
-        else:
-            status = "nothing_to_publish"
-            msg = f"All {dup_n} finding(s) were already published for {pr_tag}; nothing new posted."
-    elif pub_n > 0 or dup_n > 0:
-        status = "partial"
-        parts = [f"Published {pub_n} of {total} finding(s) as {noun} on {pr_tag}"]
-        if dup_n:
-            parts.append(f"{dup_n} already published")
-        if blk_n:
-            parts.append(f"{blk_n} blocked by privacy policy{local_note}")
-        if fail_n:
-            parts.append(f"{fail_n} failed to post")
-        msg = "; ".join(parts) + "."
-    elif blk_n > 0 and fail_n == 0:
-        status = "blocked"
-        msg = f"Blocked {blk_n} finding(s) for {pr_tag} by privacy policy{local_note}."
-    else:
-        status = "failed"
-        parts = []
-        if fail_n:
-            parts.append(f"{fail_n} failed to post")
-        if blk_n:
-            parts.append(f"{blk_n} blocked by privacy policy{local_note}")
-        msg = f"Could not publish findings for {pr_tag}: " + "; ".join(parts) + "."
-
-    return PrPublishSummary(
-        eligible=True,
-        policy_reason=policy_reason,
-        pr_state=live_pr.state,
-        status=status,
-        published_count=pub_n,
-        skipped_duplicate_count=dup_n,
-        blocked_privacy_count=blk_n,
-        failed_count=fail_n,
-        message=msg,
-    )
 
 
 def publish_pr_findings(
@@ -594,7 +503,7 @@ def publish_pr_findings(
         for jf in findings
     }
 
-    summary = _summarize_publish(
+    summary = summarize_publish(
         live_pr,
         policy_reason,
         list(pub_map.values()),

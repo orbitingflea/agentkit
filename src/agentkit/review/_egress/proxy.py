@@ -35,6 +35,8 @@ from agentkit.review._egress.http_wire import (
     UpstreamForwarder,
     UpstreamRequest,
     UpstreamResponse,
+    _path_stat_sig,
+    _StatSig,
     default_https_forwarder,
     read_bounded_response,
     read_http_request,
@@ -47,7 +49,6 @@ from agentkit.review._workflow.privacy import CHECK_ERRORS, execute_privacy_chec
 _DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 _DEFAULT_CLIENT_TIMEOUT = 30.0
 _MAX_REDIRECTS = 10
-_StatSig = tuple[int, int, int, int, int]
 _PUBLIC_READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
 _REDIRECT_STATUSES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 _PUBLIC_READ_HEADERS: frozenset[str] = frozenset(
@@ -65,14 +66,6 @@ _PUBLIC_READ_HEADERS: frozenset[str] = frozenset(
         "user-agent",
     }
 )
-
-
-def _file_stat_sig(path: Path) -> _StatSig | None:
-    try:
-        st = os.stat(path)
-    except (OSError, ValueError):
-        return None
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def _public_read_headers(
@@ -473,12 +466,12 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
         target = self._host_config_path()
         if target is None:
             return self.extra_allowed_hosts
-        sig = _file_stat_sig(target)
+        sig = _path_stat_sig(target)
         cached = self._allowed_hosts_cache
         if cached is not None and cached[0] == target and cached[1] == sig:
             return cached[2]
         with self._allowed_hosts_lock:
-            sig = _file_stat_sig(target)
+            sig = _path_stat_sig(target)
             cached = self._allowed_hosts_cache
             if cached is not None and cached[0] == target and cached[1] == sig:
                 return cached[2]

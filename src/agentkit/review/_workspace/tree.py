@@ -7,7 +7,7 @@ import errno
 import hashlib
 import os
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -164,7 +164,7 @@ class _CopyCtx:
                         self.h.update(_file_header(rel, copied))
                         self._hash_fd(dst_fd)
                 os.utime(dst_fd, ns=(fst.st_atime_ns, fst.st_mtime_ns))
-                os.fchmod(dst_fd, stat.S_IMODE(fst.st_mode))
+                os.fchmod(dst_fd, stat.S_IMODE(fst.st_mode) & 0o777)
                 created_dst = False
                 return copied
             except OSError as exc:
@@ -284,47 +284,11 @@ def _copy_plain_tree(
     return sorted(files), ctx.h.hexdigest(), ctx.reflinked
 
 
-def _hash_file(path: Path, update: Callable[[bytes], object]) -> None:
-    try:
-        with path.open("rb") as fh:
-            while chunk := fh.read(65536):
-                update(chunk)
-    except OSError as exc:
-        raise InputError(f"cannot read {path}: {exc}") from exc
-
-
-def _digest_tree(path: Path) -> str:
-    h = hashlib.sha256()
-    try:
-        st = os.lstat(path)
-    except OSError as exc:
-        raise InputError(f"cannot stat {path}: {exc}") from exc
-    if stat.S_ISREG(st.st_mode):
-        h.update(b"F\0")
-        _hash_file(path, h.update)
-        return h.hexdigest()
-    if not stat.S_ISDIR(st.st_mode):
-        raise InputError(f"unsupported file kind: {path}")
-    h.update(b"D\0.\0")
-    for entry in walk_tree(path):
-        rel = entry.rel.as_posix()
-        if entry.kind == "dir":
-            h.update(f"D\0{rel}\0".encode("utf-8", "surrogateescape"))
-        elif entry.kind == "symlink":
-            h.update(
-                f"L\0{rel}\0{entry.link_target}\0".encode("utf-8", "surrogateescape")
-            )
-        elif entry.kind == "file":
-            h.update(f"F\0{rel}\0{entry.size}\0".encode("utf-8", "surrogateescape"))
-            _hash_file(entry.path, h.update)
-    return h.hexdigest()
-
-
 def _lock_readonly(root: Path) -> None:
-    """Strip write bits on a staged directory tree (bottom-up)."""
+    """Strip write and special mode bits on a staged directory tree (bottom-up)."""
     for entry in walk_tree(root, topdown=False):
         if entry.kind != "symlink":
             with contextlib.suppress(OSError):
-                os.chmod(entry.path, stat.S_IMODE(entry.mode) & ~0o222)
+                os.chmod(entry.path, stat.S_IMODE(entry.mode) & 0o555)
     with contextlib.suppress(OSError):
-        os.chmod(root, stat.S_IMODE(os.lstat(root).st_mode) & ~0o222)
+        os.chmod(root, stat.S_IMODE(os.lstat(root).st_mode) & 0o555)

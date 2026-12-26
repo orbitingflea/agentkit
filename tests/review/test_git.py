@@ -12,32 +12,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from egress_support import init_bare
 
 from agentkit.review import InputError
 from agentkit.review._git import (
     BlobTooLargeError,
     clean_env,
-    copy_history,
     discover_repo,
     read_blob,
     resolve_commit,
     run_git,
 )
-
-
-def _init_bare(dest_git: Path, *, object_format: str = "sha1") -> Path:
-    dest_git.parent.mkdir(parents=True, exist_ok=True)
-    run_git(
-        dest_git.parent,
-        "init",
-        "-q",
-        "--bare",
-        f"--object-format={object_format}",
-        "--template=",
-        str(dest_git),
-        safe_config=False,
-    )
-    return dest_git
+from agentkit.review._workspace.history import copy_history
 
 
 def _install_cp_reflink_shim(bin_dir: Path, *, deny_pattern: str | None = None) -> None:
@@ -100,7 +86,7 @@ def test_copy_history_full_pack_reflink_incremental_alternates_shallow_and_sha25
     info = discover_repo(git_repo.path)
 
     # Full pack copy without reflink succeeds, passes fsck, and leaves no stray files.
-    dest_full = _init_bare(tmp_path / "full" / ".git")
+    dest_full = init_bare(tmp_path / "full" / ".git")
     before_entries = {p.name for p in dest_full.iterdir()}
     copy_history(info, sha2, dest_full)
     assert {p.name for p in dest_full.iterdir()} == before_entries
@@ -108,7 +94,7 @@ def test_copy_history_full_pack_reflink_incremental_alternates_shallow_and_sha25
     assert run_git(dest_full, "rev-list", "--count", sha2).stdout.strip() == b"2"
 
     # Unknown commit fails with InputError and leaves no stray temp pack files.
-    dest_bad = _init_bare(tmp_path / "bad" / ".git")
+    dest_bad = init_bare(tmp_path / "bad" / ".git")
     bad_before = {p.name for p in dest_bad.iterdir()}
     with pytest.raises(InputError, match="failed to pack git history"):
         copy_history(info, "0" * 40, dest_bad)
@@ -120,13 +106,13 @@ def test_copy_history_full_pack_reflink_incremental_alternates_shallow_and_sha25
     _install_cp_reflink_shim(shim_bin)
     monkeypatch.setenv("PATH", f"{shim_bin}{os.pathsep}{os.environ.get('PATH', '')}")
 
-    dest_packed = _init_bare(tmp_path / "packed" / ".git")
+    dest_packed = init_bare(tmp_path / "packed" / ".git")
     assert copy_history(discover_repo(git_repo.path), sha2, dest_packed) is True
     run_git(dest_packed, "fsck", "--full", "--strict")
     assert run_git(dest_packed, "rev-list", "--count", sha2).stdout.strip() == b"2"
 
     sha3 = git_repo.commit("c3-loose", files={"c.txt": "three\n"})
-    dest_inc = _init_bare(tmp_path / "inc" / ".git")
+    dest_inc = init_bare(tmp_path / "inc" / ".git")
     assert copy_history(discover_repo(git_repo.path), sha3, dest_inc) is True
     run_git(dest_inc, "fsck", "--full", "--strict")
     assert run_git(dest_inc, "rev-list", "--count", sha3).stdout.strip() == b"3"
@@ -143,7 +129,7 @@ def test_copy_history_full_pack_reflink_incremental_alternates_shallow_and_sha25
     )
     alt_info = discover_repo(alt_clone)
     assert (alt_info.common_dir / "objects" / "info" / "alternates").is_file()
-    dest_alt = _init_bare(tmp_path / "alt_dest" / ".git")
+    dest_alt = init_bare(tmp_path / "alt_dest" / ".git")
     assert copy_history(alt_info, alt_sha, dest_alt) is True
     shutil.rmtree(alt_src.path)
     run_git(dest_alt, "fsck", "--full", "--strict")
@@ -165,7 +151,7 @@ def test_copy_history_full_pack_reflink_incremental_alternates_shallow_and_sha25
     )
     shallow_info = discover_repo(shallow_dir)
     assert shallow_info.shallow is not None
-    dest_shallow = _init_bare(tmp_path / "shallow_dest" / ".git")
+    dest_shallow = init_bare(tmp_path / "shallow_dest" / ".git")
     copy_history(shallow_info, sha3, dest_shallow)
     assert (dest_shallow / "shallow").read_bytes() == shallow_info.shallow.read_bytes()
     assert run_git(dest_shallow, "rev-list", "--count", sha3).stdout.strip() == b"1"
@@ -178,7 +164,7 @@ def test_copy_history_full_pack_reflink_incremental_alternates_shallow_and_sha25
     r256.git("config", "user.name", "T")
     r256.git("config", "user.email", "t@example.invalid")
     sha256_commit = r256.commit("init-256", files={"s.txt": "sha256\n"})
-    dest_256 = _init_bare(tmp_path / "dest_256" / ".git", object_format="sha256")
+    dest_256 = init_bare(tmp_path / "dest_256" / ".git", object_format="sha256")
     copy_history(discover_repo(r256.path), sha256_commit, dest_256)
     run_git(dest_256, "fsck", "--full", "--strict")
     assert (
@@ -196,7 +182,7 @@ def test_copy_history_kills_and_reaps_child_on_sigint(
 ) -> None:
     sha = git_repo.commit("init", files={"a.txt": "payload\n"})
     info = discover_repo(git_repo.path)
-    dest_git = _init_bare(tmp_path / f"dest_{blocked_stage}" / ".git")
+    dest_git = init_bare(tmp_path / f"dest_{blocked_stage}" / ".git")
     before_entries = {p.name for p in dest_git.iterdir()}
 
     real_git = shutil.which("git")
@@ -281,7 +267,7 @@ def test_copy_history_reflinks_through_alternates_and_push_gate_probe(
     base_repo.git("repack", "-adq")
     loose_sha = base_repo.commit("loose-in-base", files={"loose.txt": "from-base\n"})
 
-    scratch = _init_bare(tmp_path / "scratch")
+    scratch = init_bare(tmp_path / "scratch")
     (scratch / "objects" / "info" / "alternates").write_text(
         f"{base_repo.path / '.git' / 'objects'}\n", encoding="utf-8"
     )
@@ -289,10 +275,10 @@ def test_copy_history_reflinks_through_alternates_and_push_gate_probe(
     probe_info = discover_repo(target.repo)
     assert (probe_info.common_dir / "objects" / "info" / "alternates").is_file()
 
-    dest_probe = _init_bare(tmp_path / "dest_probe" / ".git")
+    dest_probe = init_bare(tmp_path / "dest_probe" / ".git")
     assert copy_history(probe_info, target.base, dest_probe) is True
 
-    mid = _init_bare(tmp_path / "mid.git")
+    mid = init_bare(tmp_path / "mid.git")
     quoted_base_obj = (
         str(base_repo.path / ".git" / "objects")
         .replace("\\", "\\\\")
@@ -301,35 +287,35 @@ def test_copy_history_reflinks_through_alternates_and_push_gate_probe(
     (mid / "objects" / "info" / "alternates").write_text(
         f'# comment\n\n"{quoted_base_obj}"\n', encoding="utf-8"
     )
-    leaf = _init_bare(tmp_path / "sub" / "leaf.git")
+    leaf = init_bare(tmp_path / "sub" / "leaf.git")
     (leaf / "objects" / "info" / "alternates").write_text(
         "../../../mid.git/objects\n", encoding="utf-8"
     )
-    dest_chain = _init_bare(tmp_path / "dest_chain" / ".git")
+    dest_chain = init_bare(tmp_path / "dest_chain" / ".git")
     assert copy_history(discover_repo(leaf), head_sha, dest_chain) is True
 
     stale_tmp = base_repo.path / ".git" / "objects" / "pack" / "tmp_pack_leftover"
     stale_tmp.write_bytes(b"junk")
-    dest_garbage = _init_bare(tmp_path / "dest_garbage" / ".git")
+    dest_garbage = init_bare(tmp_path / "dest_garbage" / ".git")
     assert copy_history(discover_repo(leaf), head_sha, dest_garbage) is True
     stale_tmp.unlink()
 
-    cyc_a = _init_bare(tmp_path / "cyc_a.git")
-    cyc_b = _init_bare(tmp_path / "cyc_b.git")
+    cyc_a = init_bare(tmp_path / "cyc_a.git")
+    cyc_b = init_bare(tmp_path / "cyc_b.git")
     (cyc_a / "objects" / "info" / "alternates").write_text(
         f'{cyc_b / "objects"}\n"{quoted_base_obj}"\n', encoding="utf-8"
     )
     (cyc_b / "objects" / "info" / "alternates").write_text(
         f"{cyc_a / 'objects'}\n", encoding="utf-8"
     )
-    dest_cyc = _init_bare(tmp_path / "dest_cyc" / ".git")
+    dest_cyc = init_bare(tmp_path / "dest_cyc" / ".git")
     assert copy_history(discover_repo(cyc_a), loose_sha, dest_cyc) is True
 
-    broken = _init_bare(tmp_path / "broken.git")
+    broken = init_bare(tmp_path / "broken.git")
     (broken / "objects" / "info" / "alternates").write_text(
         f'"{quoted_base_obj}"\n{tmp_path / "missing_alt"}\n', encoding="utf-8"
     )
-    dest_broken = _init_bare(tmp_path / "dest_broken" / ".git")
+    dest_broken = init_bare(tmp_path / "dest_broken" / ".git")
     assert copy_history(discover_repo(broken), base_sha, dest_broken) is False
 
     shutil.rmtree(base_repo.path)
@@ -394,7 +380,7 @@ def test_copy_history_non_reflink_copies_packs_incrementally_and_caps_threads(
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setenv("GIT_CALL_LOG", str(log_file))
 
-    dest_non_reflink = _init_bare(tmp_path / "dest_ext4" / ".git")
+    dest_non_reflink = init_bare(tmp_path / "dest_ext4" / ".git")
     assert copy_history(discover_repo(git_repo.path), sha2, dest_non_reflink) is False
     run_git(dest_non_reflink, "fsck", "--full", "--strict")
     assert run_git(dest_non_reflink, "rev-list", "--count", sha2).stdout.strip() == b"2"
@@ -411,7 +397,7 @@ def test_copy_history_non_reflink_copies_packs_incrementally_and_caps_threads(
     log_file.write_text("", encoding="utf-8")
     unpacked = type(git_repo).init(tmp_path / "unpacked")
     unpacked_sha = unpacked.commit("init", files={"u.txt": "loose\n"})
-    dest_unpacked = _init_bare(tmp_path / "dest_unpacked" / ".git")
+    dest_unpacked = init_bare(tmp_path / "dest_unpacked" / ".git")
     assert (
         copy_history(discover_repo(unpacked.path), unpacked_sha, dest_unpacked) is False
     )
@@ -441,7 +427,7 @@ def test_copy_history_non_reflink_copies_packs_incrementally_and_caps_threads(
     monkeypatch.setenv("PATH", f"{mixed_bin}{os.pathsep}{os.environ.get('PATH', '')}")
     log_file.write_text("", encoding="utf-8")
 
-    dest_mixed = _init_bare(tmp_path / "dest_mixed" / ".git")
+    dest_mixed = init_bare(tmp_path / "dest_mixed" / ".git")
     assert copy_history(discover_repo(clone_repo), sha3, dest_mixed) is True
     shutil.rmtree(clone_repo)
     run_git(dest_mixed, "fsck", "--full", "--strict")
@@ -473,7 +459,7 @@ def test_copy_history_copies_non_pack_prefix_packs_such_as_loose_packs(
         if src.exists():
             src.rename(src.with_name(f"loose-{stem}{suf}"))
 
-    dest = _init_bare(tmp_path / "dest_loose_pack" / ".git")
+    dest = init_bare(tmp_path / "dest_loose_pack" / ".git")
     copy_history(discover_repo(git_repo.path), sha2, dest)
     run_git(dest, "fsck", "--full", "--strict")
     assert run_git(dest, "cat-file", "-t", sha2).stdout.strip() == b"commit"
@@ -512,7 +498,7 @@ def test_copy_history_preserves_colliding_custom_pack_names_across_alternates(
     clone.git("repack", "-ldq")
     _rename_pack(clone_path / ".git" / "objects" / "pack", "alt-1-base")
 
-    dest = _init_bare(tmp_path / "dest_colliding" / ".git")
+    dest = init_bare(tmp_path / "dest_colliding" / ".git")
     copy_history(discover_repo(clone_path), head_sha, dest)
     run_git(dest, "fsck", "--full", "--strict")
     rev_out = run_git(dest, "rev-list", "--objects", head_sha).stdout
