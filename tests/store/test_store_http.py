@@ -22,7 +22,7 @@ from store_helpers import (
     upsert_bytes,
 )
 
-from agentkit._store_access import _core
+from agentkit._store_access import _core, _http
 from agentkit.store import (
     ArtifactOwnershipError,
     LocalStore,
@@ -770,3 +770,44 @@ def test_server_binds_and_serves_over_ipv6_loopback(tmp_path: Path) -> None:
         client = StoreClient(url, token)
         created = client.upload_file(b"ipv6 payload", content_type="text/plain")
         assert client.download_bytes(created.artifact_id) == b"ipv6 payload"
+
+
+def test_dual_stack_hostname_prefers_ipv4_and_ipv6_only_uses_ipv6(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_getaddrinfo = socket.getaddrinfo
+
+    def fake_getaddrinfo(
+        host: bytes | str | None,
+        port: bytes | str | int | None,
+        family: int = 0,
+        type: int = 0,
+        proto: int = 0,
+        flags: int = 0,
+    ):
+        if host == "localhost":
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 0, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
+            ]
+        if host == "ipv6-only.invalid":
+            return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 0, 0, 0))]
+        return real_getaddrinfo(host, port, family, type, proto, flags)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    assert _http._address_family("ipv6-only.invalid", 0) == socket.AF_INET6
+
+    tokens_path = tmp_path / "tokens.json"
+    token = issue_token(tokens_path, "alice")
+    server = serve(
+        data_dir=tmp_path / "data",
+        tokens_path=tokens_path,
+        host="localhost",
+        port=0,
+    )
+    assert server.address_family == socket.AF_INET
+    with serve_in_thread(server):
+        port = server.server_address[1]
+        client = StoreClient(f"http://127.0.0.1:{port}", token)
+        created = client.upload_file(b"ipv4 fallback", content_type="text/plain")
+        assert client.download_bytes(created.artifact_id) == b"ipv4 fallback"

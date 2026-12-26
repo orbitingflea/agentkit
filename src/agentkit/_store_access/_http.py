@@ -83,7 +83,12 @@ def _address_family(host: str, port: int) -> socket.AddressFamily:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror:
         return socket.AF_INET
-    return infos[0][0] if infos else socket.AF_INET
+    families = [info[0] for info in infos]
+    if socket.AF_INET in families:
+        return socket.AF_INET
+    if socket.AF_INET6 in families:
+        return socket.AF_INET6
+    return socket.AF_INET
 
 
 class TokenHTTPServer(ThreadingHTTPServer):
