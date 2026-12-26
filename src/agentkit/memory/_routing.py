@@ -26,7 +26,12 @@ from agentkit.memory._conflicts import (
     reconcile_cross_pool_conflict,
     resolve_redirect,
 )
-from agentkit.memory._ids import item_sort_key, validate_channel_slug, validate_item_id
+from agentkit.memory._ids import (
+    item_sort_key,
+    pool_for_item_id,
+    validate_channel_slug,
+    validate_item_id,
+)
 from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._locks import read_regular_bytes
 from agentkit.memory._store import (
@@ -360,19 +365,16 @@ def _load_routing_unlocked(
 ) -> RoutingSnapshot:
     loaded: dict[Pool, PoolRouting] = {}
     synced_ctx: PoolRouting | None = None
-    if layout.synced is not None:
-        if Pool.SYNCED in target_pools:
-            if (
-                not skip_uninitialized
-                or pool_store_toml_path(layout.synced, Pool.SYNCED).exists()
-            ):
-                synced_ctx = _load_pool_routing_unlocked(layout.synced, Pool.SYNCED)
-                loaded[Pool.SYNCED] = synced_ctx
-        else:
-            try:
-                synced_ctx = _load_pool_routing_unlocked(layout.synced, Pool.SYNCED)
-            except (ValidationError, OSError):
-                synced_ctx = None
+    if (
+        layout.synced is not None
+        and Pool.SYNCED in target_pools
+        and (
+            not skip_uninitialized
+            or pool_store_toml_path(layout.synced, Pool.SYNCED).exists()
+        )
+    ):
+        synced_ctx = _load_pool_routing_unlocked(layout.synced, Pool.SYNCED)
+        loaded[Pool.SYNCED] = synced_ctx
     if (
         layout.local is not None
         and Pool.LOCAL in target_pools
@@ -386,10 +388,19 @@ def _load_routing_unlocked(
     if not loaded:
         raise ValidationError("no initialized v3 memory pools found")
 
-    synced_item_set = set(synced_ctx.item_ids) if synced_ctx is not None else set()
-    synced_redir_map = (
-        {e.old_id: e for e in synced_ctx.redirects} if synced_ctx is not None else {}
+    local_conflicts = loaded[Pool.LOCAL].conflicts if Pool.LOCAL in loaded else ()
+    has_cross_pool_conflicts = any(
+        pool_for_item_id(rec.id_b) is Pool.SYNCED for rec in local_conflicts
     )
+    if (
+        layout.synced is not None
+        and Pool.SYNCED not in target_pools
+        and has_cross_pool_conflicts
+    ):
+        try:
+            synced_ctx = _load_pool_routing_unlocked(layout.synced, Pool.SYNCED)
+        except (ValidationError, OSError):
+            synced_ctx = None
 
     merged_channels: dict[str, MergedChannel] = {}
     all_slugs: set[str] = set()
@@ -428,8 +439,18 @@ def _load_routing_unlocked(
     all_conflicts: list[ConflictRecord] = []
     if Pool.SYNCED in loaded:
         all_conflicts.extend(loaded[Pool.SYNCED].conflicts)
-    if Pool.LOCAL in loaded:
-        for rec in loaded[Pool.LOCAL].conflicts:
+    if local_conflicts:
+        synced_item_set = (
+            set(synced_ctx.item_ids)
+            if has_cross_pool_conflicts and synced_ctx is not None
+            else set()
+        )
+        synced_redir_map = (
+            {e.old_id: e for e in synced_ctx.redirects}
+            if has_cross_pool_conflicts and synced_ctx is not None
+            else {}
+        )
+        for rec in local_conflicts:
             all_conflicts.append(
                 reconcile_cross_pool_conflict(
                     rec,
