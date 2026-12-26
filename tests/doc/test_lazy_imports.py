@@ -89,7 +89,7 @@ def test_unknown_export_is_a_static_error(tmp_path: Path) -> None:
 def test_local_commands_skip_unneeded_imports(tmp_path: Path, cmd: str) -> None:
     repo = tmp_path / "docs"
     init_repo(repo)
-    commit(repo, "index.md", "# Docs\n", "Add index")
+    commit(repo, "index.md", "", "Add index")
     config = tmp_path / "config.toml"
     config.write_text(f'[repos.docs]\npath = "{repo}"\n')
     _probe(
