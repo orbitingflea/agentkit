@@ -24,6 +24,8 @@ from agentkit.memory import (
 )
 from agentkit.memory._extract_io import commit_validated_pool_snapshot
 from agentkit.memory._git_commit import has_v3_git_changes
+from agentkit.memory._journal import build_journal_op, committed_tx_path
+from agentkit.memory._locks import atomic_write_json
 from tests.memory._support import append_a1, git, write_item
 
 S1 = "s-03k9ma10001"
@@ -457,3 +459,65 @@ def test_has_v3_git_changes_falls_back_on_git_error_or_symlink(
         warnings=warnings,
     )
     assert any("symlink" in w for w in warnings)
+
+    # Empty/corrupt .git inside an outer repo that ignores the pool must not walk up.
+    (repo / ".gitignore").write_text("nested/\n", encoding="utf-8")
+    _commit(repo, ".gitignore")
+    nested = repo / "nested"
+    init_v3_pool(nested, Pool.SYNCED)
+    (nested / ".git").mkdir()
+    assert has_v3_git_changes(nested)
+    nested_warnings: list[str] = []
+    commit_validated_pool_snapshot(
+        StoreLayout(synced=nested, local=None),
+        Pool.SYNCED,
+        state_dir=state,
+        warnings=nested_warnings,
+    )
+    assert any("inside another git repository" in w for w in nested_warnings)
+
+
+def test_commit_validated_pool_snapshot_replays_pending_journal_before_clean_skip(
+    repo: Path, tmp_path: Path
+) -> None:
+    state = tmp_path / "state"
+    init_v3_pool(repo, Pool.SYNCED)
+    _commit(repo, "v3")
+
+    # Simulate a crash after persisting committed.json but before applying to disk.
+    item_text = format_item(
+        S1,
+        "wal",
+        "Recovered.",
+        [SRC],
+        "Recovered body.",
+        as_of="2026-12-13",
+        recorded_at=TS,
+    ).encode("utf-8")
+    rel = f"v3/items/{S1}.md"
+    atomic_write_json(
+        committed_tx_path(state, Pool.SYNCED),
+        {
+            "pool": Pool.SYNCED.value,
+            "pool_root": str(repo.resolve()),
+            "ops": [
+                build_journal_op(
+                    rel, old_sha256=None, content=item_text, create_only=True
+                )
+            ],
+        },
+    )
+    assert not (repo / rel).exists()
+    assert not has_v3_git_changes(repo)
+
+    warnings: list[str] = []
+    commit_validated_pool_snapshot(
+        StoreLayout(synced=repo, local=None),
+        Pool.SYNCED,
+        state_dir=state,
+        warnings=warnings,
+    )
+    assert warnings == []
+    assert (repo / rel).is_file()
+    assert rel in _head(repo)
+    assert not committed_tx_path(state, Pool.SYNCED).exists()
