@@ -22,7 +22,7 @@ from support.wecom import (
 
 import agentkit.chat.wecom as wecom_mod
 from agentkit.chat._prompts import wecom_system_prompt
-from agentkit.chat._wecom_history import WeComHistoryTracker
+from agentkit.chat._wecom_history import ActiveWindow, WeComHistoryTracker
 from agentkit.chat._wecom_mcp import _fmt_beijing
 from agentkit.chat._wecom_wire import WeComHistoryPollConfig
 from agentkit.chat.wecom import WeComAdapter
@@ -479,9 +479,9 @@ def test_poll_leaves_a_waiting_mention_and_its_quote_to_the_worker(
     real_poll = WeComHistoryTracker.poll
 
     def spy_poll(
-        self: WeComHistoryTracker, chat_id: str, floor: int, store: Any
+        self: WeComHistoryTracker, chat_id: str, window: ActiveWindow, store: Any
     ) -> str | None:
-        thread_id = real_poll(self, chat_id, floor, store)
+        thread_id = real_poll(self, chat_id, window, store)
         if chat_id == "wr-b":
             polled_other.set()
         return thread_id

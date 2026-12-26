@@ -29,7 +29,12 @@ _R = TypeVar("_R")
 _DELIVERY_ERRS = (PartialDelivery, DeliveryUnknown)
 
 
+class DuplicateMessage(Exception):
+    """The caller required a new message but its external ID was already stored."""
+
+
 class ReceiveOpts(TypedDict, total=False):
+    require_new: bool
     ext_id: str
     reply_to_ext_id: str
     reply_fallback: str
@@ -202,6 +207,7 @@ class Outbox:
         check_opt_uint(floor, "adoption_floor")
         check_str(text, "text")
         _opt_str(r_hint, "reply_hint")
+        _bool(opts.get("require_new", False), "require_new")
         _bool(addr, "addressed")
         _bool(bp, "blocks_post")
         st, rep = self._store, self._port.supports_reply
@@ -249,6 +255,8 @@ class Outbox:
             with self._locks.acquire(thread_id), st.locked():
                 t = st.require(p, thread_id)
                 if ext_id and (dup := st.find_by_ext_id_any(p, thread_id, ext_id)):
+                    if opts.get("require_new"):
+                        raise DuplicateMessage(ext_id)
                     rid = dup.message.reply_to
                     got = (
                         st.get_message_with_ext_id(p, thread_id, rid)

@@ -1,0 +1,4 @@
+bazel-*
+user.bazelrc
+/out
+MODULE.bazel.lock

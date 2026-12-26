@@ -1,0 +1,49 @@
+#![targets("x86_64-linux")]
+#![total]
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum Outcome {
+    Stored,
+    Duplicate,
+    Failed,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub enum Action {
+    Skip,
+    AddLive,
+    PairHistory,
+    PairLive,
+    Addressed,
+    Passive,
+}
+
+pub fn callback(known: bool, polled: usize, outcome: Outcome) -> Action
+    ensures { result ≡ specs.callback known polled outcome }
+{
+    if known || outcome != Outcome::Stored {
+        return Action::Skip;
+    }
+    if polled > 0 { Action::PairHistory } else { Action::AddLive }
+}
+
+pub fn history(
+    stamp: usize, start: usize, end: usize, settled: usize,
+    seen: usize, total: usize, live: usize, outcome: Outcome,
+) -> Action
+    ensures { result ≡ specs.history stamp start end settled seen total live outcome }
+{
+    if stamp <= settled || seen >= total || outcome == Outcome::Failed {
+        return Action::Skip;
+    }
+    if live > 0 {
+        return Action::PairLive;
+    }
+    if start <= stamp && stamp <= end { Action::Addressed } else { Action::Passive }
+}
+
+pub fn settle(cursor: usize, stamp: usize, seen: usize, total: usize) -> usize
+    ensures { result ≡ specs.settle cursor stamp seen total }
+{
+    if seen >= total && stamp > cursor { stamp } else { cursor }
+}

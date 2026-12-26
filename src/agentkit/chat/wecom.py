@@ -252,6 +252,8 @@ class WeComAdapter:
             finally:
                 with self._seen_lock:
                     del self._in_flight[msg.msgid]
+                if self._history is not None:
+                    self._history.notify()
 
     def _deliver(self, router: Router, msg: InboundMessage) -> None:
         """Store `msg` and wake its thread; a repeat goes on where the last try failed."""
@@ -264,7 +266,9 @@ class WeComAdapter:
     def _store(self, router: Router, chattype: str, chat_id: str, title: str) -> Store:
         project = self.chat_project(chattype, chat_id)
 
-        def store(text: str, ext_id: str, addressed: bool) -> str:
+        def store(
+            text: str, ext_id: str, addressed: bool, *, require_new: bool = False
+        ) -> str:
             ingested = router.ingest_message(
                 project,
                 chat_id,
@@ -272,23 +276,25 @@ class WeComAdapter:
                 title=title,
                 ext_id=ext_id,
                 addressed=addressed,
+                require_new=require_new,
             )
             return ingested.thread.id
 
         return store
 
     def _poll_loop(self, history: WeComHistoryTracker) -> None:
-        while (due := history.wait_for_due_poll(self._stopped)) is not None:
+        def busy(chat_id: str) -> bool:
+            with self._seen_lock:
+                return chat_id in self._in_flight.values()
+
+        while (due := history.wait_for_due_poll(self._stopped, busy=busy)) is not None:
             router = self._router
             if router is None:
                 continue
-            chat_id, floor = due
-            with self._seen_lock:
-                if chat_id in self._in_flight.values():
-                    continue
+            chat_id, window = due
             try:
                 store = self._store(router, "group", chat_id, f"group {chat_id}")
-                thread_id = history.poll(chat_id, floor, store)
+                thread_id = history.poll(chat_id, window, store)
                 if thread_id is not None:
                     router.wake(thread_id)
             except Exception:
@@ -314,6 +320,15 @@ class WeComAdapter:
         title = f"group {msg.chatid}" if msg.chattype == "group" else f"dm {msg.userid}"
         store = self._store(router, msg.chattype, msg.chatid, title)
         if msg.chattype == "group" and self._history is not None:
+            project = self.chat_project(msg.chattype, msg.chatid)
+
+            def known(ext_id: str) -> bool:
+                thread = router.core.find_thread_by_key(project, msg.chatid)
+                if thread is None:
+                    return False
+                log = router.core.thread_log(project, thread.id)
+                return any(entry.ext_id == ext_id for entry in log.entries)
+
             return self._history.receive(
                 msg.chatid,
                 msg.msgtype,
@@ -321,6 +336,7 @@ class WeComAdapter:
                 msg.create_time,
                 text=text,
                 ext_id=msg.msgid,
+                known=known,
                 store=store,
             )
         return store(text, msg.msgid, True)
