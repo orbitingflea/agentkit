@@ -27,6 +27,7 @@ from support.t3_server import (
 
 import agentkit.chat._t3_client as t3_client_mod
 from agentkit.chat import MockAdapter, MockRuntime
+from agentkit.chat._router_engine import DeliveryEngine
 from agentkit.chat.t3code import T3FailureWatcher
 
 
@@ -161,17 +162,17 @@ def test_watcher_does_not_advance_sequence_when_thread_apply_raises(
     adapter = RecordingAdapter()
     with chat(tmp_path, adapter, MockRuntime()) as (_, router):
         router.on_message("p1", "k1", "hi")
-        real_subs = router.subscriptions_for
+        real_rows = DeliveryEngine.rows
         fail_once = True
 
-        def flaky_subs(session_id: str) -> Any:
+        def flaky_rows(self: DeliveryEngine, kind: str, name: str) -> Any:
             nonlocal fail_once
-            if session_id == "sess-1" and fail_once:
+            if kind == "session" and name == "sess-1" and fail_once:
                 fail_once = False
                 raise OSError("transient read error")
-            return real_subs(session_id)
+            return real_rows(self, kind, name)
 
-        monkeypatch.setattr(router, "subscriptions_for", flaky_subs)
+        monkeypatch.setattr(DeliveryEngine, "rows", flaky_rows)
         with T3FailureWatcher(
             router, make_t3_runtime(fake), settle_delay=0.0, reconnect_delays=(0.0,)
         ):

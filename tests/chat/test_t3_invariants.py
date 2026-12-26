@@ -32,6 +32,7 @@ from agentkit.chat import (
 )
 from agentkit.chat._attachments import open_regular_file_fd
 from agentkit.chat._ipc import IPCServer
+from agentkit.chat._router_engine import DeliveryEngine
 from agentkit.chat.t3code import T3FailureWatcher, T3Runtime
 
 
@@ -147,19 +148,19 @@ def test_watcher_fire_due_isolates_subscription_lookup_errors(
     with chat(tmp_path, adapter, MockRuntime()) as (_, router):
         for key in ("k1", "k2"):
             router.on_message("p1", key, "hi")
-        real_subs = router.subscriptions_for
+        real_rows = DeliveryEngine.rows
         calls = 0
 
-        def flaky_subs(session_id: str) -> Any:
+        def flaky_rows(self: DeliveryEngine, kind: str, name: str) -> Any:
             nonlocal calls
-            if session_id == "sess-1":
+            if kind == "session" and name == "sess-1":
                 calls += 1
                 # First call is during _reconcile (succeeds); second is _fire_due (fails).
                 if calls == 2:
                     raise ValueError("corrupt subscriptions.json")
-            return real_subs(session_id)
+            return real_rows(self, kind, name)
 
-        monkeypatch.setattr(router, "subscriptions_for", flaky_subs)
+        monkeypatch.setattr(DeliveryEngine, "rows", flaky_rows)
         with T3FailureWatcher(
             router, make_t3_runtime(fake), settle_delay=0.05, reconnect_delays=(0.0,)
         ):
@@ -234,17 +235,17 @@ def test_watcher_early_seed_failure_reseeds_without_spamming_stale_failures(
     with chat(tmp_path, adapter, MockRuntime()) as (_, router):
         for key in ("k1", "k2", "k3"):
             router.on_message("p1", key, "hi")
-        real_subs = router.subscriptions_for
+        real_rows = DeliveryEngine.rows
         fail_once = True
 
-        def flaky_seed_subs(session_id: str) -> Any:
+        def flaky_seed_rows(self: DeliveryEngine, kind: str, name: str) -> Any:
             nonlocal fail_once
-            if session_id == "sess-2" and fail_once:
+            if kind == "session" and name == "sess-2" and fail_once:
                 fail_once = False
                 raise OSError("transient read error during seed")
-            return real_subs(session_id)
+            return real_rows(self, kind, name)
 
-        monkeypatch.setattr(router, "subscriptions_for", flaky_seed_subs)
+        monkeypatch.setattr(DeliveryEngine, "rows", flaky_seed_rows)
         with T3FailureWatcher(
             router, make_t3_runtime(fake), settle_delay=0.0, reconnect_delays=(0.0,)
         ):
@@ -271,3 +272,115 @@ def test_watcher_early_seed_failure_reseeds_without_spamming_stale_failures(
                 )
             )
             assert notices_of(adapter, 1) == [("k3", FAILED_NOTICE)]
+
+
+def test_watcher_failure_burst_skips_thread_log_reads_and_preserves_sub_gen(
+    fake: FakeT3,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = RecordingAdapter()
+    with chat(tmp_path, adapter, MockRuntime()) as (core, router):
+        for key in ("k1", "k2", "k3"):
+            router.on_message("p1", key, "hi")
+
+        log_reads: list[tuple[str, str]] = []
+        subs_for_calls: list[str] = []
+        real_thread_log = core.thread_log
+        real_subs_for = router.subscriptions_for
+        real_rows = DeliveryEngine.rows
+        fail_burst_once = False
+
+        def spy_thread_log(project: str, thread_id: str) -> Any:
+            log_reads.append((project, thread_id))
+            return real_thread_log(project, thread_id)
+
+        def spy_subs_for(session_id: str) -> Any:
+            subs_for_calls.append(session_id)
+            return real_subs_for(session_id)
+
+        def flaky_rows(self: DeliveryEngine, kind: str, name: str) -> Any:
+            nonlocal fail_burst_once
+            if fail_burst_once and kind == "session" and name == "sess-2":
+                fail_burst_once = False
+                raise OSError("transient membership read error")
+            return real_rows(self, kind, name)
+
+        monkeypatch.setattr(core, "thread_log", spy_thread_log)
+        monkeypatch.setattr(router, "subscriptions_for", spy_subs_for)
+        monkeypatch.setattr(DeliveryEngine, "rows", flaky_rows)
+
+        with T3FailureWatcher(
+            router, make_t3_runtime(fake), settle_delay=0.0, reconnect_delays=(0.0,)
+        ):
+            fake.wait_for(lambda: len(fake.shell_payloads) == 1)
+            # Initial seed snapshot with usage_limit on sess-1 must not read .jsonl logs.
+            fake.shell_send(
+                shell_snapshot(
+                    10,
+                    shell_thread("sess-1", run="r0", lastErrorClass="usage_limit"),
+                ),
+                SYNCED,
+            )
+            assert log_reads == []
+            assert subs_for_calls == []
+
+            # A transient membership error during a failure-burst snapshot must propagate,
+            # reconnect without advancing sequence, and perform zero log reads.
+            fail_burst_once = True
+            burst = shell_snapshot(
+                20,
+                shell_thread("sess-1", run="r0", lastErrorClass="usage_limit"),
+                shell_thread("sess-2", run="r2", lastError="boom-2"),
+                shell_thread("sess-3", run="r3", lastError="boom-3"),
+            )
+            fake.shell_send(burst, ack=False)
+            fake.wait_for(lambda: len(fake.shell_payloads) == 2)
+            assert fake.shell_payloads[1] == {
+                **SHELL_BASE_PAYLOAD,
+                "afterSequence": 10,
+            }
+
+            # Replayed failure-burst snapshot delivers sess-2/3 with zero log reads while
+            # keeping sess-1's seeded usage_limit suppression armed at its initial sub_gen.
+            fake.shell_send(burst, SYNCED)
+            assert sorted(notices_of(adapter, 2)) == [
+                ("k2", FAILED_NOTICE),
+                ("k3", FAILED_NOTICE),
+            ]
+            assert log_reads == []
+            assert subs_for_calls == []
+
+            # Consecutive usage_limit at the same sub_gen stays suppressed; sentinel proves it.
+            fake.shell_send(
+                shell_updated(
+                    shell_thread("sess-1", run="r4", lastErrorClass="usage_limit"), 21
+                ),
+                shell_updated(
+                    shell_thread("sess-2", run="r5", lastError="sentinel"), 22
+                ),
+            )
+            after_sentinel = notices_of(adapter, 3)
+            assert len(after_sentinel) == 3
+            assert after_sentinel[-1] == ("k2", FAILED_NOTICE)
+            assert log_reads == []
+            assert subs_for_calls == []
+
+            # Bump sess-1's sub_gen on k1; a live thread.updated usage_limit now notifies
+            # only because _subscribed_rows returns the new sub_gen (pruning the old entry).
+            assert router.unsubscribe("sess-1", "k1", channel="p1") is True
+            router.subscribe("sess-1", "k1", channel="p1")
+            assert router.snapshot().active_sessions == frozenset()
+            log_reads.clear()
+            subs_for_calls.clear()
+
+            fake.shell_send(
+                shell_updated(
+                    shell_thread("sess-1", run="r6", lastErrorClass="usage_limit"), 23
+                )
+            )
+            after_resub = notices_of(adapter, 4)
+            assert len(after_resub) == 4
+            assert after_resub[-1] == ("k1", USAGE_NOTICE)
+            assert log_reads == []
+            assert subs_for_calls == []
