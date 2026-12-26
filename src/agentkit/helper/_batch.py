@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,6 +40,15 @@ def _clear_delivered(state: State) -> None:
     state["delivered_for"] = []
 
 
+def _drop_delivered_for_plugins(state: State, plugins: Iterable[str]) -> None:
+    prefixes = tuple(f"{name}:" for name in plugins)
+    if not prefixes or not state["delivered"]:
+        return
+    state["delivered"] = [r for r in state["delivered"] if not r.startswith(prefixes)]
+    if not state["delivered"]:
+        state["delivered_for"] = []
+
+
 def deliver_post(
     post: Post,
     key: str,
@@ -54,7 +63,7 @@ def deliver_post(
     """Deliver one post with cooldown, receipt dedup, state save, and callback."""
     cooldown_s = _deliver.valid_cooldown_s(getattr(post, "cooldown_s", 0.0), key, log)
     now = time.time()
-    receipt_key = key if post.key else f"{key.removesuffix(':')}:#{ordinal}"
+    receipt_key = _reply.format_receipt_key(key, post.key, ordinal)
     delivered = state.setdefault("delivered", [])
     if receipt_key in delivered or (
         post.key and now - state["posted"].get(key, 0.0) < cooldown_s
@@ -69,12 +78,14 @@ def deliver_post(
         fn()
 
 
-def _drop_talk(state: State) -> None:
+def _drop_talk(state: State, *, reset_line: bool = True) -> None:
     state["talk"] = None
-    state["mark"]["line"] = 0
+    if reset_line:
+        state["mark"]["line"] = 0
     if (pt := state.get("partial_turn")) is not None:
         pt["talk"] = None
-        pt["seen"] = None
+        if reset_line:
+            pt["seen"] = None
 
 
 def _retain_state(
@@ -87,10 +98,11 @@ def _retain_state(
     log: logging.Logger,
     *,
     drop_talk: bool = False,
+    reset_line: bool = True,
 ) -> bool:
     log.warning("retain batch for %s: %s", root.helper, reason)
     if drop_talk:
-        _drop_talk(state)
+        _drop_talk(state, reset_line=reset_line)
     finish_now = time.time()
     first_fail = state["first_fail"]
     remaining: list[Path] = []
@@ -100,6 +112,9 @@ def _retain_state(
             log.warning("dead-letter %s: reason=expired_ttl", f)
             try:
                 f.rename(f.with_suffix(".dead"))
+            except FileNotFoundError:
+                first_fail.pop(f.name, None)
+                state["crashes"].pop(f.name, None)
             except OSError:
                 log.warning("dead-letter rename failed for %s; retaining", f)
                 remaining.append(f)
@@ -187,6 +202,10 @@ class Batch:
 
     def delivered_receipts(self, name: str) -> tuple[str, ...]:
         return _reply.delivered_receipts_for(self._state, name)
+
+    @property
+    def _is_scheduled_stateful(self) -> bool:
+        return "work_tokens" in self.helper and self.helper.get("stateless") is not True
 
     @property
     def talk(self) -> Talk | None:
@@ -292,7 +311,9 @@ class Batch:
             state["handled_tx"] = checkpoint
         if ran_at is not None:
             state["partial_turn"] = PartialTurn(
-                ran_at=ran_at, talk=talk, seen=checkpoint if talk else None
+                ran_at=ran_at,
+                talk=talk,
+                seen=checkpoint if (talk or self._is_scheduled_stateful) else None,
             )
         try:
             after = settle_round(
@@ -401,6 +422,7 @@ class Batch:
             clear_crashes,
             self.log,
             drop_talk=drop_talk,
+            reset_line=not self._is_scheduled_stateful,
         )
 
     def _save_bookmark(
@@ -426,12 +448,16 @@ class Batch:
                 mark["size_session"] = self.events[-1]["session_id"]
             else:
                 mark.pop("size_session", None)
-            if talk is None:
+            if (not self._is_scheduled_stateful or not self.bound) and talk is None:
                 mark["line"] = 0
             elif ran_at is not None:
                 mark["line"] = snap.source.end_seq
             elif pt is not None:
-                mark["line"] = snap.source.end_seq if pt["seen"] == checkpoint else 0
+                mark["line"] = (
+                    snap.source.end_seq
+                    if pt["seen"] == checkpoint
+                    else (snap.mark_seen if self._is_scheduled_stateful else 0)
+                )
             else:
                 mark["line"] = snap.mark_seen
         return _finish_files(self.root, state, self.files, clears_queue=clears_queue)
@@ -459,20 +485,32 @@ def admit(
         state["delivered_for"] = list(dict.fromkeys([*prev_for, *fnames]))
     elif state["delivered"] or prev_for:
         _clear_delivered(state)
+    helpers = conf.get("helper")
+    h = helpers.get(root.helper) if isinstance(helpers, Mapping) else None
+    scheduled_stateful = (
+        isinstance(h, Mapping) and "work_tokens" in h and h.get("stateless") is not True
+    )
     prepare_partial(state, fset)
     if prior_crash:
-        _drop_talk(state)
+        _drop_talk(state, reset_line=not scheduled_stateful)
 
     state["crashes"] = {f.name: old_crashes.get(f.name, 0) + 1 for f in files}
     root.save(state)
 
     def _early_retain(reason: str) -> bool:
-        return _retain_state(root, state, old_crashes, files, reason, False, log)
+        return _retain_state(
+            root,
+            state,
+            old_crashes,
+            files,
+            reason,
+            False,
+            log,
+            reset_line=not scheduled_stateful,
+        )
 
     if lease.error is not None:
         return _early_retain(lease.error)
-    helpers = conf.get("helper")
-    h = helpers.get(root.helper) if isinstance(helpers, Mapping) else None
     if not isinstance(h, Mapping) or not h:
         return _early_retain(f"missing helper {root.helper}")
     try:
@@ -517,6 +555,7 @@ def admit(
 
     end, old_end = snap.checkpoint() if snap else None, state.get("handled_tx")
     if snap and scheduled and not snap.source.continued and end != old_end:
+        _drop_delivered_for_plugins(state, state.get("handled_plugins", ()))
         state["talk"] = None
         clear_partial(state)
     hp = state.get("handled_plugins", [])
@@ -526,6 +565,8 @@ def admit(
         old = RoundBatch(state.get("handled_for", []), json_text(old_end))
         try:
             if not round_covers(old, RoundBatch(fnames, json_text(end))):
+                _drop_delivered_for_plugins(state, hp)
+                clear_partial(state)
                 hp = []
         except SessionViewError as exc:
             return _early_retain(f"no bookmark rule: {exc}")

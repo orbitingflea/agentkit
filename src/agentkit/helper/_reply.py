@@ -39,6 +39,16 @@ class _SubRecord:
 _RECENT_RECEIPTS_LIMIT = 32
 
 
+def format_receipt_key(key: str, post_key: str, ordinal: int) -> str:
+    """Encode a per-post receipt key so keyed `#...` keys never collide with ordinals."""
+    if post_key:
+        if post_key.startswith("#"):
+            prefix = key.removesuffix(post_key)
+            return f"{prefix}#{post_key}"
+        return key
+    return f"{key.removesuffix(':')}:#{ordinal}"
+
+
 def delivered_receipts_for(state: State, plugin_name: str) -> tuple[str, ...]:
     pfx = f"{plugin_name}:"
     posted = sorted(
@@ -50,13 +60,19 @@ def delivered_receipts_for(state: State, plugin_name: str) -> tuple[str, ...]:
         key=lambda kv: kv[1],
     )
     recent = [k for k, _ in posted[-_RECENT_RECEIPTS_LIMIT:]]
-    delivered = [
-        suffix
-        for k in state.get("delivered", ())
-        if k.startswith(pfx)
-        and (suffix := k[len(pfx) :])
-        and not (suffix.startswith("#") and suffix[1:].isdigit())
-    ]
+    delivered: list[str] = []
+    for k in state.get("delivered", ()):
+        if not k.startswith(pfx):
+            continue
+        suffix = k[len(pfx) :]
+        if not suffix:
+            continue
+        if suffix.startswith("##"):
+            delivered.append(suffix[1:])
+        elif suffix.startswith("#") and suffix[1:].isdigit():
+            continue
+        else:
+            delivered.append(suffix)
     return tuple(dict.fromkeys((*recent, *delivered)))
 
 

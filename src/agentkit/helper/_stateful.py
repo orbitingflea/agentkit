@@ -62,8 +62,8 @@ def run_stateful(b: Batch) -> bool:
 
     cur = None
     if b.transcript:
-        fresh = b.transcript.read_from if "work_tokens" in b.helper else 0
-        cur = b.cursor(b.transcript.mark_seen if tk else fresh)
+        seen_line = b.transcript.mark_seen if (tk or "work_tokens" in b.helper) else 0
+        cur = b.cursor(seen_line)
 
     active = b.collect_active(cur)
     if not active:

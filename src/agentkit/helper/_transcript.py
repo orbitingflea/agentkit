@@ -86,14 +86,13 @@ def read_snapshot(
     seen = mark.get("line", 0)
     context_after = None
     if not helper.get("stateless"):
-        if limit is None:
-            from agentkit.agent import DEFAULT_TAIL_MAX_ITEMS
+        from agentkit.agent import DEFAULT_TAIL_MAX_ITEMS
 
-            context_after = max(
-                0, mark.get("committed_line", 0) - DEFAULT_TAIL_MAX_ITEMS
-            )
-        elif seen:
-            context_after = seen
+        committed = mark.get("committed_line", 0)
+        if limit is None:
+            context_after = max(0, committed - DEFAULT_TAIL_MAX_ITEMS)
+        elif cursor is not None and seen < committed:
+            context_after = max(seen, committed - DEFAULT_TAIL_MAX_ITEMS)
     path = event.get("transcript_path")
     try:
         size = Path(path).stat().st_size if path else 0

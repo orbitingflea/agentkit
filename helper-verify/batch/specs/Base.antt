@@ -1,0 +1,87 @@
+from RattleGenerated.Prelude use
+    Bool, None, Option, Some, cond, eqb, false, ltb, leb, true, ℕ, ◌+◌, ◌-◌
+from Rattle.batch.types use
+    Admit, DecodedReceipt, DeliverAction, EncodedReceipt, FinishPlan, Keyed, KeylessOrdinal,
+    QuarantineDead, SaveAndClearReceipts, SaveKeepReceiptsThenUnlink, ScanAction, SendAndRecord,
+    SkipDuplicate
+
+abbrev pub encode_receipt_spec : Bool → ℕ → ℕ → EncodedReceipt
+encode_receipt_spec is_keyed leading_hashes body =
+  cond is_keyed
+    (cond (eqb leading_hashes 0)
+      (record { hash_depth = 0; body = body })
+      (record { hash_depth = leading_hashes + 1; body = body }))
+    (record { hash_depth = 1; body = body })
+
+abbrev pub decode_receipt_spec : EncodedReceipt → DecodedReceipt
+decode_receipt_spec encoded =
+  cond (eqb encoded.hash_depth 0)
+    (Keyed 0 encoded.body)
+    (cond (eqb encoded.hash_depth 1)
+      KeylessOrdinal
+      (Keyed (encoded.hash_depth - 1) encoded.body))
+
+abbrev pub admit_keep_receipt_spec : Bool → Bool → Bool → Bool
+admit_keep_receipt_spec overlap_files round_covers plugin_was_handled =
+  cond overlap_files
+    (cond round_covers true (cond plugin_was_handled false true))
+    false
+
+abbrev pub admit_keep_handled_spec : Bool → Bool → Bool
+admit_keep_handled_spec overlap_files round_covers =
+  cond overlap_files round_covers false
+
+abbrev pub deliver_decision_spec : Bool → DeliverAction
+deliver_decision_spec already_delivered =
+  cond already_delivered SkipDuplicate SendAndRecord
+
+abbrev pub snapshot_mark_seen_spec : ℕ → ℕ → ℕ
+snapshot_mark_seen_spec saved_line read_from =
+  cond (leb saved_line read_from) saved_line read_from
+
+abbrev pub stateful_cursor_seen_spec : Bool → Bool → ℕ → ℕ → ℕ
+stateful_cursor_seen_spec scheduled has_talk mark_seen _ =
+  cond has_talk mark_seen (cond scheduled mark_seen 0)
+
+abbrev pub transcript_context_after_spec : Bool → Bool → ℕ → ℕ → Option ℕ
+transcript_context_after_spec scheduled has_cursor saved_line committed_line =
+  cond scheduled
+    (cond has_cursor (cond (ltb saved_line committed_line) (Some saved_line) None) None)
+    (Some 0)
+
+abbrev pub drop_talk_line_spec : Bool → ℕ → ℕ
+drop_talk_line_spec scheduled_stateful saved_line =
+  cond scheduled_stateful saved_line 0
+
+abbrev pub next_partial_seen_spec : Bool → Bool → ℕ → Option ℕ
+next_partial_seen_spec scheduled_stateful next_has_talk end_seq =
+  cond next_has_talk (Some end_seq) (cond scheduled_stateful (Some end_seq) None)
+
+abbrev pub save_bookmark_line_spec : Bool → Bool → Bool → Option ℕ → ℕ → ℕ → ℕ
+save_bookmark_line_spec scheduled_stateful next_has_talk ran_turn partial_seen end_seq mark_seen =
+  cond scheduled_stateful
+    (cond ran_turn end_seq
+      (elim partial_seen [
+        | None ↦ mark_seen
+        | Some pt_end ↦ cond (eqb pt_end end_seq) end_seq mark_seen
+      ]))
+    (cond next_has_talk
+      (cond ran_turn end_seq
+        (elim partial_seen [
+          | None ↦ mark_seen
+          | Some pt_end ↦ cond (eqb pt_end end_seq) end_seq 0
+        ]))
+      0)
+
+abbrev pub scan_action_spec : ℕ → ℕ → ScanAction
+scan_action_spec crashes max_tries =
+  cond (leb max_tries crashes) QuarantineDead Admit
+
+abbrev pub admit_crash_count_spec : ℕ → ℕ
+admit_crash_count_spec old_crashes = old_crashes + 1
+
+abbrev pub two_phase_finish_spec : Bool → Bool → FinishPlan
+two_phase_finish_spec has_delivered clears_queue =
+  cond clears_queue
+    (cond has_delivered SaveKeepReceiptsThenUnlink SaveAndClearReceipts)
+    SaveAndClearReceipts
