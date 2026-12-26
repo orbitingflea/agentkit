@@ -8,7 +8,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
@@ -136,7 +136,12 @@ def _parse_jsonl_line(raw: bytes) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
-def iter_jsonl(path: Path, *, reverse: bool = False) -> Iterator[dict[str, Any]]:
+def iter_jsonl(
+    path: Path,
+    *,
+    reverse: bool = False,
+    raw_filter: Callable[[bytes], bool] | None = None,
+) -> Iterator[dict[str, Any]]:
     """Yield the JSON objects of a JSONL file, without its unreadable lines."""
     if path.is_symlink() or not path.exists():
         return
@@ -144,8 +149,13 @@ def iter_jsonl(path: Path, *, reverse: bool = False) -> Iterator[dict[str, Any]]
         if handle is None:
             return
         lines = _reversed_lines(handle) if reverse else handle
+        if raw_filter is None:
+            for raw in lines:
+                if (row := _parse_jsonl_line(raw)) is not None:
+                    yield row
+            return
         for raw in lines:
-            if (row := _parse_jsonl_line(raw)) is not None:
+            if raw_filter(raw) and (row := _parse_jsonl_line(raw)) is not None:
                 yield row
 
 
