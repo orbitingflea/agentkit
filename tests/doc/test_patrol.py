@@ -250,7 +250,7 @@ def test_patrol_refresh_folder_rejects_ignored_and_empty_folders(
         run_patrol_refresh(cfg, state, folder="docs/drafts", dry_run=True)
     with pytest.raises(DocError, match="no in-scope Markdown pages"):
         run_patrol_refresh(cfg, state, folder="docs/empty", dry_run=True)
-    with pytest.raises(DocError, match="no in-scope Markdown pages"):
+    with pytest.raises(DocError, match="is ignored"):
         run_patrol_refresh(cfg, state, folder="docs/md_only", dry_run=True)
 
 

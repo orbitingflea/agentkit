@@ -15,6 +15,7 @@ from agentkit.doc._state import DocState, RepoState, normalize_folder, parse_iso
 
 _MAX_COMMIT_LIST = 50
 _MAX_UNTRACKED_BYTES = 131_072
+_FOLDER_PROBES = ("a.md", "Z9.md", "0.md")
 _GIT_ENV_STRIP = frozenset(
     {
         "GIT_DIR",
@@ -76,13 +77,15 @@ def _run_git(
     *,
     check: bool = True,
     extra_env: Mapping[str, str] | None = None,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = _git_env()
     if extra_env:
         env.update(extra_env)
     proc = subprocess.run(
         ["git", "-C", str(repo_path), *args],
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if input_text is None else None,
+        input=input_text,
         env=env,
         capture_output=True,
         text=True,
@@ -286,28 +289,33 @@ def _resolve_folder(root: Path, folder: str) -> str:
 def _is_folder_ignored(
     root: Path, resolved: str, pathspec: tuple[str, ...], has_ignore: bool
 ) -> bool:
-    if resolved != ".":
-        proc = _run_git(root, ["check-ignore", "-q", "--", f"{resolved}/"], check=False)
-        if proc.returncode == 0:
-            return True
-        if proc.returncode != 1:
-            detail = (
-                proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
-            )
-            raise DocError(f"git check-ignore failed in {root}: {detail}")
+    probes = tuple(
+        name if resolved == "." else f"{resolved}/{name}" for name in _FOLDER_PROBES
+    )
+    proc = _run_git(
+        root,
+        ["check-ignore", "-z", "--stdin"],
+        check=False,
+        input_text="\0".join(probes) + "\0",
+    )
+    if proc.returncode not in (0, 1):
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        raise DocError(f"git check-ignore failed in {root}: {detail}")
+    git_ignored = {p for p in proc.stdout.split("\0") if p}
+    surviving = [p for p in probes if p not in git_ignored]
+    if not surviving:
+        return True
     if not has_ignore:
         return False
     empty_blob = _run_git(
         root, ["hash-object", "-t", "blob", "/dev/null"]
     ).stdout.strip()
-    probe = "agentkit-probe" if resolved == "." else f"{resolved}/agentkit-probe"
+    update_args = ["update-index", "--add"]
+    for probe in surviving:
+        update_args.extend(["--cacheinfo", "100644", empty_blob, probe])
     with tempfile.TemporaryDirectory() as tmp_dir:
         index_env = {"GIT_INDEX_FILE": str(Path(tmp_dir) / "index")}
-        _run_git(
-            root,
-            ["update-index", "--add", "--cacheinfo", "100644", empty_blob, probe],
-            extra_env=index_env,
-        )
+        _run_git(root, update_args, extra_env=index_env)
         out = _run_git(
             root,
             ["ls-files", "-z", "--cached", *pathspec],
