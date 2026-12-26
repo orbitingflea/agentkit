@@ -127,3 +127,62 @@ def test_any_text_can_be_an_owner_or_a_content_type(tmp_path: Path) -> None:
     assert (changed.owner, changed.content_type) == (owner, "text/plain\n\t")
     with pytest.raises(ArtifactOwnershipError):
         store.verify_artifact_owner(first.artifact_id, "alice")
+
+
+def test_commit_interrupt_keeps_committed_blob_and_cleans_uncommitted_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalStore(tmp_path / "data")
+    real_connect = sqlite3.connect
+
+    class InterruptAfterCommit(sqlite3.Connection):
+        def commit(self) -> None:
+            super().commit()
+            raise KeyboardInterrupt
+
+    class InterruptBeforeCommit(sqlite3.Connection):
+        def commit(self) -> None:
+            raise KeyboardInterrupt
+
+    class RollbackOnCommitError(sqlite3.Connection):
+        def commit(self) -> None:
+            self.rollback()
+            raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(
+        "sqlite3.connect",
+        lambda *args, **kwargs: real_connect(
+            *args, factory=InterruptAfterCommit, **kwargs
+        ),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        _upsert(store, "alice", b"committed payload", ["n:committed"])
+    committed = store.get_artifact_by_alias("n:committed")
+    assert committed is not None
+    assert store.blob_path(committed.sha256).read_bytes() == b"committed payload"
+    opened = store.open_artifact(committed.artifact_id)
+    assert opened is not None
+    with opened[1] as handle:
+        assert handle.read() == b"committed payload"
+
+    monkeypatch.setattr(
+        "sqlite3.connect",
+        lambda *args, **kwargs: real_connect(
+            *args, factory=InterruptBeforeCommit, **kwargs
+        ),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        _upsert(store, "alice", b"rolled back payload", ["n:uncommitted"])
+    assert store.get_artifact_by_alias("n:uncommitted") is None
+    assert [path.name for path in store.blobs_dir.glob("*/*")] == [committed.sha256]
+
+    monkeypatch.setattr(
+        "sqlite3.connect",
+        lambda *args, **kwargs: real_connect(
+            *args, factory=RollbackOnCommitError, **kwargs
+        ),
+    )
+    with pytest.raises(sqlite3.OperationalError, match="disk is full"):
+        _upsert(store, "alice", b"auto rolled back payload", ["n:auto-rolled-back"])
+    assert store.get_artifact_by_alias("n:auto-rolled-back") is None
+    assert [path.name for path in store.blobs_dir.glob("*/*")] == [committed.sha256]

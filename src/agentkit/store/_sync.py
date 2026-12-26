@@ -38,6 +38,7 @@ class _Steps:
         self._readback = work / "readback"
         self._fresh_cache = work / "restic-cache"
         self._store_lock = store_lock
+        self._archived: set[str] = set()
         self.held = contextlib.ExitStack()
         self.workspace = contextlib.ExitStack()
         self.result: SyncResult | None = None
@@ -52,7 +53,7 @@ class _Steps:
             case ["hash", *names]:
                 return ["hashed", *_hashes(self._snapshot, names)]
             case ["back_up"]:
-                self._archive.backup(self._snapshot)
+                self._archived.update(self._archive.backup(self._snapshot))
                 return ["backed_up"]
             case ["survey"]:
                 return self._survey()
@@ -81,7 +82,7 @@ class _Steps:
         shutil.rmtree(self._work, ignore_errors=True)
         self._work.mkdir()
         self.workspace.callback(shutil.rmtree, self._work, ignore_errors=True)
-        archived = self._archive.list_blobs()
+        self._archived = set(self._archive.list_blobs())
         self.held.enter_context(self._store_lock())
         self._snapshot.mkdir()
         with (
@@ -92,7 +93,7 @@ class _Steps:
             rows = copy.execute("SELECT DISTINCT sha256 FROM artifacts").fetchall()
         report = ["captured"]
         for (sha256,) in rows:
-            report += (sha256, _flag(sha256 in archived))
+            report += (sha256, _flag(sha256 in self._archived))
         return report
 
     def _link(self, names: list[str]) -> list[str]:
@@ -107,7 +108,6 @@ class _Steps:
         return ["linked"]
 
     def _survey(self) -> list[str]:
-        archived = self._archive.snapshot_by_blob
         report = ["surveyed"]
         for path in sorted(self._data_dir.glob("blobs/*/*")):
             with contextlib.suppress(FileNotFoundError):
@@ -116,7 +116,7 @@ class _Steps:
                     path.name,
                     str(stat.st_size),
                     str(max(0, stat.st_mtime_ns)),
-                    _flag(path.name in archived),
+                    _flag(path.name in self._archived),
                 )
         return report
 

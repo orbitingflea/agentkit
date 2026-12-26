@@ -24,6 +24,7 @@ from agentkit.store import (
     StoreClient,
     StoreError,
     StoreHttpError,
+    StoreValidationError,
     SyncResult,
     issue_token,
     serve,
@@ -735,3 +736,150 @@ def test_startup_and_sync_skip_active_export_without_blocking(
         export_gen.close()
 
     assert list(store.tmp_dir.glob(".export-*")) == []
+
+
+def test_export_rechecks_batch_budget_after_concurrent_replacement(
+    tmp_path: Path,
+) -> None:
+    store = LocalStore(tmp_path / "data")
+    expected: dict[str, bytes] = {}
+    aliases: dict[str, str] = {}
+
+    def put(alias: str, data: bytes) -> None:
+        _put_bytes(store, alias, data)
+        artifact = store.get_artifact_by_alias(alias)
+        assert artifact is not None
+        expected[artifact.artifact_id] = data
+        aliases[artifact.artifact_id] = alias
+
+    for idx in range(4):
+        put(f"test:{idx}", bytes([idx]) * 40)
+
+    exported: dict[str, bytes] = {}
+    batch_totals: list[int] = []
+    for batch in store.export(batch_bytes=100):
+        files = list(batch.iterdir())
+        batch_totals.append(sum(path.stat().st_size for path in files))
+        for path in files:
+            exported[path.name] = path.read_bytes()
+        if len(batch_totals) == 1:
+            for artifact_id in sorted(expected.keys() - exported.keys()):
+                put(aliases[artifact_id], b"x" * 70)
+
+    assert exported == expected
+    assert batch_totals == [80, 70, 70]
+
+
+def test_sync_keeps_backed_up_blobs_evictable_under_concurrent_list_blobs(
+    tmp_path: Path, repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalStore(tmp_path / "data", cold_archive=repo.archive)
+    sha = _put_bytes(store, "test:race", b"payload")
+    real_run = repo.archive._run
+    real_backup = repo.archive.backup
+    stale_snapshot_fetched = threading.Event()
+    backup_done = threading.Event()
+    first_snapshots_done = False
+
+    def gated_run(*args: str, **kwargs):
+        nonlocal first_snapshots_done
+        result = real_run(*args, **kwargs)
+        if args and args[0] == "snapshots":
+            if first_snapshots_done:
+                stale_snapshot_fetched.set()
+                assert backup_done.wait(timeout=30.0)
+            else:
+                first_snapshots_done = True
+        return result
+
+    stale_thread = threading.Thread(target=repo.archive.list_blobs)
+
+    def backup_with_concurrent_list(root: Path) -> dict[str, str]:
+        stale_thread.start()
+        assert stale_snapshot_fetched.wait(timeout=30.0)
+        added = real_backup(root)
+        backup_done.set()
+        stale_thread.join(timeout=30.0)
+        assert not stale_thread.is_alive()
+        return added
+
+    monkeypatch.setattr(repo.archive, "_run", gated_run)
+    monkeypatch.setattr(repo.archive, "backup", backup_with_concurrent_list)
+
+    assert store.sync_cold(max_cache_bytes=0) == SyncResult(1, 0, 1, 7)
+    assert not store.blob_path(sha).exists()
+    assert sha in repo.archive.snapshot_by_blob
+
+
+@pytest.mark.parametrize(
+    "repository",
+    [
+        "",
+        "repo",
+        "./repo",
+        "../repo",
+        "./a:b",
+        "..\\repo:copy",
+        ":repo",
+        "C:/repo",
+        "local:",
+        "local:repo",
+        "local:./repo",
+    ],
+)
+def test_relative_local_cold_repo_is_rejected_up_front(
+    tmp_path: Path, repository: str
+) -> None:
+    password_file = tmp_path / "restic-password"
+    password_file.write_text("test-only\n", encoding="utf-8")
+    with pytest.raises(StoreValidationError, match="restic URL or absolute path"):
+        ResticArchive(repository, password_file)
+
+
+@pytest.mark.parametrize(
+    "repository",
+    [
+        "/tmp/repo",
+        "/tmp/a:b",
+        "local:/tmp/repo",
+        "rclone:drive:agentkit-store",
+        "s3:https://s3.amazonaws.com/bucket",
+        "sftp:user@host:/srv/repo",
+        "rest:http://127.0.0.1:8000/",
+    ],
+)
+def test_valid_cold_repo_locations_are_accepted(
+    tmp_path: Path, repository: str
+) -> None:
+    password_file = tmp_path / "restic-password"
+    archive = ResticArchive(repository, password_file)
+    assert archive.repository == repository
+
+
+def test_sync_cli_rejects_relative_local_cold_repo_up_front(
+    tmp_path: Path, repo: _Repo
+) -> None:
+    data_dir = tmp_path / "data"
+    command = [
+        sys.executable,
+        "-m",
+        "agentkit",
+        "store",
+        "sync",
+        "--data-dir",
+        str(data_dir),
+        "--cold-repo",
+        "remote",
+        str(repo.password_file),
+    ]
+    proc = subprocess.run(
+        command,
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "restic URL or absolute path" in proc.stderr
+    assert not data_dir.exists()
+    assert repo.snapshot_ids() == []

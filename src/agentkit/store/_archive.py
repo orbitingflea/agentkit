@@ -6,13 +6,15 @@ import json
 import os
 import re
 import subprocess
+import threading
 from collections import defaultdict
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from agentkit._store_access._types import StoreError
+from agentkit._store_access._types import StoreError, StoreValidationError
 
+_BACKEND_SCHEME_RE = re.compile(r"[a-z][a-z0-9]+")
 _BLOB_PATH_RE = re.compile(r"/blobs/[0-9a-f]{2}/([0-9a-f]{64})$")
 _RCLONE_ARGS = "serve restic --stdio --drive-use-trash=false"
 _PACK_SIZE_MIB = 64
@@ -23,6 +25,15 @@ _PARALLEL_RESTORES = 4
 def blob_relpath(sha256: str) -> Path:
     """Return the relative path that names a blob locally and in the archive."""
     return Path("blobs", sha256[:2], sha256)
+
+
+def _local_repository_path(repository: str) -> str | None:
+    kind, sep, rest = repository.partition(":")
+    if not sep or not _BACKEND_SCHEME_RE.fullmatch(kind):
+        return repository
+    if kind == "local":
+        return rest
+    return None
 
 
 class ResticArchive:
@@ -38,6 +49,11 @@ class ResticArchive:
         *,
         restic_bin: str = "restic",
     ) -> None:
+        local_path = _local_repository_path(repository)
+        if local_path is not None and not os.path.isabs(local_path):
+            raise StoreValidationError(
+                "cold repository must be a restic URL or absolute path"
+            )
         self.repository = repository
         self._command = (
             restic_bin,
@@ -46,6 +62,7 @@ class ResticArchive:
             "--password-file",
             str(password_file.absolute()),
         )
+        self._lock = threading.Lock()
         self.snapshot_by_blob: dict[str, str] = {}
 
     def _run(
@@ -84,11 +101,12 @@ class ResticArchive:
             for path in snapshot["paths"]:
                 if match := _BLOB_PATH_RE.search(path):
                     blobs[match[1]] = snapshot["id"]
-        self.snapshot_by_blob = blobs
+        with self._lock:
+            self.snapshot_by_blob = {**self.snapshot_by_blob, **blobs}
         return blobs
 
-    def backup(self, root: Path) -> None:
-        """Store every file below root as one snapshot."""
+    def backup(self, root: Path) -> dict[str, str]:
+        """Store every file below root as one snapshot and return archived blob snapshots."""
         files = sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file())
         proc = self._run(
             "backup",
@@ -102,9 +120,14 @@ class ResticArchive:
             stdin=b"".join(os.fsencode(path) + b"\0" for path in files),
         )
         snapshot = json.loads(proc.stdout.splitlines()[-1])["snapshot_id"]
+        added: dict[str, str] = {}
         for path in files:
             if match := _BLOB_PATH_RE.search(f"/{path}"):
-                self.snapshot_by_blob[match[1]] = snapshot
+                added[match[1]] = snapshot
+        if added:
+            with self._lock:
+                self.snapshot_by_blob = {**self.snapshot_by_blob, **added}
+        return added
 
     def restore(
         self, blobs: Iterable[str], target: Path, *, cache_dir: Path | None = None
