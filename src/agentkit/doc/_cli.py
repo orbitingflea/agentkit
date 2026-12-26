@@ -7,32 +7,11 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from agentkit.doc._check import check_repo
-from agentkit.doc._config import (
-    DocError,
-    default_state_dir,
-    load_config,
-    resolve_single_repo,
-    select_repos,
-)
-from agentkit.doc._git import (
-    RepoStatus,
-    ensure_git_repo,
-    head_sha,
-    inspect_repo_status,
-    resolve_commit,
-    resolve_repo_folder,
-)
-from agentkit.doc._init import init_repo
-from agentkit.doc._patrol import (
-    PatrolRunResult,
-    run_patrol_incremental,
-    run_patrol_refresh,
-)
-from agentkit.doc._state import load_state, record_folder_visit, set_checkpoints
-from agentkit.doc._sync import sync_repo
+if TYPE_CHECKING:
+    from agentkit.doc._git import RepoStatus
+    from agentkit.doc._patrol import PatrolRunResult
 
 
 def _add_common_args(parser: argparse.ArgumentParser, *, suppress: bool) -> None:
@@ -127,6 +106,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _resolve_paths(args: argparse.Namespace) -> tuple[Path | None, Path]:
+    from agentkit.doc._config import default_state_dir
+
     cfg = Path(args.config_path).expanduser().resolve() if args.config_path else None
     state = (
         Path(args.state_dir).expanduser().resolve()
@@ -158,6 +139,9 @@ def _status_dict(st: RepoStatus) -> dict[str, Any]:
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
+    from agentkit.doc._config import load_config, select_repos
+    from agentkit.doc._init import init_repo
+
     cfg_path, _ = _resolve_paths(args)
     repos = select_repos(load_config(cfg_path), args.repo)
     rows = [
@@ -173,6 +157,9 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
+    from agentkit.doc._config import DocError, load_config, select_repos
+    from agentkit.doc._sync import sync_repo
+
     cfg_path, _ = _resolve_paths(args)
     rows: list[dict[str, Any]] = []
     for repo in select_repos(load_config(cfg_path), args.repo):
@@ -197,6 +184,9 @@ def _cmd_sync(args: argparse.Namespace) -> int:
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
+    from agentkit.doc._check import check_repo
+    from agentkit.doc._config import load_config, select_repos
+
     cfg_path, _ = _resolve_paths(args)
     config = load_config(cfg_path)
     results = [check_repo(r) for r in select_repos(config, args.repo)]
@@ -230,6 +220,10 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
+    from agentkit.doc._config import load_config, select_repos
+    from agentkit.doc._git import inspect_repo_status
+    from agentkit.doc._state import load_state
+
     cfg_path, state_dir = _resolve_paths(args)
     config = load_config(cfg_path)
     state = load_state(state_dir)
@@ -271,6 +265,15 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 
 def _cmd_checkpoint(args: argparse.Namespace) -> int:
+    from agentkit.doc._config import (
+        DocError,
+        load_config,
+        resolve_single_repo,
+        select_repos,
+    )
+    from agentkit.doc._git import ensure_git_repo, head_sha, resolve_commit
+    from agentkit.doc._state import set_checkpoints
+
     cfg_path, state_dir = _resolve_paths(args)
     config = load_config(cfg_path)
     repos = (
@@ -304,6 +307,10 @@ def _cmd_checkpoint(args: argparse.Namespace) -> int:
 
 
 def _cmd_mark_visited(args: argparse.Namespace) -> int:
+    from agentkit.doc._config import load_config, resolve_single_repo
+    from agentkit.doc._git import resolve_repo_folder
+    from agentkit.doc._state import record_folder_visit
+
     cfg_path, state_dir = _resolve_paths(args)
     config = load_config(cfg_path)
     repo = resolve_single_repo(config, args.repo, context="mark-visited")
@@ -372,6 +379,9 @@ def _emit_patrol_results(results: list[PatrolRunResult], *, as_json: bool) -> in
 
 
 def _cmd_patrol(args: argparse.Namespace) -> int:
+    from agentkit.doc._config import load_config
+    from agentkit.doc._patrol import run_patrol_incremental, run_patrol_refresh
+
     cfg_path, state_dir = _resolve_paths(args)
     explicit_state = state_dir if args.state_dir else None
     config = load_config(cfg_path)
@@ -402,6 +412,9 @@ def _cmd_patrol(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for agentkit doc."""
     args = _build_parser().parse_args(list(argv) if argv is not None else None)
+
+    from agentkit.doc._config import DocError
+
     try:
         if args.cmd == "init":
             return _cmd_init(args)
