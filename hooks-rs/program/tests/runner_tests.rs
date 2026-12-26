@@ -334,6 +334,67 @@ fn streaming_hook_cannot_starve_timeout() {
 }
 
 #[test]
+fn early_pipe_close_reaps_without_sleep_cliff() {
+    #[cfg(target_os = "linux")]
+    let mut min_elapsed = Duration::MAX;
+    for _ in 0..5 {
+        #[cfg(target_os = "linux")]
+        let start = Instant::now();
+        let outcome = run_child_with_timeout(
+            "/bin/sh",
+            &["-c", "exec 1>&- 2>&-; sleep 0.001; exit 7"],
+            None,
+            "",
+            5.0,
+        );
+        #[cfg(target_os = "linux")]
+        {
+            min_elapsed = min_elapsed.min(start.elapsed());
+        }
+        assert_eq!(outcome.spawn_error, None);
+        assert!(!outcome.timed_out);
+        assert_eq!(outcome.code, Some(7));
+        assert_eq!(outcome.signal, None);
+    }
+    #[cfg(target_os = "linux")]
+    assert!(
+        min_elapsed < Duration::from_millis(18),
+        "expected pidfd reap without 20 ms sleep cliff, min_elapsed={min_elapsed:?}"
+    );
+}
+
+#[test]
+fn grandchild_holding_pipes_honors_post_exit_grace_window() {
+    let root = temp_dir("agentkit-grace");
+    let pid_file = root.join("grandchild.pid");
+    let script = format!(
+        "sleep 6 & echo $! > '{}'; printf 'from-child'",
+        pid_file.display()
+    );
+    let start = Instant::now();
+    let outcome = run_child_with_timeout("/bin/sh", &["-c", &script], None, "", 10.0);
+    let elapsed = start.elapsed();
+    if elapsed < Duration::from_secs(4) {
+        if let Ok(raw) = fs::read_to_string(&pid_file) {
+            if let Ok(pid) = raw.trim().parse::<libc::pid_t>() {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(outcome.spawn_error, None);
+    assert!(!outcome.timed_out);
+    assert_eq!(outcome.code, Some(0));
+    assert_eq!(outcome.stdout, "from-child");
+    assert!(
+        elapsed >= Duration::from_millis(900) && elapsed < Duration::from_secs(3),
+        "expected ~1 s post-exit pipe grace window, elapsed={elapsed:?}"
+    );
+}
+
+#[test]
 fn nonutf8_deep_json_js_numbers_astral_and_deleted_cwd() {
     let root = temp_dir("agentkit-runner-edge");
     let home = root.join("home");

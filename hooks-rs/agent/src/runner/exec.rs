@@ -68,6 +68,22 @@ fn set_nonblocking(fd: &OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn open_pidfd(pid: libc::pid_t) -> Option<OwnedFd> {
+    use std::os::fd::{FromRawFd, RawFd};
+    // `pidfd_open(2)` sets `O_CLOEXEC` on the returned descriptor.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0 as libc::c_uint) };
+    if fd < 0 {
+        return None;
+    }
+    Some(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_pidfd(_pid: libc::pid_t) -> Option<OwnedFd> {
+    None
+}
+
 fn drain_pipe(
     fd_slot: &mut Option<OwnedFd>,
     buf: &mut Vec<u8>,
@@ -161,6 +177,7 @@ pub fn run_child_with_timeout(
     };
 
     let pid = child.id() as libc::pid_t;
+    let mut pidfd = open_pidfd(pid);
     let stdin_bytes = stdin.as_bytes();
     let mut stdin_fd: Option<OwnedFd> = if stdin_bytes.is_empty() {
         drop(child.stdin.take());
@@ -203,6 +220,7 @@ pub fn run_child_with_timeout(
                     libc::kill(pid, libc::SIGKILL);
                 }
             }
+            drop(pidfd.take());
             drop(stdin_fd.take());
             drop(stdout_fd.take());
             drop(stderr_fd.take());
@@ -223,7 +241,7 @@ pub fn run_child_with_timeout(
             .saturating_duration_since(now)
             .as_millis()
             .min(i32::MAX as u128) as i32;
-        let poll_timeout = if reaped.is_none() {
+        let poll_timeout = if reaped.is_none() && pidfd.is_none() {
             remaining_ms.min(20)
         } else {
             remaining_ms
@@ -234,6 +252,7 @@ pub fn run_child_with_timeout(
             (&stdin_fd, libc::POLLOUT),
             (&stdout_fd, libc::POLLIN),
             (&stderr_fd, libc::POLLIN),
+            (&pidfd, libc::POLLIN),
         ]
         .map(|(fd, events)| libc::pollfd {
             fd: fd.as_ref().map_or(-1, AsRawFd::as_raw_fd),
@@ -241,10 +260,18 @@ pub fn run_child_with_timeout(
             revents: 0,
         });
 
+        let mut pidfd_ready = false;
         if pollfds.iter().any(|pollfd| pollfd.fd >= 0) {
-            let rc = unsafe { libc::poll(pollfds.as_mut_ptr(), 3, poll_timeout) };
+            let rc = unsafe {
+                libc::poll(
+                    pollfds.as_mut_ptr(),
+                    pollfds.len() as libc::nfds_t,
+                    poll_timeout,
+                )
+            };
             if rc > 0 {
-                let [rev_in, rev_out, rev_err] = pollfds.map(|pollfd| pollfd.revents);
+                let [rev_in, rev_out, rev_err, rev_pid] = pollfds.map(|pollfd| pollfd.revents);
+                pidfd_ready = rev_pid != 0;
                 if (rev_in & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
                     stdin_fd = None;
                 } else if (rev_in & libc::POLLOUT) != 0 {
@@ -297,9 +324,12 @@ pub fn run_child_with_timeout(
         if reaped.is_none() {
             if let Ok(Some(status)) = child.try_wait() {
                 reaped = Some(status);
+                pidfd = None;
                 stdin_fd = None;
                 grace_deadline =
                     Some(Instant::now() + Duration::from_millis(PIPE_GRACE_AFTER_EXIT_MS));
+            } else if pidfd_ready {
+                pidfd = None;
             }
         }
     }
