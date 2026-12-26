@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import stat
+import subprocess
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -13,6 +14,7 @@ from agentkit.memory import (
     FileOp,
     Pool,
     PublishRequest,
+    StoreLayout,
     append_item,
     commit_v3_snapshot,
     format_item,
@@ -20,6 +22,8 @@ from agentkit.memory import (
     lint_store,
     publish,
 )
+from agentkit.memory._extract_io import commit_validated_pool_snapshot
+from agentkit.memory._git_commit import has_v3_git_changes
 from tests.memory._support import append_a1, git, write_item
 
 S1 = "s-03k9ma10001"
@@ -318,3 +322,138 @@ def test_glob_metacharacters_in_pool_path_handled_literally(
     assert res.git is not None and res.git.committed
     assert f"v3/items/{S2}.md" in _head(glob_pool)
     assert "other.txt" not in _head(glob_pool)
+
+
+def test_commit_validated_pool_snapshot_skips_lint_when_clean_or_no_git(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    init_v3_pool(repo, Pool.SYNCED)
+    _seed(repo, S1, "Clean committed item.")
+    _commit(repo, "v3")
+    (repo / "unrelated.txt").write_text("dirty outside v3\n", encoding="utf-8")
+
+    # Non-git pool also skips lint after verify_v3_store succeeds.
+    no_git = tmp_path / "no_git_pool"
+    init_v3_pool(no_git, Pool.SYNCED)
+    _seed(no_git, S1, "Has ~/home-path lint issue in non-git pool.")
+
+    lint_calls = 0
+
+    def _fail_if_lint_called(*_args: object, **_kwargs: object) -> object:
+        nonlocal lint_calls
+        lint_calls += 1
+        raise AssertionError("lint_store should not run when nothing needs committing")
+
+    monkeypatch.setattr("agentkit.memory._extract_io.lint_store", _fail_if_lint_called)
+
+    warnings: list[str] = []
+    commit_validated_pool_snapshot(
+        StoreLayout(synced=repo, local=None),
+        Pool.SYNCED,
+        state_dir=state,
+        warnings=warnings,
+    )
+    commit_validated_pool_snapshot(
+        StoreLayout(synced=no_git, local=None),
+        Pool.SYNCED,
+        state_dir=state,
+        warnings=warnings,
+    )
+    assert warnings == []
+    assert lint_calls == 0
+
+    # verify_v3_store still runs first even when there is no .git or v3 is clean.
+    (no_git / "v3" / "store.toml").write_text("version = 2\n", encoding="utf-8")
+    commit_validated_pool_snapshot(
+        StoreLayout(synced=no_git, local=None),
+        Pool.SYNCED,
+        state_dir=state,
+        warnings=warnings,
+    )
+    assert any("store validation failed" in w for w in warnings)
+
+    # Already-committed lint-failing content is not re-linted while v3 is clean.
+    _seed(repo, S2, "Committed ~/home-path lint issue.")
+    _commit(repo, "v3")
+    warnings.clear()
+    commit_validated_pool_snapshot(
+        StoreLayout(synced=repo, local=None),
+        Pool.SYNCED,
+        state_dir=state,
+        warnings=warnings,
+    )
+    assert warnings == []
+    assert lint_calls == 0
+
+
+def test_commit_validated_pool_snapshot_commits_dirty_v3_and_blocks_bad_lint(
+    repo: Path, tmp_path: Path
+) -> None:
+    state = tmp_path / "state"
+    init_v3_pool(repo, Pool.SYNCED)
+    _commit(repo, "v3")
+    # Even if git config hides untracked files, uncommitted v3 items must be detected.
+    git(repo, "config", "status.showUntrackedFiles", "no")
+
+    _seed(repo, S1, "Valid uncommitted item.")
+    assert has_v3_git_changes(repo)
+    warnings: list[str] = []
+    commit_validated_pool_snapshot(
+        StoreLayout(synced=repo, local=None),
+        Pool.SYNCED,
+        state_dir=state,
+        warnings=warnings,
+    )
+    assert warnings == []
+    assert f"v3/items/{S1}.md" in _head(repo)
+    assert not has_v3_git_changes(repo)
+
+    # Uncommitted lint-failing item still triggers lint warning and blocks commit.
+    head_before = git(repo, "rev-parse", "HEAD").strip()
+    _seed(repo, S2, "Uncommitted ~/home-path violation.")
+    commit_validated_pool_snapshot(
+        StoreLayout(synced=repo, local=None),
+        Pool.SYNCED,
+        state_dir=state,
+        warnings=warnings,
+    )
+    assert any("lint failed" in w for w in warnings)
+    assert git(repo, "rev-parse", "HEAD").strip() == head_before
+
+
+def test_has_v3_git_changes_falls_back_on_git_error_or_symlink(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    init_v3_pool(repo, Pool.SYNCED)
+    _commit(repo, "v3")
+
+    # Non-zero git status exit falls back to True (full lint + commit path).
+    monkeypatch.setattr(
+        "agentkit.memory._git_commit._run_git",
+        lambda *_a, **_kw: subprocess.CompletedProcess(["git"], 128, "", "fatal: bad"),
+    )
+    assert has_v3_git_changes(repo)
+
+    # OSError from git falls back to True.
+    def _raise_oserror(*_a: object, **_kw: object) -> object:
+        raise OSError("git missing")
+
+    monkeypatch.setattr("agentkit.memory._git_commit._run_git", _raise_oserror)
+    assert has_v3_git_changes(repo)
+    monkeypatch.undo()
+
+    # Symlinked .git falls back to full path so commit_v3_snapshot warns safely.
+    poisoned = tmp_path / "poisoned"
+    init_v3_pool(poisoned, Pool.SYNCED)
+    (poisoned / ".git").symlink_to(repo / ".git")
+    assert has_v3_git_changes(poisoned)
+    warnings: list[str] = []
+    commit_validated_pool_snapshot(
+        StoreLayout(synced=poisoned, local=None),
+        Pool.SYNCED,
+        state_dir=state,
+        warnings=warnings,
+    )
+    assert any("symlink" in w for w in warnings)

@@ -164,6 +164,36 @@ def _commit_v3_locked(
     return True
 
 
+def has_v3_git_changes(pool_root: Path) -> bool:
+    """Return whether `pool_root` has a `.git` entry and uncommitted `v3/` state.
+
+    Returns False when `pool_root` has no `.git` or `v3/` is clean in git.
+    Returns True when `v3/` has pending changes or git state cannot be confirmed
+    (such as a symlinked `.git` or a git error), so callers run the full path.
+    """
+    try:
+        if not os.path.lexists(pool_root / ".git"):
+            return False
+        repo = _resolve_pool_repo(pool_root)
+        if repo is None or (pool_root / V3_DIRNAME).is_symlink():
+            return True
+        proc = _run_git(
+            repo,
+            [
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+                "--",
+                V3_DIRNAME,
+            ],
+            _sanitized_git_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return proc.returncode != 0 or bool(proc.stdout)
+
+
 def ensure_local_pool_git_repo(pool_root: Path) -> bool:
     """Initialize a local-only `.git` repository in `pool_root` if none exists."""
     if pool_root.is_symlink():
