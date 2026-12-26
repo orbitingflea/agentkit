@@ -5,18 +5,16 @@ import os
 import subprocess
 import sys
 import time
-import tomllib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from agentkit.helper import Config, _slots
-from agentkit.helper._batch import admit
+from agentkit.helper import Config
 from agentkit.helper._config import forward_env_names, max_concurrency
 from agentkit.helper._fs import home, open_regular
-from agentkit.helper._root import Root
-from agentkit.helper._stateful import run_stateful
-from agentkit.helper._stateless import run_stateless
+from agentkit.helper._root import Root, sweep_path
+
+_SKIP_SESSIONS = frozenset(("archive", "slots", "empty"))
 
 _UNIT = ["--user", "--no-block", "--collect", "--quiet", "--working-directory=/"]
 _XDG = ("XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME")
@@ -58,6 +56,11 @@ def spawn(root: Path, *, extra_env: Iterable[str] = ()) -> None:
 
 
 def batch(root: Path, conf: Config, *, slot_poll_interval: float = 0.25) -> bool:
+    from agentkit.helper import _slots
+    from agentkit.helper._batch import admit
+    from agentkit.helper._stateful import run_stateful
+    from agentkit.helper._stateless import run_stateless
+
     log = logging.getLogger(__name__)
     r = Root(root)
     if r.scan(log) is None:
@@ -98,10 +101,14 @@ def run(root: Path, conf: Config) -> None:
         before = after
 
 
-def _subdirs(parent: Path | str) -> list[str]:
+def _subdirs(parent: Path | str, skip: frozenset[str] = frozenset()) -> list[str]:
     try:
         with os.scandir(parent) as entries:
-            return sorted(e.path for e in entries if e.is_dir(follow_symlinks=False))
+            return sorted(
+                e.path
+                for e in entries
+                if e.name not in skip and e.is_dir(follow_symlinks=False)
+            )
     except FileNotFoundError:
         return []
 
@@ -116,21 +123,19 @@ def sweep(
     now = time.time()
     extra = tuple(extra_env)
     spawned: list[Path] = []
-    for session in _subdirs(base):
-        if os.path.basename(session) in ("archive", "slots", "empty"):
-            continue
+    for session in _subdirs(base, _SKIP_SESSIONS):
         try:
             paths = _subdirs(session)
         except OSError:
             log.exception("cannot inspect session %s", session)
             continue
         for path in paths:
+            if not sweep_path(path, now):
+                continue
             root = Path(path)
             r = Root(root)
-            if not r.sweep(now):
-                continue
             try:
-                if r.load()["retry_at"] > now:
+                if r.retry_at() > now:
                     continue
                 with r.lock() as got:
                     pass
@@ -153,6 +158,8 @@ def _load_config(file: Path) -> Config:
         raise ValueError(f"cannot read {file}: {exc.strerror or exc}") from exc
     except UnicodeDecodeError as exc:
         raise ValueError(f"{file}: invalid UTF-8: {exc}") from exc
+    import tomllib
+
     try:
         return tomllib.loads(text)
     except (ValueError, RecursionError) as exc:

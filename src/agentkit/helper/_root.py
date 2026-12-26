@@ -7,13 +7,10 @@ import json
 import logging
 import math
 import os
-import secrets
 import stat
 import time
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -165,17 +162,105 @@ def _restore_missing_file(src: Path, dst: Path) -> None:
         src.unlink(missing_ok=True)
 
 
-@dataclass(slots=True)
 class _Sweep:
-    queued: bool = False
-    archive: bool = False
-    remove: list[Path] = field(default_factory=list)
-    dead: list[Path] = field(default_factory=list)
+    __slots__ = ("archive", "dead", "queued", "remove")
+
+    def __init__(self) -> None:
+        self.queued = False
+        self.archive = False
+        self.remove: list[Path] = []
+        self.dead: list[Path] = []
 
 
-@dataclass(frozen=True, slots=True)
+def _inspect_path(
+    path: Path | str, now: float, root_mtime: float | None = None
+) -> _Sweep | None:
+    result = _Sweep()
+    keep = False
+    state = queue = None
+
+    def expired(entry: os.DirEntry[str], ttl: int) -> bool:
+        try:
+            return now - entry.stat(follow_symlinks=False).st_mtime > ttl
+        except FileNotFoundError:
+            return False
+
+    try:
+        with os.scandir(path) as entries:
+            for entry in entries:
+                name = entry.name
+                if name == "state.json":
+                    state = entry
+                elif name == "queue":
+                    if not entry.is_dir(follow_symlinks=False):
+                        return None
+                    queue = entry
+                elif name in ("lock", "worker.log"):
+                    continue
+                elif name.endswith(".tmp"):
+                    if expired(entry, TMP_PRUNE_S):
+                        result.remove.append(Path(entry.path))
+                    else:
+                        keep = True
+                else:
+                    keep = True
+        if queue:
+            with os.scandir(queue.path) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if name.endswith(".json"):
+                        result.queued = True
+                    elif name.endswith(".dead"):
+                        if expired(entry, DEAD_PRUNE_S):
+                            result.dead.append(Path(entry.path))
+                        else:
+                            keep = True
+                    elif name.endswith(".tmp"):
+                        if expired(entry, TMP_PRUNE_S):
+                            result.remove.append(Path(entry.path))
+                        else:
+                            keep = True
+                    else:
+                        keep = True
+        if not result.queued and not keep:
+            if state:
+                root_mtime = state.stat(follow_symlinks=False).st_mtime
+            elif root_mtime is None:
+                root_mtime = os.lstat(path).st_mtime
+            result.archive = now - root_mtime > IDLE_STATE_PRUNE_S
+    except OSError:
+        return None
+    return result
+
+
+def sweep_path(path: Path | str, now: float) -> bool:
+    """Report pending work. Only cleanup candidates need a locked second look."""
+    found = _inspect_path(path, now)
+    if found is None:
+        return False
+    if found.archive or found.remove or found.dead:
+        Root(path if isinstance(path, Path) else Path(path)).prune(now)
+    return found.queued
+
+
 class Root:
-    path: Path
+    __slots__ = ("_path",)
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Root) and self._path == other._path
+
+    def __hash__(self) -> int:
+        return hash(self._path)
+
+    def __repr__(self) -> str:
+        return f"Root(path={self._path!r})"
 
     @property
     def helper(self) -> str:
@@ -231,14 +316,20 @@ class Root:
             }
         atomic_write_json(self.state_path, state)
 
-    def load(self) -> State:
-        now = time.time()
+    def _read_raw_state(self) -> dict[str, Any]:
         try:
             raw = json.loads(read_regular_text(self.state_path))
-            if not isinstance(raw, dict):
-                raw = {}
         except (OSError, ValueError):
-            raw = {}
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def retry_at(self) -> float:
+        raw = self._read_raw_state()
+        return clamp_deadline_ts(raw.get("retry_at"), time.time(), RETRY_S)
+
+    def load(self) -> State:
+        now = time.time()
+        raw = self._read_raw_state()
         talk = _parse_talk(raw.get("talk"), now)
         raw_mark = raw.get("mark")
         mark: Mark = {}
@@ -370,60 +461,7 @@ class Root:
         return state, files, evs
 
     def _inspect(self, now: float, root_mtime: float | None = None) -> _Sweep | None:
-        result = _Sweep()
-        keep = False
-        state = queue = None
-
-        def expired(entry: os.DirEntry[str], ttl: int) -> bool:
-            try:
-                return now - entry.stat(follow_symlinks=False).st_mtime > ttl
-            except FileNotFoundError:
-                return False
-
-        try:
-            with os.scandir(self.path) as entries:
-                for entry in entries:
-                    if entry.name == "state.json":
-                        state = entry
-                    elif entry.name == "queue":
-                        if not entry.is_dir(follow_symlinks=False):
-                            return None
-                        queue = entry
-                    elif entry.name in ("lock", "worker.log"):
-                        continue
-                    elif entry.name.endswith(".tmp"):
-                        if expired(entry, TMP_PRUNE_S):
-                            result.remove.append(Path(entry.path))
-                        else:
-                            keep = True
-                    else:
-                        keep = True
-            if queue:
-                with os.scandir(queue.path) as entries:
-                    for entry in entries:
-                        if entry.name.endswith(".json"):
-                            result.queued = True
-                        elif entry.name.endswith(".dead"):
-                            if expired(entry, DEAD_PRUNE_S):
-                                result.dead.append(Path(entry.path))
-                            else:
-                                keep = True
-                        elif entry.name.endswith(".tmp"):
-                            if expired(entry, TMP_PRUNE_S):
-                                result.remove.append(Path(entry.path))
-                            else:
-                                keep = True
-                        else:
-                            keep = True
-            if not result.queued and not keep:
-                if state:
-                    root_mtime = state.stat(follow_symlinks=False).st_mtime
-                elif root_mtime is None:
-                    root_mtime = os.lstat(self.path).st_mtime
-                result.archive = now - root_mtime > IDLE_STATE_PRUNE_S
-        except OSError:
-            return None
-        return result
+        return _inspect_path(self._path, now, root_mtime)
 
     def _restore_staging(self, staging: Path) -> None:
         try:
@@ -445,15 +483,6 @@ class Root:
         with suppress(OSError):
             (staging / "lock").unlink(missing_ok=True)
             os.rmdir(staging)
-
-    def sweep(self, now: float) -> bool:
-        """Report pending work. Only cleanup candidates need a locked second look."""
-        found = self._inspect(now)
-        if found is None:
-            return False
-        if found.archive or found.remove or found.dead:
-            self.prune(now)
-        return found.queued
 
     def prune(self, now: float) -> None:
         if not math.isfinite(now):
@@ -478,6 +507,9 @@ class Root:
                     path.unlink(missing_ok=True)
             if not found.archive:
                 return
+
+            import secrets
+            from datetime import UTC, datetime
 
             day = datetime.fromtimestamp(now, tz=UTC).date().isoformat()
             archive_dir = (
