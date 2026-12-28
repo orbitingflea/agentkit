@@ -59,6 +59,13 @@ def active_server_tools(tools: AllowlistTools) -> dict[str, tuple[str, ...]]:
     return {server: tuple(names) for server, names in grouped.items()}
 
 
+def needs_allowlist_dir(runner: str, tools: Tools) -> bool:
+    """Return whether ``runner`` reads its tool allowlist from generated files."""
+    if not isinstance(tools, AllowlistTools):
+        return False
+    return runner == "agy" or (runner == "claude" and bool(active_server_tools(tools)))
+
+
 def write_private_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -191,11 +198,13 @@ def write_sandbox_agy_allowlist(
     gemini_source: Path | None = None,
 ) -> None:
     """Populate a dedicated agy allowlist home linked to the sandbox's .gemini state."""
+    active = active_server_tools(tools)
     gemini = allowlist_home / ".gemini"
     config_dir = gemini / "config"
     agent_path = config_dir / "agents" / f"{_AGY_AGENT_NAME}.md"
     write_private_text(agent_path, _agy_agent_markdown(tools.allow_readonly_builtins))
-    write_private_text(config_dir / "mcp_config.json", json.dumps({"mcpServers": {}}))
+    payload = _agy_mcp_payload(tools, active, sandbox_home)
+    write_private_text(config_dir / "mcp_config.json", json.dumps(payload))
     os.symlink(sandbox_home / ".gemini" / "antigravity-cli", gemini / "antigravity-cli")
     if gemini_source is not None and gemini_source.is_dir():
         for entry in gemini_source.iterdir():
@@ -203,7 +212,7 @@ def write_sandbox_agy_allowlist(
                 continue
             os.symlink(sandbox_home / ".gemini" / entry.name, gemini / entry.name)
     settings = _agy_settings_payload(
-        tools, {}, sandbox_allowlist_home, extra_deny_roots=(sandbox_home,)
+        tools, active, sandbox_allowlist_home, extra_deny_roots=(sandbox_home,)
     )
     write_private_text(allowlist_home / "settings.json", json.dumps(settings))
 
@@ -218,13 +227,7 @@ def prepare_allowlist(
     session_token: str | None = None,
 ) -> Generator[Path | None, None, None]:
     """Create and clean up ephemeral allowlist config files when the runner needs them."""
-    if not isinstance(tools, AllowlistTools):
-        yield None
-        return
-    needs_dir = runner == "agy" or (
-        runner == "claude" and bool(active_server_tools(tools))
-    )
-    if not needs_dir:
+    if not isinstance(tools, AllowlistTools) or not needs_allowlist_dir(runner, tools):
         yield None
         return
     if runner == "agy" and session_token is not None:

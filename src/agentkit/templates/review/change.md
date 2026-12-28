@@ -8,7 +8,7 @@
 ## The change
 
 <!-- git -->
-Your tools are read-only. `${code}` is a git repository. `HEAD` holds the base before the change, and the change is staged in the index. Run `git -C ${code} diff --cached --ignore-submodules=none HEAD` to inspect the full diff. Write any file location as `<path>:<line>` relative to `${code}`.
+Your tools are read-only; inspect code statically and do not run tests. `${code}` is a git repository. `HEAD` holds the base before the change, and the change is staged in the index. Use the read-only git diff tool to inspect the staged diff against `HEAD`. Write any file location as `<path>:<line>` relative to `${code}`.
 
 <!-- commits -->
 ### Commits, oldest first
@@ -20,7 +20,7 @@ Full untruncated commit subjects are at `${path}`.
 ### Changed files
 
 <!-- directory -->
-Your tools are read-only. `${code}` holds a frozen read-only copy of the files under review. Write any file location as `<path>:<line>` relative to `${code}`.
+Your tools are read-only; inspect code statically and do not run tests. `${code}` holds a frozen read-only copy of the files under review. Write any file location as `<path>:<line>` relative to `${code}`.
 
 <!-- files -->
 ### Files

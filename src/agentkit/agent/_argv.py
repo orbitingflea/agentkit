@@ -61,7 +61,10 @@ def _build_argv(
             argv.append("--no-session-persistence")
         if sandboxed:
             if isinstance(tools, AllowlistTools):
-                argv += [*claude_allowlist_args(tools, allowlist_dir), "--safe-mode"]
+                argv += claude_allowlist_args(tools, allowlist_dir)
+                if allowlist_dir is None:
+                    # --safe-mode would also drop the servers of --mcp-config.
+                    argv.append("--safe-mode")
             else:
                 argv += ["--permission-mode", "bypassPermissions", "--safe-mode"]
         elif isinstance(tools, AllowlistTools):
