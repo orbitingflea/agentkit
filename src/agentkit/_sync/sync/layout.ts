@@ -1,5 +1,6 @@
 import type { Agent } from "../abstract/hooks.ts";
 import type { ConfigKind } from "../abstract/sync.ts";
+import { importSpec } from "./findings.ts";
 
 const NodePath = process.getBuiltinModule("node:path");
 
@@ -175,7 +176,7 @@ export const OWNED: Readonly<Record<Agent, (entry: FolderEntry) => boolean>> = {
 
 const importLine = (line: "home" | "beside", canonical: string, sources: Sources): string => {
   if (line === "beside") return `@${NodePath.basename(canonical)}`;
-  return sources.userHome ? "@~/.agents/AGENTS.md" : `@${canonical}`;
+  return sources.userHome ? "@~/.agents/AGENTS.md" : `@${importSpec(canonical)}`;
 };
 
 const rowPlaces = (row: Row, base: string, canonicalFile: string | null, sources: Sources): ReadonlyArray<Place> => {

@@ -2,7 +2,9 @@ import type { Finding, SyncFailure, SyncReport } from "../abstract/sync.ts";
 import { applyChanges } from "../hooks/installer.ts";
 import {
   errorText,
+  onWindows,
   readBytesIfPresent,
+  realPath,
   readStateFile,
   runnerPaths,
   writeStateFile,
@@ -13,11 +15,18 @@ const NodeCrypto = process.getBuiltinModule("node:crypto");
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
 
+/** Windows makes file links and folder links differently, so the link takes the type of its target. */
+const placeLink = (text: string, path: string): void => {
+  const target = NodePath.resolve(realPath(NodePath.dirname(path)), text);
+  const isFolder = NodeFS.statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  NodeFS.symlinkSync(text, path, isFolder ? "dir" : "file");
+};
+
 export const applyOp = (op: Op): void => {
   switch (op.op) {
     case "link":
       NodeFS.mkdirSync(NodePath.dirname(op.path), { recursive: true });
-      NodeFS.symlinkSync(op.text, op.path);
+      placeLink(op.text, op.path);
       return;
     case "relink": {
       if (NodeFS.readlinkSync(op.path) !== op.before) throw new Error("the link changed after the plan");
@@ -26,8 +35,10 @@ export const applyOp = (op: Op): void => {
         folder,
         `.${NodePath.basename(op.path)}.${process.pid}.${NodeCrypto.randomUUID()}.tmp`,
       );
-      NodeFS.symlinkSync(op.text, temporary);
+      placeLink(op.text, temporary);
       try {
+        // A rename on Windows cannot replace a folder link.
+        if (onWindows()) NodeFS.unlinkSync(op.path);
         NodeFS.renameSync(temporary, op.path);
       } catch (cause) {
         NodeFS.rmSync(temporary, { force: true });

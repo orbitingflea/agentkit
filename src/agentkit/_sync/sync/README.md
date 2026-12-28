@@ -30,6 +30,14 @@ What it promises:
   - wiring one hook file for two agents.
 - A repeat call changes nothing, and `CheckConfig` on the same scope then reports no fix and no conflict.
 
+## Windows
+
+- Sync and check cover skills and instructions. They read and write no hook file and start no hook runner, and a `note` says so.
+- Every link is a symbolic link, so Windows needs Developer Mode, or an account that can create such links. When the plan makes a link and Windows refuses a trial link in the temporary folder, the plan has a conflict and changes nothing.
+- From `config.json`, only `sources` counts. Of the modules' built-in skills, only those of `agent` are linked.
+- The home folder is the user profile. `HOME` does not count.
+- Replacing a link removes the old one first, so an interruption can leave the link out. The next sync makes it again.
+
 ## CheckConfig
 
 It reads the same as `SyncConfig`. In project scope too, it reads the target folders that the scope names in place of the defaults.

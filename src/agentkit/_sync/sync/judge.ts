@@ -11,6 +11,7 @@ import {
   AGENT_NAMES,
   describe,
   findingAt,
+  importSpec,
   isAtOrInside,
   linkTextOf,
   lstatOrNull,
@@ -130,7 +131,7 @@ const judgeImport = (
 ): ReadonlyArray<Planned> => {
   const conflict = (text: string) => [findingAt("conflict", claim, text)];
   // The line that sync writes, so that a fix by hand names no path of one checkout.
-  const line = want.line ?? `@${NodePath.relative(NodePath.dirname(claim.path), want.canonical)}`;
+  const line = want.line ?? `@${importSpec(NodePath.relative(NodePath.dirname(claim.path), want.canonical))}`;
   const wanted =
     want.line === null
       ? `its first line must be ${line}, or the unify-agent-config skill can move its text into ${want.canonical}`

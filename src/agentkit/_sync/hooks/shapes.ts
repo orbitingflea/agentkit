@@ -91,15 +91,19 @@ export const realPathOrNull = (path: string): string | null => {
   }
 };
 
+export const onWindows = (): boolean => process.platform === "win32";
+
+const userHomeFolder = (): string => (!onWindows() && process.env.HOME) || NodeOS.homedir();
+
 const expandHome = (raw: string): string => {
-  if (raw === "~") return process.env.HOME || NodeOS.homedir();
-  if (raw.startsWith("~/")) return `${process.env.HOME || NodeOS.homedir()}/${raw.slice(2)}`;
+  if (raw === "~") return userHomeFolder();
+  if (raw.startsWith("~/")) return `${userHomeFolder()}/${raw.slice(2)}`;
   return raw;
 };
 
 export const runnerPaths = (homeFolder?: string): RunnerPaths => {
   // An empty value counts as not given, so that no path is taken relative to the working folder.
-  const raw = homeFolder ? expandHome(homeFolder) : process.env.HOME || NodeOS.homedir();
+  const raw = homeFolder ? expandHome(homeFolder) : userHomeFolder();
   const home = realPath(raw);
   return {
     home,

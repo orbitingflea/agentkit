@@ -104,21 +104,19 @@ const sameContent = (left: string, right: string): boolean => {
  * unknown is never ours.
  */
 export const linkEnd = (realFolderOfLink: string, linkText: string): string | null => {
-  const text = linkText.replace(/\/+$/, "");
-  const name = NodePath.basename(text);
+  const name = NodePath.basename(linkText);
   if (name === "" || name === "." || name === "..") return null;
-  const folderText = text.slice(0, text.length - name.length);
-  const folder = NodePath.isAbsolute(text) ? folderText : `${realFolderOfLink}/${folderText}`;
+  const folderText = NodePath.dirname(linkText);
+  const folder = NodePath.isAbsolute(linkText) ? folderText : `${realFolderOfLink}/${folderText}`;
   const real = realPathOrNull(folder);
   return real === null ? null : NodePath.join(real, name);
 };
 
 export const plannedEnd = (realParent: string, linkText: string): string | null => {
   try {
-    const text = linkText.replace(/\/+$/, "");
-    const base = NodePath.basename(text);
+    const base = NodePath.basename(linkText);
     if (base === "" || base === "." || base === "..") return null;
-    return physicalPath(NodePath.isAbsolute(text) ? text : `${realParent}/${text}`, false);
+    return physicalPath(NodePath.isAbsolute(linkText) ? linkText : `${realParent}/${linkText}`, false);
   } catch {
     return null;
   }

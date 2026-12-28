@@ -17,6 +17,7 @@ import { readProject } from "./project.ts";
 import type { PlannedCanonicalTarget } from "./relate.ts";
 import { isGeneratedRegularFile, planSourceInstructions, unreadable } from "./sourceInstructions.ts";
 import { planSourceSkills, readCanonicalSkills, readSyncedSkills, type SyncedSkills } from "./sourceSkills.ts";
+import { symlinkConflicts } from "./windows.ts";
 
 const NodePath = process.getBuiltinModule("node:path");
 
@@ -251,8 +252,12 @@ const planProject = (
   };
 };
 
-/** Every finding of a scope in the order that sync applies its fixes. Reads, and writes nothing. */
+/** Every finding of a scope in the order that sync applies its fixes. Changes no config. */
 export const planConfig = (scope: CheckScope, homeFolder?: string, options?: PlanOptions): Plan => {
+  const withLinkCheck = (plan: Plan): Plan => ({
+    ...plan,
+    planned: [...symlinkConflicts(plan.planned), ...plan.planned],
+  });
   // A relative path needs the working folder, which can be gone, so the paths resolve inside the try too.
   let at = scope.scope === "global" ? (homeFolder ?? null) : scope.folder;
   try {
@@ -265,10 +270,10 @@ export const planConfig = (scope: CheckScope, homeFolder?: string, options?: Pla
     }
     if (scope.scope === "global") {
       at = home;
-      return planGlobal(home, userHome, scope.targets, options?.codexTrustDir);
+      return withLinkCheck(planGlobal(home, userHome, scope.targets, options?.codexTrustDir));
     }
     at = kernelPath(scope.folder);
-    return planProject(home, userHome, at, scope.targets, options?.codexTrustDir);
+    return withLinkCheck(planProject(home, userHome, at, scope.targets, options?.codexTrustDir));
   } catch (cause) {
     // Each step turns what it reads into findings. This keeps a case that none foresaw from throwing.
     const text = `cannot plan it: ${errorText(cause)}`;

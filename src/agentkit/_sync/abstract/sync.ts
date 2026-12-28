@@ -73,7 +73,7 @@ export type SyncConfig = (
  * Side-effect input: Reads homeFolder/.agentkit/config.json when present.
  * Side-effect outputs: Global writes links, generated AGENTS.md and source skill links in
  * homeFolder/.agents/, missing CLAUDE.md, agy skills.json, hook wiring, runner, and state.
- * Project writes only under project root.
+ * Project writes only under project root. On Windows it leaves hooks out.
  *
  * Promises:
  * - Conflicts change nothing and list all conflicts.
