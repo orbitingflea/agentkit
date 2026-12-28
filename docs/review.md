@@ -16,6 +16,9 @@ sources:
   - id: proc
     resource: "../src/agentkit/agent/_proc.py"
     title: "Runner process and memory cap"
+  - id: inspect
+    resource: "../src/agentkit/review/_inspect.py"
+    title: "Read-only review tools"
   - id: sandbox
     resource: "../src/agentkit/agent/_sandbox.py"
     title: "Sandbox and secret masking"
@@ -30,7 +33,7 @@ sources:
     title: "Large release asset inspection"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-26T13:01:06+00:00
+  at: 2026-12-28T22:12:15+00:00
 status: stable
 ---
 
@@ -68,7 +71,9 @@ choices = [
 
 ## Host configuration
 
-Install `agentkit` from the repository root with `pip install .`. Put each configured CLI runner (`claude`, `codex`, or `agy`) on the host `PATH`. If the one on `PATH` is a wrapper script, [name the real program](agent.md#linux-cli-and-sandbox-constraints-agy-codex-bwrap). Log in once interactively on the host so its login file exists. `agentkit review pr` also requires `git` and an authenticated GitHub CLI (`gh`) on `PATH`. `agentkit review` runs each built-in runner through `agentkit`'s empty-root `bwrap` sandbox with a throwaway `$HOME` directory. The sandbox clears the inherited environment, then sets the host `PATH`, a `HOME` that points at the throwaway home, locale, a few fixed git variables, a few runner-specific variables, and the variables in `pass_env` and `secret_env`. Each built-in runner skips its own permission prompts and sandbox because `bwrap` is the boundary and code mounts stay read-only. The `claude` runner also runs with `--safe-mode`.
+Install `agentkit` from the repository root with `pip install .`. Put each configured CLI runner (`claude`, `codex`, or `agy`) on the host `PATH`. If the one on `PATH` is a wrapper script, [name the real program](agent.md#linux-cli-and-sandbox-constraints-agy-codex-bwrap). Log in once interactively on the host so its login file exists. Built-in runners also need `git` in a system folder such as `/usr/bin`, and [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`). `agentkit review pr` also requires an authenticated GitHub CLI (`gh`) on `PATH`. `agentkit review` runs each built-in runner through `agentkit`'s empty-root `bwrap` sandbox with a throwaway `$HOME` directory. The sandbox clears the inherited environment, then sets the host `PATH`, a `HOME` that points at the throwaway home, locale, a few fixed git variables, a few runner-specific variables, and the variables in `pass_env` and `secret_env`. `bwrap` is the boundary, and code mounts stay read-only.
+
+Every built-in runner gets the same read-only tools[^inspect] and no shell, so a reviewer cannot run tests or copy the repository. The tools read files, list folders, match paths, search text with `rg`, and run `git diff`, `git show`, `git log` and `git status`. They open only the files under review and the attachments. A long result comes in pages of about 9 KB. `codex` and `agy` also keep [a few tools of their own](agent.md#limits-of-the-tool-allowlist), none of which runs shell commands. Custom runners choose their own tools.
 
 Example `~/.config/agentkit-review/host.toml`:
 
@@ -264,6 +269,7 @@ Check the content of a large asset before you upload it, because the proxy does 
 [^project]: Project configuration parser
 [^review-md]: REVIEW.md loader
 [^proc]: Runner process and memory cap
+[^inspect]: Read-only review tools
 [^sandbox]: Sandbox and secret masking
 [^gitleaks]: gitleaks pre-scan
 [^proxy]: GitHub write proxy

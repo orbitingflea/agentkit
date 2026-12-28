@@ -14,7 +14,6 @@ import pytest
 import agentkit.agent
 from agentkit.agent import (
     DEFAULT_SANDBOX_CWD,
-    FULL_TOOLS,
     AllowlistTools,
     CallRecord,
     CallResult,
@@ -33,6 +32,7 @@ from agentkit.review import (
     privacy_recheck,
 )
 from agentkit.review._config import ClassifierSpec, ClassifyChoice
+from agentkit.review._runner import inspection_tools
 from agentkit.review._workflow.privacy_fast import DEFAULT_INLINE_MAX_BYTES
 from agentkit.review._workflow.privacy_regex import privacy_rules_digest
 
@@ -194,7 +194,7 @@ def test_inline_mode_builtin_runner_uses_tool_free_sandbox_and_escalates_oversiz
     second = captured_calls[1]
     assert second["config"].model == "claude-opus-5-5"
     assert CODE_MOUNT in second["workspace"].mounts
-    assert second["tools"] == FULL_TOOLS
+    assert second["tools"] == inspection_tools([CODE_MOUNT])
     assert "### File contents" not in second["prompt"]
     assert "/code" in second["prompt"]
 

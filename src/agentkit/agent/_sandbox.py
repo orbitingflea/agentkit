@@ -12,6 +12,9 @@ from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 
 from agentkit.agent._allowlist import (
+    active_server_tools,
+    needs_allowlist_dir,
+    write_allowlist_files,
     write_private_text,
     write_sandbox_agy_allowlist,
 )
@@ -37,6 +40,7 @@ from agentkit.agent._types import (
 _SANDBOX_HOME = "/tmp/sandbox-home"
 _SANDBOX_ALLOWLIST_HOME = "/tmp/sandbox-allowlist"
 _SANDBOX_SYSTEM_PROMPT_DIR = "/run/agentkit-sysprompt"
+_SANDBOX_TMP_BYTES = 64 * 1024 * 1024
 _SYSTEM_DIRS = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/nix")
 _STANDARD_ROOTS = tuple(Path(p) for p in ("/usr", "/bin", "/sbin", "/nix"))
 _MINIMAL_ETC = (
@@ -200,11 +204,12 @@ def _bwrap_options(
     *,
     system_prompt_target: str | None = None,
     hook_mounts: Sequence[HookMount] = (),
-    agy_allowlist_home: bool = False,
+    allowlist_home: bool = False,
 ) -> list[str]:
     args = ["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent"]
     args += ["--new-session", "--clearenv", "--tmpfs", "/", "--proc", "/proc"]
-    args += ["--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp"]
+    args += ["--dev", "/dev", "--size", str(_SANDBOX_TMP_BYTES), "--tmpfs", "/tmp"]
+    args += ["--tmpfs", "/var/tmp"]
     for path in _SYSTEM_DIRS:
         if os.path.islink(path):
             args += ["--symlink", os.readlink(path), path]
@@ -216,7 +221,7 @@ def _bwrap_options(
     args += ["--ro-bind", str(box / "passwd"), "/etc/passwd"]
     args += ["--ro-bind", str(box / "group"), "/etc/group"]
     args += ["--bind", str(box / "home"), _SANDBOX_HOME]
-    if agy_allowlist_home:
+    if allowlist_home:
         args += ["--bind", str(box / "allowlist"), _SANDBOX_ALLOWLIST_HOME]
     if system_prompt_target is not None:
         args += [
@@ -301,9 +306,12 @@ def _write_box(
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
         dest.chmod(0o600)
-    if runner == "agy" and isinstance(tools, AllowlistTools):
-        allowlist = box / "allowlist"
+    allowlist = box / "allowlist"
+    if runner is not None and needs_allowlist_dir(runner, tools):
         allowlist.mkdir(mode=0o700)
+    if runner == "claude" and isinstance(tools, AllowlistTools):
+        write_allowlist_files(runner, tools, allowlist)
+    elif runner == "agy" and isinstance(tools, AllowlistTools):
         if gemini_source is None:
             (home / ".gemini" / "antigravity-cli").mkdir(parents=True, exist_ok=True)
             source: Path | None = home / ".gemini"
@@ -334,9 +342,14 @@ def _plan_sandbox(
     prepared: PreparedLaunch | None,
 ) -> Generator[SpawnPlan, None, None]:
     assert bwrap is not None
-    binds, sandbox_path = _program_binds(
-        program, os.environ.get("PATH", "/usr/bin:/bin")
-    )
+    host_path = os.environ.get("PATH", "/usr/bin:/bin")
+    binds, sandbox_path = _program_binds(program, host_path)
+    if isinstance(req.tools, AllowlistTools):
+        # MCP servers start inside the sandbox, so their programs must exist there too.
+        for name in active_server_tools(req.tools):
+            server = req.tools.mcp_servers[name]
+            binds += _program_binds(server.command[0], host_path)[0]
+            secrets += tuple(server.env.values())
     system_prompt_target = (
         _sandbox_system_prompt_path(req.call_id)
         if req.system_prompt is not None
@@ -346,7 +359,8 @@ def _plan_sandbox(
         req, runner, prepared, Path(_SANDBOX_HOME)
     )
     agy_allowlist = runner == "agy" and isinstance(req.tools, AllowlistTools)
-    allowlist_dir = Path(_SANDBOX_ALLOWLIST_HOME) if agy_allowlist else None
+    has_allowlist_dir = needs_allowlist_dir(runner, req.tools)
+    allowlist_dir = Path(_SANDBOX_ALLOWLIST_HOME) if has_allowlist_dir else None
     argv = builtin_argv(
         runner,
         program,
@@ -391,7 +405,7 @@ def _plan_sandbox(
             env,
             system_prompt_target=system_prompt_target,
             hook_mounts=prepared.mounts if prepared is not None else (),
-            agy_allowlist_home=agy_allowlist,
+            allowlist_home=has_allowlist_dir,
         )
         yield SpawnPlan(
             argv=tuple(argv),

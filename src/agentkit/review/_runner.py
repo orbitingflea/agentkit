@@ -19,11 +19,13 @@ from agentkit.agent import (
     CallResult,
     CustomRunner,
     LaunchConfig,
+    McpServer,
     OneShotRequest,
     RunnerKind,
     RunnerResult,
     SandboxWorkspace,
     SecretScrubber,
+    Tools,
     auth_file_secrets,
 )
 from agentkit.review import (
@@ -36,6 +38,12 @@ from agentkit.review import (
     SeatProfile,
     SeatRequest,
     SeatResult,
+)
+from agentkit.review._inspect import (
+    SERVER_NAME,
+    TOOL_NAMES,
+    server_command,
+    server_mounts,
 )
 
 
@@ -187,6 +195,15 @@ def _adapt_custom_runner(
     return CustomRunner(name=runner_name, fn=_call)
 
 
+def inspection_tools(mounts: Iterable[PurePosixPath]) -> AllowlistTools:
+    """Allow only the read-only code and Git tools, without a shell or built-in tools."""
+    return AllowlistTools(
+        mcp_servers={SERVER_NAME: McpServer(server_command(mounts))},
+        allowed_mcp_tools=tuple(f"{SERVER_NAME}/{name}" for name in TOOL_NAMES),
+        allow_readonly_builtins=False,
+    )
+
+
 def run_attempt(
     *,
     seat: SeatProfile,
@@ -248,9 +265,12 @@ def run_attempt(
             )
             else {}
         )
-        tools = (
-            AllowlistTools(allow_readonly_builtins=False) if tool_free else FULL_TOOLS
-        )
+        tools: Tools = FULL_TOOLS
+        if tool_free:
+            tools = AllowlistTools(allow_readonly_builtins=False)
+        elif custom_fn is None:
+            tools = inspection_tools(mounts)
+            ws_mounts = {**mounts, **server_mounts()}
         workspace = SandboxWorkspace(
             mounts=ws_mounts,
             cwd=sandbox_cwd,

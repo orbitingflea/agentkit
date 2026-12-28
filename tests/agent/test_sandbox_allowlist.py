@@ -4,16 +4,12 @@ import json
 import os
 from pathlib import Path
 
-import pytest
-
 from agentkit.agent import (
     AllowlistTools,
-    ConfigError,
     LaunchConfig,
     McpServer,
     OneShotRequest,
     SandboxWorkspace,
-    run,
 )
 from agentkit.agent._argv import builtin_argv
 from agentkit.agent._env_hook import HookMount, PreparedLaunch
@@ -25,16 +21,11 @@ from agentkit.agent._sandbox import (
 )
 
 
-def test_sandbox_workspace_allowlist_rules() -> None:
+def test_sandbox_workspace_accepts_allowlists() -> None:
     cfg = LaunchConfig(runner="claude", model="m")
     ws = SandboxWorkspace({})
-    with_mcp = AllowlistTools(mcp_servers={"helper": McpServer(["python3", "/m.py"])})
-    with pytest.raises(ConfigError, match="mcp_servers"):
-        run("hi", config=cfg, workspace=ws, tools=with_mcp, ledger_path=None)
-    with pytest.raises(ConfigError, match="mcp_servers"):
-        OneShotRequest("c1", cfg, ws, with_mcp, "hi", 10.0)
-
     for allow in (
+        AllowlistTools(mcp_servers={"helper": McpServer(["python3", "/m.py"])}),
         AllowlistTools(allow_readonly_builtins=False),
         AllowlistTools(allow_readonly_builtins=True),
     ):

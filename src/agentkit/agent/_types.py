@@ -370,14 +370,6 @@ class OneShotRequest:
             self.persist_session or self.resume_id is not None
         ):
             raise ConfigError("SandboxWorkspace does not support persistent sessions")
-        if (
-            isinstance(self.workspace, SandboxWorkspace)
-            and isinstance(self.tools, AllowlistTools)
-            and self.tools.mcp_servers
-        ):
-            raise ConfigError(
-                "SandboxWorkspace does not support AllowlistTools with mcp_servers"
-            )
         check_system_prompt(
             self.system_prompt,
             self.config.runner,

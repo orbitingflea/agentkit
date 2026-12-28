@@ -112,6 +112,21 @@ def test_change_block_bounds_commits_and_paths() -> None:
     assert len(_find_prompt(huge, "").encode("utf-8")) < MAX_PROMPT_BYTES
 
 
+def test_change_block_keeps_the_approved_tool_wording() -> None:
+    assert (
+        "Your tools are read-only; inspect code statically and do not run tests."
+        " `/code` is a git repository. `HEAD` holds the base before the change, and the"
+        " change is staged in the index. Use the read-only git diff tool to inspect the"
+        " staged diff against `HEAD`. Write any file location as `<path>:<line>`"
+        " relative to `/code`.\n"
+    ) in _build_change_block(_ws(loader="git"))
+    assert (
+        "Your tools are read-only; inspect code statically and do not run tests."
+        " `/code` holds a frozen read-only copy of the files under review. Write any"
+        " file location as `<path>:<line>` relative to `/code`.\n"
+    ) in _build_change_block(_ws())
+
+
 def test_parse_find_bounds_finding_lengths(
     git_repo: Any, host_config_writer: Any, scripted_runner: Any
 ) -> None:
