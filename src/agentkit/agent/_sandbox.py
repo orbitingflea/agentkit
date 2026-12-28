@@ -348,7 +348,9 @@ def _plan_sandbox(
         # MCP servers start inside the sandbox, so their programs must exist there too.
         for name in active_server_tools(req.tools):
             server = req.tools.mcp_servers[name]
-            binds += _program_binds(server.command[0], host_path)[0]
+            found = shutil.which(server.command[0], path=host_path)
+            for hop in _symlink_chain(os.path.abspath(found)) if found else ():
+                binds += _program_binds(hop, host_path)[0]
             secrets += tuple(server.env.values())
     system_prompt_target = (
         _sandbox_system_prompt_path(req.call_id)

@@ -219,9 +219,9 @@ class Inspector:
         stat: bool = False,
         cursor: int = 0,
     ) -> str:
-        options = [*_PATCH_OPTIONS, f"--unified={context_lines}"]
-        options += ["--ignore-submodules=none"]
-        options += ["--stat"] if stat else []
+        options = [*_PATCH_OPTIONS, "--ignore-submodules=none"]
+        # --unified would add the patch to the summary.
+        options += ["--stat"] if stat else [f"--unified={context_lines}"]
         options += ["--cached"] if target is None else []
         return self._git("diff", options, cursor, revs=(base, target), paths=paths)
 

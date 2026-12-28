@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -84,6 +85,8 @@ def test_git_tools_show_the_staged_change_and_the_base(inspector: Inspector) -> 
     assert _ok(inspector, "git_show", object="HEAD:src/a.py") == "x = 1\n"
     assert "base" in _ok(inspector, "git_log", max_count=1)
     assert "M  src/a.py\n" in _ok(inspector, "git_status")
+    summary = _ok(inspector, "git_diff", stat=True)
+    assert "2 files changed" in summary and "@@" not in summary
 
 
 def test_tools_reject_escapes_options_and_bad_arguments(
@@ -207,7 +210,7 @@ def test_built_in_runners_get_the_same_tools_and_no_shell(
     monkeypatch.delenv("AGENT_LAUNCH_HOOK", raising=False)
     fake_bin = tmp_path / "cli" / "bin"
     write_exe(fake_bin / runner, _FAKE_CLI)
-    monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
+    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
 
     with freeze_workspace(
         git_repo.target(), {"note": "ctx"}, staging_dir=tmp_path / "stage"
