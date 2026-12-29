@@ -32,16 +32,23 @@ from agentkit._store_access._tokens import issue_token, write_client_config
 
 @pytest.fixture(autouse=True)
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("AGENTKIT_STORE_CONFIG", str(tmp_path / "store.json"))
 
 
+def _config_path() -> Path:
+    return Path(os.environ["XDG_CONFIG_HOME"]) / "agentkit-issue/config.toml"
+
+
 def _use_owner(url: str) -> None:
-    config = Path.home() / "config/agentkit-issue/config.toml"
+    config = _config_path()
     config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(f'url = "{url}"\n', encoding="utf-8")
+    escaped = url.replace("\x7f", "\\u007f")
+    config.write_text(f'url = "{escaped}"\n', encoding="utf-8")
 
 
 @pytest.fixture
@@ -219,6 +226,10 @@ def test_only_the_owner_serves(capsys: pytest.CaptureFixture[str]) -> None:
         "http://owner.invalid:8767?token=s3cr3t",
         "http://owner.invalid:8767#frag",
         "http://owner.invalid:notaport",
+        "http://owner.invalid:0",
+        "http://owner..invalid:8767",
+        "http://owner.invalid/café",
+        "http://owner.invalid\x7f",
     ],
 )
 def test_config_mistakes_are_errors(url: str) -> None:
@@ -232,7 +243,7 @@ def test_config_mistakes_are_errors(url: str) -> None:
 
 
 def test_invalid_utf8_config_is_an_issue_error() -> None:
-    config = Path.home() / "config/agentkit-issue/config.toml"
+    config = _config_path()
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_bytes(b"\xff\xfe")
     with pytest.raises(IssueError, match=r"config\.toml: "):
@@ -240,7 +251,7 @@ def test_invalid_utf8_config_is_an_issue_error() -> None:
 
 
 def test_a_config_link_to_nothing_does_not_make_an_owner() -> None:
-    config = Path.home() / "config/agentkit-issue/config.toml"
+    config = _config_path()
     config.parent.mkdir(parents=True)
     config.symlink_to("missing.toml")
     with pytest.raises(IssueError, match=r"config\.toml: "):
@@ -253,7 +264,7 @@ def test_a_config_link_to_nothing_does_not_make_an_owner() -> None:
 )
 def test_inaccessible_config_dir_does_not_make_an_owner() -> None:
     _use_owner("http://owner.invalid:8767")
-    config_dir = Path.home() / "config/agentkit-issue"
+    config_dir = _config_path().parent
     config_dir.chmod(0o000)
     try:
         with pytest.raises(IssueError, match=r"config\.toml: "):

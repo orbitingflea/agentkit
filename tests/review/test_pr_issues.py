@@ -21,6 +21,7 @@ from agentkit.review._pr.models import (
     PrState,
     serialize_pr_outcome,
 )
+from agentkit.review._pr.run import execute_pr_review
 from tests.review.conftest import ScriptedRunner
 
 _KEY = "sk-ant-api03-FAKE-test"
@@ -110,11 +111,12 @@ def _host(host_config_writer: Any, tmp_path: Path) -> Path:
     return host_config_writer(
         "host.toml",
         runs_database=tmp_path / "runs.sqlite",
+        limits={"staging_dir": tmp_path / "staging"},
         profiles={"finder": ("fake", "m-find"), "voter": ("fake", "m-vote")},
         panel={"finders": ["finder"], "voters": ["voter"], "classifier": "voter"},
         retries=(),
         extra_toml='[code_review]\nfail_reminder = "Fix blocking issues"\n'
-        f'[harnesses.claude]\nauth_files = ["{auth}"]\n',
+        f"[harnesses.claude]\nauth_files = [{json.dumps(str(auth))}]\n",
     )
 
 
@@ -445,3 +447,174 @@ def test_since_pins_review_md_to_trusted_merge_base(
     assert len(finder_prompts) == 1
     assert "TRUSTED_BASE_RULE" in finder_prompts[0]
     assert "UNTRUSTED_PR_RULE" not in finder_prompts[0]
+
+
+def test_retitled_issue_is_not_filed_again_on_repeat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    meta = _make_pr(*_seed_pr_repo(git_repo))
+    host = _host(host_config_writer, tmp_path)
+    gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
+    seats = _Seats()
+
+    def _forbid_find(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("filing should not list the entire issue repository")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(IssueFolder, "find", _forbid_find)
+        first = pr_review(
+            meta.url,
+            host_config=host,
+            runner_override={"fake": seats},
+            github_client=gh,
+        )
+        tracker = open_tracker()
+        first_ids = list(first.issues.values())
+        assert len(first_ids) == 2
+        tracker.update(first_ids[0], title="Retitled open issue")
+        tracker.update(first_ids[1], title="Retitled closed issue", state="closed")
+
+        second = pr_review(
+            meta.url,
+            host_config=host,
+            runner_override={"fake": seats},
+            github_client=gh,
+        )
+        assert second.issues == first.issues
+        assert len(seats.finder_prompts) == 1
+    assert [issue.id for issue in open_tracker().find(state=None)] == sorted(first_ids)
+
+
+def test_falsy_explicit_tracker_is_used_when_issue_module_is_disabled(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    config = tmp_path / ".agentkit" / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"modules": {"issue": false}}\n', encoding="utf-8")
+
+    class _SizedFolder(IssueFolder):
+        def __len__(self) -> int:
+            return len(self.find(state=None))
+
+    explicit = _SizedFolder(tmp_path / "explicit-issues")
+    assert not explicit
+
+    meta = _make_pr(*_seed_pr_repo(git_repo))
+    result = execute_pr_review(
+        meta.url,
+        host_config=_host(host_config_writer, tmp_path),
+        runner_override={"fake": _Seats()},
+        github_client=FakeGitHubClient(repo_path=git_repo.path, pr=meta),
+        issue_tracker=explicit,
+    )
+    assert result.status == "ok"
+    assert len(result.issues) == 2
+    assert len(explicit) == 2
+    assert open_tracker().find(state=None) == []
+
+
+def test_calls_database_failure_still_emits_issue_hint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    meta = _make_pr(*_seed_pr_repo(git_repo), state="open")
+    bad_calls_db = tmp_path / "calls_dir"
+    bad_calls_db.mkdir()
+    host = host_config_writer(
+        "calls_fail_host.toml",
+        runs_database=tmp_path / "runs.sqlite",
+        calls_database=bad_calls_db,
+        limits={"staging_dir": tmp_path / "staging"},
+        profiles={"finder": ("fake", "m-find"), "voter": ("fake", "m-vote")},
+        panel={"finders": ["finder"], "voters": ["voter"], "classifier": "voter"},
+        retries=(),
+    )
+    gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
+    result = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": _Seats()},
+        github_client=gh,
+    )
+    assert result.archive_error is not None
+    assert "calls_database" in result.archive_error
+    assert result.issue_hint is not None
+    assert f"agentkit review file-issues {result.run_id} " in result.issue_hint
+
+    gh.pr = replace(meta, state="merged")
+    monkeypatch.setattr("agentkit.review._pr.issues.GhCliGitHubClient", lambda: gh)
+    finding_id = result.findings[0].finding.id
+    code = main(["file-issues", result.run_id, finding_id, "--host", str(host)])
+    assert code == EXIT_OK
+    assert json.loads(capsys.readouterr().out)["issues"] == {finding_id: "i-1"}
+
+    bad_runs_db = tmp_path / "runs_dir"
+    bad_runs_db.mkdir()
+    runs_fail_host = host_config_writer(
+        "runs_fail_host.toml",
+        runs_database=bad_runs_db,
+        limits={"staging_dir": tmp_path / "staging"},
+        profiles={"finder": ("fake", "m-find"), "voter": ("fake", "m-vote")},
+        panel={"finders": ["finder"], "voters": ["voter"], "classifier": "voter"},
+        retries=(),
+    )
+    no_hint = pr_review(
+        meta.url,
+        host_config=runs_fail_host,
+        runner_override={"fake": _Seats()},
+        github_client=FakeGitHubClient(repo_path=git_repo.path, pr=meta),
+    )
+    assert no_hint.archive_error is not None
+    assert no_hint.issue_hint is None
+
+
+def test_file_issues_refuses_when_issue_module_is_disabled_or_malformed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    meta = _make_pr(*_seed_pr_repo(git_repo), state="open")
+    host = _host(host_config_writer, tmp_path)
+    gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
+    result = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": _Seats()},
+        github_client=gh,
+    )
+    finding_id = result.findings[0].finding.id
+    gh.pr = replace(meta, state="merged")
+    monkeypatch.setattr("agentkit.review._pr.issues.GhCliGitHubClient", lambda: gh)
+
+    config = tmp_path / ".agentkit" / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"modules": {"issue": false}}\n', encoding="utf-8")
+
+    open_when_disabled = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": _Seats()},
+        github_client=FakeGitHubClient(repo_path=git_repo.path, pr=meta),
+    )
+    assert open_when_disabled.issue_hint is None
+
+    code = main(["file-issues", result.run_id, finding_id, "--host", str(host)])
+    err = capsys.readouterr().err
+    assert code == EXIT_USAGE_OR_ERROR
+    assert "disabled" in err
+    assert open_tracker().find(state=None) == []
+
+    config.write_text("{not json\n", encoding="utf-8")
+    code = main(["file-issues", result.run_id, finding_id, "--host", str(host)])
+    err = capsys.readouterr().err
+    assert code == EXIT_USAGE_OR_ERROR
+    assert "config.json" in err
+    assert open_tracker().find(state=None) == []

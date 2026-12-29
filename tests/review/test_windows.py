@@ -161,7 +161,7 @@ def test_unsupported_commands_fail_on_windows(
 def test_windows_help_lists_only_supported_commands(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(sys, "platform", "win32")
     with pytest.raises(SystemExit):
         cli.main(["--help"])

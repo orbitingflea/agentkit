@@ -103,7 +103,7 @@ def default_client_config_path() -> Path:
     return Path.home() / ".config" / "agentkit" / "store.json"
 
 
-def _validate_client_url(url: str) -> str:
+def validate_client_url(url: str) -> str:
     if (
         not url
         or not url.isascii()
@@ -131,7 +131,7 @@ def _validate_client_url(url: str) -> str:
 
 def write_client_config(out_path: Path, url: str, token: str) -> None:
     """Write a client store URL and bearer token to out_path with 0600 permissions."""
-    clean_url = _validate_client_url(url)
+    clean_url = validate_client_url(url)
     if not token.strip():
         raise StoreValidationError("bearer token must not be empty")
     write_private_json(out_path, {"url": clean_url, "token": token})
@@ -150,7 +150,7 @@ def load_client_config(path: Path) -> ClientConfig:
     if not isinstance(url, str):
         raise StoreError(f"invalid client config {path}: missing url")
     try:
-        clean_url = _validate_client_url(url)
+        clean_url = validate_client_url(url)
     except StoreValidationError as exc:
         raise StoreError(f"invalid client config {path}: {exc}") from exc
     if not isinstance(token, str) or not token.strip():

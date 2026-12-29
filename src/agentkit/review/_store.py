@@ -249,6 +249,52 @@ def read_run_outcome(db_path: Path, run_id: str) -> Mapping[str, Any] | None:
     return None if row is None else json.loads(row[0])
 
 
+def read_filed_issues(db_path: Path, run_id: str) -> dict[str, str]:
+    """Read the recorded finding-ID to issue-ID mapping for run_id, if any."""
+    outcome = read_run_outcome(db_path, run_id)
+    if outcome is None:
+        return {}
+    raw = outcome.get("filed_issues")
+    if not isinstance(raw, Mapping):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def record_filed_issues(db_path: Path, run_id: str, issues: Mapping[str, str]) -> None:
+    """Merge filed finding-ID to issue-ID mappings into a saved review run."""
+    if not issues:
+        return
+    con = _connect_existing(db_path)
+    if con is None:
+        return
+    with contextlib.closing(con), con:
+        con.execute("BEGIN IMMEDIATE")
+        if not _has_table(con, "review_run"):
+            return
+        row = con.execute(
+            "SELECT outcome_json FROM review_run WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        if row is None:
+            return
+        outcome = json.loads(row[0])
+        existing = outcome.get("filed_issues")
+        merged = (
+            {
+                k: v
+                for k, v in existing.items()
+                if isinstance(k, str) and isinstance(v, str)
+            }
+            if isinstance(existing, dict)
+            else {}
+        )
+        merged.update(issues)
+        outcome["filed_issues"] = merged
+        con.execute(
+            "UPDATE review_run SET outcome_json = ? WHERE run_id = ?",
+            (json.dumps(outcome, sort_keys=True), run_id),
+        )
+
+
 def _has_table(con: sqlite3.Connection, table_name: str) -> bool:
     return (
         con.execute(

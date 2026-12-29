@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode
 
 from agentkit._issue_tracker._types import (
     Issue,
@@ -17,7 +17,9 @@ from agentkit._store_access import (
     StoreClient,
     StoreError,
     StoreHttpError,
+    StoreValidationError,
     resolve_client_config,
+    validate_client_url,
 )
 
 
@@ -27,23 +29,13 @@ def _given(**fields: object) -> dict[str, object]:
 
 def is_valid_owner_url(url: object) -> bool:
     """Return whether url is a plain http(s) owner address without credentials."""
-    if (
-        not isinstance(url, str)
-        or not url
-        or any(ch <= " " or ch in "?#" for ch in url)
-    ):
+    if not isinstance(url, str):
         return False
     try:
-        parsed = urlsplit(url)
-        _ = parsed.port
-    except ValueError:
+        validate_client_url(url)
+    except StoreValidationError:
         return False
-    return (
-        parsed.scheme in ("http", "https")
-        and bool(parsed.hostname)
-        and parsed.username is None
-        and parsed.password is None
-    )
+    return True
 
 
 class RemoteTracker:
