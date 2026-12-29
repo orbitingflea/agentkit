@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import stat
 import time
 from bisect import bisect_right
 from collections.abc import Collection, Mapping, Sequence
@@ -140,7 +142,9 @@ class TranscriptBookmark:
             if self.stop_at is None and not self.force_extract:
                 self.stop_at = now
                 self.quiet_stamp = ()
-            _save_bookmark(path, self)
+                _save_bookmark(path, self)
+            else:
+                _ensure_pending_marker(path.with_suffix(_PENDING_SUFFIX))
             return "pending"
 
     def to_dict(self) -> dict[str, Any]:
@@ -240,11 +244,20 @@ def load_bookmark(path: Path) -> TranscriptBookmark | None:
     return _parse_bookmark(data) if isinstance(data, dict) else None
 
 
+def _ensure_pending_marker(marker: Path) -> None:
+    try:
+        if stat.S_ISREG(os.lstat(marker).st_mode):
+            return
+    except FileNotFoundError:
+        pass
+    atomic_write_bytes(marker, b"")
+
+
 def _save_bookmark(path: Path, bm: TranscriptBookmark) -> None:
     """Write a bookmark under its lock; every pending bookmark has a marker beside it."""
     marker = path.with_suffix(_PENDING_SUFFIX)
     if bm.is_pending:
-        atomic_write_bytes(marker, b"")
+        _ensure_pending_marker(marker)
     atomic_write_json(path, bm.to_dict())
     if not bm.is_pending:
         marker.unlink(missing_ok=True)
@@ -427,7 +440,16 @@ def capture_batch(
 def _next_window(bdir: Path, settled: Sequence[str], size: int) -> list[str]:
     """Advance the sweep position and return the next `size` keys, wrapping at the end."""
     position = bdir / _SWEEP_FILENAME
-    last = position.read_bytes() if position.is_file() else b""
+    try:
+        last = read_regular_bytes(position) or b""
+    except FileNotFoundError:
+        last = b""
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise AgentKitMemoryError(
+                f"sweep file cannot be a symlink: {position}"
+            ) from exc
+        raise
     start = bisect_right(settled, last.decode("utf-8", "replace"))
     window = [*settled[start:], *settled[:start]][:size]
     if window:
