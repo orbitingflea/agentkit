@@ -15,6 +15,7 @@ from typing import Final, Literal, TypeAlias, get_args
 
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._mounts import DEFAULT_SANDBOX_CWD, validate_cwd, validate_mounts
+from agentkit.agent._platform import env_name
 
 CallStatus: TypeAlias = Literal["ok", "error"]
 WorkspaceKind: TypeAlias = Literal["sandbox", "host"]
@@ -279,7 +280,13 @@ def _check_memory_limit(value: object, label: str) -> None:
 
 @dataclass(frozen=True, slots=True)
 class SandboxWorkspace:
-    """Empty-root Linux bwrap workspace with read-only mounts and an isolated temporary home."""
+    """Isolated workspace with read-only mounts and a temporary home.
+
+    Linux uses an empty-root bwrap sandbox that shows each mount at its target path.
+    Windows uses a Microsoft MXC process container, which cannot rename paths: the agent
+    sees each mount at its host path, and the targets only name the mounts for ``cwd``.
+    A Windows tool server that needs files beside its program needs a mount for them.
+    """
 
     mounts: Mapping[PurePosixPath, Path]
     cwd: PurePosixPath = DEFAULT_SANDBOX_CWD
@@ -301,7 +308,7 @@ class SandboxWorkspace:
             _check_path(path, f"{label} item")
         object.__setattr__(self, "auth_files", tuple(self.auth_files))
         pass_env = _freeze_strings(self.pass_env, "SandboxWorkspace.pass_env")
-        object.__setattr__(self, "pass_env", pass_env)
+        object.__setattr__(self, "pass_env", tuple(map(env_name, pass_env)))
         _check_memory_limit(self.memory_limit_mb, "SandboxWorkspace.memory_limit_mb")
 
 
@@ -468,11 +475,12 @@ class LaunchConfig:
             )
         _check_path(self.binary_path, "LaunchConfig.binary_path", none_ok=True)
         secret_env = _freeze_strings(self.secret_env, "LaunchConfig.secret_env")
-        object.__setattr__(self, "secret_env", secret_env)
+        object.__setattr__(self, "secret_env", tuple(map(env_name, secret_env)))
         env = check_tags(self.extra_env, "LaunchConfig.extra_env")
         if any("=" in key for key in env):
             raise ConfigError("LaunchConfig.extra_env keys must not contain '='")
-        object.__setattr__(self, "extra_env", env)
+        names = {env_name(key): value for key, value in env.items()}
+        object.__setattr__(self, "extra_env", MappingProxyType(names))
         _check_count(self.max_input_tokens, "LaunchConfig.max_input_tokens")
         if self.lane is not None and (
             not isinstance(self.lane, str) or self.lane not in LAUNCH_LANES

@@ -27,6 +27,8 @@ from agentkit.agent._builtin import (
 )
 from agentkit.agent._env_hook import HookMount, PreparedLaunch
 from agentkit.agent._mounts import DEFAULT_SANDBOX_CWD
+from agentkit.agent._platform import IS_WINDOWS
+from agentkit.agent._sandbox_windows import plan_windows_sandbox
 from agentkit.agent._types import (
     FULL_TOOLS,
     AllowlistTools,
@@ -338,10 +340,9 @@ def _plan_sandbox(
     auth: Sequence[tuple[Path, bytes]],
     secrets: tuple[str, ...],
     program: str,
-    bwrap: str | None,
+    bwrap: str,
     prepared: PreparedLaunch | None,
 ) -> Generator[SpawnPlan, None, None]:
-    assert bwrap is not None
     host_path = os.environ.get("PATH", "/usr/bin:/bin")
     binds, sandbox_path = _program_binds(program, host_path)
     if isinstance(req.tools, AllowlistTools):
@@ -424,6 +425,26 @@ def run_sandboxed(req: OneShotRequest) -> RunnerResult:
     assert isinstance(runner, str)
     auth = read_auth_files(workspace.auth_files)
     secrets = tuple(s for _, data in auth for s in auth_file_secrets(data))
+
+    def plan(
+        active_runner: str,
+        program: str,
+        sandbox_program: str | None,
+        prepared: PreparedLaunch | None,
+    ) -> contextlib.AbstractContextManager[SpawnPlan]:
+        assert sandbox_program is not None
+        planner = plan_windows_sandbox if IS_WINDOWS else _plan_sandbox
+        return planner(
+            req,
+            workspace,
+            active_runner,
+            auth,
+            secrets,
+            program,
+            sandbox_program,
+            prepared,
+        )
+
     return run_builtin(
         req,
         runner=runner,
@@ -433,9 +454,7 @@ def run_sandboxed(req: OneShotRequest) -> RunnerResult:
         lane=config.lane or "call",
         ephemeral=True,
         cwd_for_hook=str(workspace.cwd),
-        plan_spawn=lambda active_runner, program, bwrap, active: _plan_sandbox(
-            req, workspace, active_runner, auth, secrets, program, bwrap, active
-        ),
-        target_home=_SANDBOX_HOME,
+        plan_spawn=plan,
+        target_home=None if IS_WINDOWS else _SANDBOX_HOME,
         early_secrets=secrets,
     )

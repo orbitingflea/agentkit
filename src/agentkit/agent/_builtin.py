@@ -27,7 +27,9 @@ from agentkit.agent._env_hook import (
 )
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._lease import launch_lease
+from agentkit.agent._mxc import find_wxc_exec, read_mxc_error
 from agentkit.agent._parse import parse_output
+from agentkit.agent._platform import IS_WINDOWS, find_program
 from agentkit.agent._proc import ProcError, ProcOutcome, run_process
 from agentkit.agent._types import (
     AllowlistTools,
@@ -75,6 +77,10 @@ _SESSION_INVALID_RE = re.compile(
 )
 
 
+# MXC ends the run at the deadline and cleans up; the outer job is only a backstop.
+_MXC_CLEANUP_SECONDS = 15.0
+
+
 @dataclass(frozen=True, slots=True)
 class BwrapWrap:
     """Bubblewrap binary and NUL-delimited --args options wrapping a SpawnPlan."""
@@ -88,7 +94,11 @@ class BwrapWrap:
 
 @dataclass(frozen=True, slots=True)
 class SpawnPlan:
-    """Resolved process launch parameters, optional bwrap wrapper, and secrets."""
+    """Resolved process launch parameters, optional bwrap wrapper, and secrets.
+
+    ``mxc`` marks a wxc-exec command, which ends the run at the deadline and reports its
+    own errors.
+    """
 
     argv: tuple[str, ...]
     env: Mapping[str, str]
@@ -97,6 +107,7 @@ class SpawnPlan:
     )
     cwd: Path | None = None
     bwrap: BwrapWrap | None = None
+    mxc: bool = False
     secrets: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -187,6 +198,15 @@ def classify_error(text: str, *, resuming: bool = False) -> ErrorKind | None:
     return None
 
 
+def _find_sandbox_program() -> str:
+    if IS_WINDOWS:
+        return find_wxc_exec()
+    found = shutil.which("bwrap")
+    if found is None:
+        raise ConfigError("bwrap not found")
+    return os.path.abspath(found)
+
+
 def resolve_binary(
     runner: str,
     binary_path: Path | None,
@@ -194,15 +214,21 @@ def resolve_binary(
     path: str | None = None,
     sandboxed: bool = False,
 ) -> str:
-    named = os.environ.get(f"AGENTKIT_{runner.upper()}_BIN") if sandboxed else None
+    variable = f"AGENTKIT_{runner.upper()}_BIN"
+    named = os.environ.get(variable) if sandboxed or IS_WINDOWS else None
     try:
         found = (
             str(binary_path.expanduser())
             if binary_path is not None
-            else named or shutil.which(runner, path=path)
+            else named or find_program(runner, path)
         )
     except RuntimeError as exc:
         raise ConfigError(str(exc)) from exc
+    if IS_WINDOWS and (found is None or not found.lower().endswith(".exe")):
+        raise ConfigError(
+            f"{runner}.exe not found: a script launcher ({found or runner + '.cmd'}) cannot"
+            f" be used; set {variable} to the {runner}.exe file"
+        )
     if found is None:
         raise ConfigError(f"{runner} not found")
     program = os.path.abspath(found)
@@ -227,6 +253,7 @@ def finish_builtin(
     home_isolated: bool,
     secrets: Sequence[str] = (),
     resume_id: str | None = None,
+    mxc: bool = False,
 ) -> RunnerResult:
     elapsed = int((time.monotonic() - started) * 1000)
     stderr = outcome.stderr
@@ -239,7 +266,8 @@ def finish_builtin(
         duration_ms=elapsed,
         peak_memory_mb=outcome.peak_memory_mb,
     )
-    if outcome.timed_out:
+    mxc_error = read_mxc_error(stderr) if mxc else None
+    if outcome.timed_out or mxc_error == "timed_out":
         return make_result(
             error_kind="timed_out",
             error_message=f"timed out after {timeout_seconds:g}s",
@@ -276,8 +304,8 @@ def finish_builtin(
     noise = parsed.error_kind == "invalid_output" and stderr_text
     parts = ("" if noise else parsed.error_message, stderr_text)
     detail = "\n".join(dict.fromkeys(p for p in parts if p))
-    kind = parsed.error_kind
-    if kind != "timed_out":
+    kind = "sandbox_failed" if mxc_error is not None else parsed.error_kind
+    if kind not in ("timed_out", "sandbox_failed"):
         reported = kind if kind == "cli_reported_error" else None
         nonzero = "cli_exit_nonzero" if outcome.returncode != 0 else None
         classified = classify_error(detail, resuming=resume_id is not None)
@@ -303,7 +331,7 @@ def _execute_plan(
         env=plan.env,
         child_memrun_overrides=plan.child_memrun_overrides,
         cwd=plan.cwd,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=timeout_seconds + (_MXC_CLEANUP_SECONDS if plan.mxc else 0),
         memory_limit_mb=memory_limit_mb,
     )
     if plan.bwrap is not None:
@@ -352,15 +380,9 @@ def run_builtin(
             path=binary_search_path,
             sandboxed=sandboxed,
         )
+        sandbox_program = _find_sandbox_program() if sandboxed else None
     except ConfigError as exc:
         return fail("setup_failed", str(exc))
-
-    bwrap: str | None = None
-    if sandboxed:
-        found_bwrap = shutil.which("bwrap")
-        if found_bwrap is None:
-            return fail("setup_failed", "bwrap not found")
-        bwrap = os.path.abspath(found_bwrap)
 
     alternate_programs: dict[str, str] = {}
     for candidate in _eligible_alternate_providers(
@@ -410,7 +432,10 @@ def run_builtin(
             start_label = "sandbox" if home_isolated else effective_runner
             try:
                 with plan_spawn(
-                    effective_runner, effective_program, bwrap, lease.prepared
+                    effective_runner,
+                    effective_program,
+                    sandbox_program,
+                    lease.prepared,
                 ) as plan:
                     if plan.secrets:
                         secrets = tuple(dict.fromkeys((*secrets, *plan.secrets)))
@@ -440,6 +465,7 @@ def run_builtin(
                 home_isolated=home_isolated,
                 secrets=secrets,
                 resume_id=req.resume_id,
+                mxc=plan.mxc,
             )
             return lease.result
     except LaunchHookError as exc:

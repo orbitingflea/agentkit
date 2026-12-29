@@ -20,6 +20,7 @@ from agentkit.agent._builtin import (
 )
 from agentkit.agent._env_hook import PreparedLaunch, host_bwrap_options
 from agentkit.agent._errors import ConfigError
+from agentkit.agent._platform import IS_WINDOWS, home_env, home_from_env
 from agentkit.agent._proc import _MEMRUN_ENV_KEYS
 from agentkit.agent._types import (
     AllowlistTools,
@@ -63,6 +64,8 @@ def _host_env(config: LaunchConfig, *, runner: str | None = None) -> dict[str, s
         # Allow nested headless claude runs when invoked from inside Claude Code.
         env.pop("CLAUDECODE", None)
         env.setdefault("CLAUDE_CODE_SILENT_TURN_REMINDER", "0")
+        if IS_WINDOWS:
+            env["CLAUDE_CODE_USE_POWERSHELL_TOOL"] = "1"
         if not config.prompt_caching:
             env["DISABLE_PROMPT_CACHING"] = "1"
     elif effective_runner == "agy":
@@ -85,10 +88,13 @@ def _plan_host(
     env = _host_env(req.config, runner=runner)
     bwrap: str | None = None
     if active is not None and active.mounts:
+        if IS_WINDOWS:
+            raise ConfigError("launch hook mounts are not supported on Windows")
         bwrap = shutil.which("bwrap", path=env.get("PATH")) or shutil.which("bwrap")
         if bwrap is None:
             raise ConfigError("bwrap not found")
-    host_home = Path(env["HOME"]) if env.get("HOME") else None
+    env_home = home_from_env(env)
+    host_home = Path(env_home) if env_home is not None else None
     orig_home = Path(
         os.path.abspath(host_home if host_home is not None else Path.home())
     )
@@ -172,7 +178,7 @@ def _plan_host(
                     run_env[key] = value
             run_env["AGENTKIT_AUTOMATED"] = "1"
         if runner == "agy" and allowlist_dir is not None:
-            run_env["HOME"] = str(allowlist_dir)
+            run_env |= home_env(str(allowlist_dir))
         yield SpawnPlan(
             argv=tuple(argv),
             env=run_env,

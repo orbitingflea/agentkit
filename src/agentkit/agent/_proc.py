@@ -1,5 +1,6 @@
-# One child process in its own process group: temp-file I/O, deadline, cgroup
-# cap via memrun (memgate), and full group teardown (SIGTERM, grace, SIGKILL).
+# One child process with temp-file I/O, a deadline, a hard memory cap, and full tree
+# teardown. POSIX uses a process group (SIGTERM, grace, SIGKILL) and memrun (memgate)
+# for the cap; Windows uses one Job Object for both.
 
 from __future__ import annotations
 
@@ -9,14 +10,18 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import IO
+
+if sys.platform == "win32":
+    from agentkit.agent._win32 import JobProcess
 
 KILL_GRACE_SECONDS = 2.0
 _PROC = Path("/proc")
@@ -48,11 +53,21 @@ class ProcOutcome:
     peak_memory_mb: int | None = None
 
 
-class ManagedProcess:
-    """Long-lived child process in its own session with pipe stdin and group teardown."""
+def windows_command_line(argv: Sequence[str]) -> str:
+    """Quote ``argv`` as the one command line string that Windows programs parse."""
+    return subprocess.list2cmdline(argv)
 
-    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+
+class ManagedProcess:
+    """Long-lived child process with pipe stdin and teardown of its whole tree."""
+
+    def __init__(
+        self,
+        proc: subprocess.Popen[bytes],
+        stop_tree: Callable[[], None] | None = None,
+    ) -> None:
         self._proc = proc
+        self._stop_tree = stop_tree
         self._lock = threading.Lock()
         self._stopped = False
 
@@ -101,7 +116,10 @@ class ManagedProcess:
         finally:
             if entered:
                 self._close_stdin_unlocked()
-                _stop_group(self._proc)
+                if self._stop_tree is not None:
+                    self._stop_tree()
+                else:
+                    _stop_group(self._proc)
 
 
 def spawn_process(
@@ -109,6 +127,15 @@ def spawn_process(
     *,
     env: Mapping[str, str],
 ) -> ManagedProcess:
+    if sys.platform == "win32":
+        job = JobProcess(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+        )
+        return ManagedProcess(job.popen, job.close)
     proc = subprocess.Popen(
         list(argv),
         stdin=subprocess.PIPE,
@@ -286,6 +313,57 @@ def _memrun_child_argv(
     return [env_bin, *unset_flags, "--", *set_pairs, *argv]
 
 
+def _child_env(
+    env: Mapping[str, str], overrides: Mapping[str, str | None]
+) -> dict[str, str]:
+    merged = {**env, **overrides}
+    return {key: value for key, value in merged.items() if value is not None}
+
+
+if sys.platform == "win32":
+
+    def _run_in_job(
+        argv: Sequence[str],
+        *,
+        stdin: bytes,
+        env: Mapping[str, str],
+        timeout_seconds: float,
+        memory_limit_mb: int,
+        cwd: Path | None,
+    ) -> ProcOutcome:
+        with (
+            tempfile.TemporaryFile() as fin,
+            tempfile.TemporaryFile() as fout,
+            tempfile.TemporaryFile() as ferr,
+        ):
+            fin.write(stdin)
+            fin.seek(0)
+            job = JobProcess(
+                argv,
+                stdin=fin,
+                stdout=fout,
+                stderr=ferr,
+                env=env,
+                cwd=cwd,
+                memory_limit_mb=memory_limit_mb,
+            )
+            try:
+                ended = job.wait(timeout_seconds)
+                peak = job.peak_memory_mb() if memory_limit_mb > 0 else None
+            finally:
+                job.close()
+            fout.seek(0)
+            ferr.seek(0)
+            return ProcOutcome(
+                returncode=job.popen.returncode,
+                stdout=fout.read(),
+                stderr=ferr.read(),
+                timed_out=ended == "timed_out",
+                memory_exceeded=ended == "memory_exceeded",
+                peak_memory_mb=peak,
+            )
+
+
 def run_process(
     argv: Sequence[str],
     *,
@@ -302,6 +380,17 @@ def run_process(
             raise ValueError(
                 f"child_memrun_overrides only accepts {_MEMRUN_ENV_KEYS}, got {key!r}"
             )
+    if sys.platform == "win32":
+        if pass_fds:
+            raise ProcError("pass_fds is not supported on Windows")
+        return _run_in_job(
+            argv,
+            stdin=stdin,
+            env=_child_env(env, child_memrun_overrides),
+            timeout_seconds=timeout_seconds,
+            memory_limit_mb=memory_limit_mb,
+            cwd=cwd,
+        )
     memrun: str | None = None
     if memory_limit_mb > 0:
         memrun = _find_memrun()
@@ -333,11 +422,7 @@ def run_process(
             ]
             proc_env.pop("MEMRUN_JOB", None)
         else:
-            for key, val in child_memrun_overrides.items():
-                if val is None:
-                    proc_env.pop(key, None)
-                else:
-                    proc_env[key] = val
+            proc_env = _child_env(proc_env, child_memrun_overrides)
             cmd = list(argv)
         fin.write(stdin)
         fin.seek(0)
