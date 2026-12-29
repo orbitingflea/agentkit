@@ -24,7 +24,7 @@ status: stable
 
 # agentkit issue
 
-`agentkit issue` is a small issue tracker for all repositories of one user or team. An issue has a repository, a title, a state (`open` or `closed`), labels and a Markdown body. There are no comments, and issues cannot be deleted. [`agentkit review pr`](review.md#pull-requests) files its findings here.[^filing]
+`agentkit issue` is a small issue tracker for all repositories of one user or team. An issue has a repository, a title, a state (`open` or `closed`), labels and a Markdown body. There are no comments, and issues cannot be deleted. [`agentkit review pr`](review.md#pull-requests) files the findings on merged pull requests here.[^filing]
 
 ```bash
 agentkit issue create --repo acme/app --title "Login times out" --label bug --body-file report.md
