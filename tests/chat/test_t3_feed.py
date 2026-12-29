@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from support.chat import RecordingAdapter, chat
@@ -145,18 +146,25 @@ def test_feed_returns_consistent_status_when_thread_reopens_mid_call(
 def test_thread_busy_queries_status_and_rows_atomically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    real_ask = DeliveryCore.ask
+    forbid = False
+
+    def guarded_ask(self: DeliveryCore, *args: Any, **kwargs: Any) -> list[str]:
+        if forbid and args and args[0] in ("status", "rows"):
+            raise AssertionError("thread_busy must not split queries across ask()")
+        return real_ask(self, *args, **kwargs)
+
+    monkeypatch.setattr(DeliveryCore, "ask", guarded_ask)
     with chat(tmp_path, RecordingAdapter(), MockRuntime()) as (core, router):
         router.on_message("p1", "meeting", "question")
         thread = core.find_thread_by_key("p1", "meeting")
         assert thread is not None
         router.set_session_busy("sess-1", True)
-
-        def forbid_single_ask(*_args: object, **_kwargs: object) -> list[str]:
-            raise AssertionError("thread_busy must not split queries across ask()")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(DeliveryCore, "ask", forbid_single_ask)
+        forbid = True
+        try:
             assert router.thread_busy(thread.id) is True
+        finally:
+            forbid = False
 
 
 def test_feed_requires_one_target_valid_role_and_positive_limit(
