@@ -194,7 +194,7 @@ def test_inline_mode_builtin_runner_uses_tool_free_sandbox_and_escalates_oversiz
     second = captured_calls[1]
     assert second["config"].model == "claude-opus-5-5"
     assert CODE_MOUNT in second["workspace"].mounts
-    assert second["tools"] == inspection_tools([CODE_MOUNT])
+    assert second["tools"] == inspection_tools({CODE_MOUNT: tmp_path})[0]
     assert "### File contents" not in second["prompt"]
     assert "/code" in second["prompt"]
 

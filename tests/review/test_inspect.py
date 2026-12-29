@@ -35,7 +35,7 @@ def inspector(git_repo: Any, tmp_path: Path) -> Inspector:
     (git_repo.path / "escape").symlink_to(tmp_path / "secret")
     rg = shutil.which("rg", path="/usr/bin:/bin") or shutil.which("rg")
     assert rg is not None
-    return Inspector([git_repo.path, note], rg=rg)
+    return Inspector({str(p): p for p in (git_repo.path, note)}, rg=rg)
 
 
 def _ok(inspector: Inspector, name: str, **arguments: Any) -> str:
