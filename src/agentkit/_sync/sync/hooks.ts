@@ -1,6 +1,6 @@
 import type { Agent } from "../abstract/hooks.ts";
 import type { TargetHomes } from "../abstract/sync.ts";
-import { inspectHooks, type InspectReport } from "../hooks/inspect.ts";
+import { configPath, inspectHooks, type InspectReport } from "../hooks/inspect.ts";
 import {
   type ChangePlan,
   codexHooksOff,
@@ -17,13 +17,14 @@ import {
   type Snapshots,
   snapshotText,
 } from "../hooks/installer.ts";
-import { AGENTS, errorText, isNoEntry, isObject, realPath, realPathOrNull } from "../hooks/shapes.ts";
+import { AGENTS, errorText, isNoEntry, isObject, onWindows, realPath, realPathOrNull } from "../hooks/shapes.ts";
 import {
   AGENT_NAMES,
   findingAt,
   kernelPath,
   type Planned,
 } from "./findings.ts";
+import { readHostSources } from "./windows.ts";
 
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodePath = process.getBuiltinModule("node:path");
@@ -154,6 +155,7 @@ export const hookFindings = (
   targets: ReadonlyArray<HookTarget>,
   scope: "global" | "project",
 ): ReadonlyArray<Planned> => {
+  if (onWindows()) return [];
   const level = scope === "global" ? "conflict" : "problem";
   const at = (agent: Agent | null, path: string | null) => ({ kind: "hooks", agent, path }) as const;
   const files = createSnapshots();
@@ -232,6 +234,17 @@ export const inspectSyncHooks = (
   home: string,
   options: { readonly user?: boolean; readonly projectsOf?: ReadonlyArray<string> },
 ) => {
+  if (onWindows()) {
+    const at = { kind: "hooks", agent: null, path: null } as const;
+    return {
+      ok: true as const,
+      config: readHostSources(home, configPath(home)),
+      rules: {
+        planned: [findingAt("note", at, "sync does not support hooks on Windows")],
+        recentFailures: [],
+      },
+    };
+  }
   const inspected = inspectHooks(home, options);
   if (!inspected.ok) {
     return {

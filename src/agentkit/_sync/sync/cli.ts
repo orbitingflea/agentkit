@@ -10,6 +10,7 @@ const USAGE = `Usage: agentkit <sync|check> [--home <dir>] [global|project] [fol
 Target flags replace that agent's default home; repeat one for more homes:
   --claude <dir>   --codex <dir>   --agy <dir>
   --codex-trust-dir <dir>  key Codex hook trust by <dir>/hooks.json instead of the target path
+On Windows, both skip hooks, and sync needs Developer Mode to create symbolic links.
 Exit codes: 0 done or in sync, 1 refused or something to fix, 2 wrong use, 3 a write failed.
 `;
 
