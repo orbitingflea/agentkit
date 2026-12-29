@@ -11,6 +11,7 @@ from agentkit.modules import enabled as enabled_modules
 from agentkit.review import (
     DEFAULT_PROJECT_FILE,
     AttachmentInput,
+    ConfigError,
     GitTarget,
     InputError,
     RunnerFn,
@@ -36,7 +37,7 @@ from agentkit.review._pr.github import (
 from agentkit.review._pr.issues import file_findings, format_issue_hint
 from agentkit.review._pr.models import PrReviewResult, scrub_pr_result
 from agentkit.review._runner import initial_scrubber
-from agentkit.review._workflow.run import execute_review
+from agentkit.review._workflow.run import execute_review, read_pr_review
 from agentkit.review._workspace.inputs import repo_roots
 
 
@@ -61,6 +62,23 @@ def _pr_attachment_name(existing: Mapping[str, AttachmentInput]) -> str:
     while f"pr-context-{idx}.md" in folded:
         idx += 1
     return f"pr-context-{idx}.md"
+
+
+def _is_issue_module_enabled() -> bool:
+    try:
+        return "issue" in enabled_modules(Path.home())
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _has_saved_pr_review(db_path: Path | None, run_id: str) -> bool:
+    if db_path is None:
+        return False
+    try:
+        saved = read_pr_review(db_path, run_id)
+    except ConfigError:
+        return False
+    return saved is not None and saved.pull_request is not None
 
 
 def execute_pr_review(
@@ -165,12 +183,11 @@ def execute_pr_review(
                     initial_pr, review_res.findings, scrubber, issue_tracker
                 )
     can_file_later = (
-        review_res.findings
+        bool(review_res.findings)
         and review_res.status == "ok"
         and initial_pr.state == "open"
-        and host.runs_database is not None
-        and review_res.archive_error is None
-        and review_res.pull_request is not None
+        and _is_issue_module_enabled()
+        and _has_saved_pr_review(host.runs_database, review_res.run_id)
     )
     status = "partial" if issue_error is not None else review_res.status
 

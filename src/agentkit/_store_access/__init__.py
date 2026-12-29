@@ -2,6 +2,7 @@
 
 from agentkit._store_access._client import StoreClient, resolve_client_config
 from agentkit._store_access._http import TokenHTTPServer, TokenRequestHandler
+from agentkit._store_access._tokens import validate_client_url
 from agentkit._store_access._types import (
     StoreError,
     StoreHttpError,
@@ -16,4 +17,5 @@ __all__ = [
     "TokenHTTPServer",
     "TokenRequestHandler",
     "resolve_client_config",
+    "validate_client_url",
 ]

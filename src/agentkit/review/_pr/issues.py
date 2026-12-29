@@ -5,10 +5,16 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from agentkit._issue_tracker import IssueError, IssueTracker, open_tracker
+from agentkit._issue_tracker import (
+    IssueError,
+    IssueTracker,
+    normalize_body,
+    open_tracker,
+)
 from agentkit._markdown import render
 from agentkit.agent import SecretScrubber
-from agentkit.review import InputError, JudgedFinding
+from agentkit.modules import enabled as enabled_modules
+from agentkit.review import ConfigError, InputError, JudgedFinding, RefusalError
 from agentkit.review._config import load_host_config
 from agentkit.review._pr.format import format_issue_body, format_issue_title
 from agentkit.review._pr.github import (
@@ -29,18 +35,31 @@ def file_findings(
     tracker: IssueTracker | None = None,
 ) -> tuple[dict[str, str], str | None]:
     """Return the issue ID for each filed finding, and the error that stopped filing."""
+    items = list(findings)
+    if not items:
+        return {}, None
     issues: dict[str, str] = {}
     try:
-        tracker = tracker or open_tracker()
-        for judged in findings:
+        active = open_tracker() if tracker is None else tracker
+        by_body: dict[str, str] = {}
+        for known in active.find(repo=pr.repo_slug, state=None):
+            by_body.setdefault(known.body, known.id)
+        for judged in items:
             location = scrubber.scrub_text(judged.finding.location)
             problem = scrubber.scrub_text(judged.finding.problem)
-            issue = tracker.create(
+            body = normalize_body(
+                format_issue_body(judged.verdict, location, problem, pr.url)
+            )
+            if (existing_id := by_body.get(body)) is not None:
+                issues[judged.finding.id] = existing_id
+                continue
+            issue = active.create(
                 repo=pr.repo_slug,
                 title=format_issue_title(location, problem),
-                body=format_issue_body(judged.verdict, location, problem, pr.url),
+                body=body,
                 labels=(judged.verdict,),
             )
+            by_body[issue.body] = issue.id
             issues[judged.finding.id] = issue.id
     except (IssueError, OSError) as exc:
         return issues, str(exc)
@@ -55,6 +74,12 @@ def file_saved_findings(
     github_client: GitHubClient | None = None,
 ) -> tuple[dict[str, str], str | None]:
     """File the chosen findings of a saved review of a pull request that is now merged."""
+    try:
+        active_modules = enabled_modules(Path.home())
+    except (OSError, TypeError, ValueError) as exc:
+        raise ConfigError(str(exc)) from exc
+    if "issue" not in active_modules:
+        raise RefusalError("issue module is disabled")
     host = load_host_config(host_config)
     saved = (
         None
@@ -71,7 +96,7 @@ def file_saved_findings(
             f"review {run_id} has no finding {', '.join(unknown)}; "
             f"it has {', '.join(findings) or 'none'}"
         )
-    github = github_client or GhCliGitHubClient()
+    github = GhCliGitHubClient() if github_client is None else github_client
     pr = github.get_pr(parse_pr_ref(saved.pull_request))
     if pr.state != "merged":
         raise InputError(
