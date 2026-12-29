@@ -74,40 +74,48 @@ class DeliveryCore:
         Raises the error of a save that failed. The rows on the disk are then the old ones.
         The answer leaves out threads whose log cannot be read. With `strict`, raises that error.
         """
-        error: Exception | None = None
         with self._lock:
-            try:
-                self._say(question)
-                while (reply := self._hear())[0] != "ok":
-                    if reply[0] == "log":
-                        try:
-                            found = self._read_log(reply[1])
-                        except DISK_ERRS as exc:
-                            logger.warning(
-                                "Skipping unreadable log %s: %s", reply[1], exc
-                            )
-                            found, error = None, exc if strict else error
-                        if found is None:
-                            self._say(("gone",))
-                            continue
-                        if logs is not None:
-                            logs[reply[1]] = found
-                        self._say(_log_fields(found[1]))
-                        continue
+            return self._ask_locked(question, logs, strict)
+
+    def ask_many(self, *questions: Sequence[Field]) -> list[list[str]]:
+        """Run multiple read-only queries under one lock acquisition."""
+        with self._lock:
+            return [self._ask_locked(question, None, False) for question in questions]
+
+    def _ask_locked(
+        self, question: Sequence[Field], logs: Logs | None, strict: bool
+    ) -> list[str]:
+        error: Exception | None = None
+        try:
+            self._say(question)
+            while (reply := self._hear())[0] != "ok":
+                if reply[0] == "log":
                     try:
-                        self._save(reply[1:])
-                        self._say((True,))
-                    except AmbiguousSaveError:
-                        raise
+                        found = self._read_log(reply[1])
                     except DISK_ERRS as exc:
-                        error = exc
-                        self._say((False,))
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    self._proc.kill()
-                with contextlib.suppress(OSError):
-                    self._proc.wait()
-                raise
+                        logger.warning("Skipping unreadable log %s: %s", reply[1], exc)
+                        found, error = None, exc if strict else error
+                    if found is None:
+                        self._say(("gone",))
+                        continue
+                    if logs is not None:
+                        logs[reply[1]] = found
+                    self._say(_log_fields(found[1]))
+                    continue
+                try:
+                    self._save(reply[1:])
+                    self._say((True,))
+                except AmbiguousSaveError:
+                    raise
+                except DISK_ERRS as exc:
+                    error = exc
+                    self._say((False,))
+        except BaseException:
+            with contextlib.suppress(OSError):
+                self._proc.kill()
+            with contextlib.suppress(OSError):
+                self._proc.wait()
+            raise
         if error is not None:
             raise error
         return reply[1:]

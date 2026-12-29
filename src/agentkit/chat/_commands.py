@@ -174,7 +174,8 @@ def _run(
             raise ValueError("role must be 'all' or 'agent'")
         p, thread = _target(router, sid, cmd, ref, ch_of(ch))
         busy = router.thread_busy(thread.id)
-        msgs = core.thread_log(p, thread.id).live
+        thread, log = core.thread_snapshot(p, thread.id)
+        msgs = log.live
         if role == "agent":
             msgs = [m for m in msgs if m.role == "agent"]
         if limit is not None:

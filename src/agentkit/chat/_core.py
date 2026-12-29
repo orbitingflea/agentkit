@@ -508,6 +508,15 @@ class Core:
             return self._store.log(project, thread_id)
 
     @gated
+    def thread_snapshot(
+        self, project: str, thread_id: str
+    ) -> tuple[T.Thread, T.ThreadLog]:
+        with self._store.locked():
+            return self._store.require(project, thread_id), self._store.log(
+                project, thread_id
+            )
+
+    @gated
     def scan_threads(
         self, *, project_filter: Callable[[str], bool] | None = None
     ) -> list[tuple[str, str, T.Thread | Exception]]:

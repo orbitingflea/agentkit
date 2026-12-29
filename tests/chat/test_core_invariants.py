@@ -17,7 +17,6 @@ from agentkit.chat._types import ListedThread
 
 _CANARY_TOKEN = "ghp_" + "k9mPqR2vWx7nZb4cDf8hJk3sTy6uLp5qMn0r"
 _CANARY_ENV = "HOME=/home/ubuntu\nPATH=/usr/bin:/bin\nUSER=ubuntu\nSHELL=/bin/bash"
-_UNGATED_PUBLIC = frozenset({"close"})
 
 
 def test_i1_all_public_core_methods_reject_after_close_with_zero_adapter_calls(
@@ -77,6 +76,7 @@ def test_i1_all_public_core_methods_reject_after_close_with_zero_adapter_calls(
         lambda: core.list_message_records("p1", "k1"),
         lambda: core.has_live_ext_id("p1", thread.id, "1"),
         lambda: core.thread_log("p1", thread.id),
+        lambda: core.thread_snapshot("p1", thread.id),
         lambda: core.scan_threads(),
         lambda: core.log_signature("p1", thread.id),
         lambda: core.other_open_threads("p1", thread.id),
