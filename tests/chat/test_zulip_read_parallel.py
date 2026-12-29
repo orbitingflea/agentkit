@@ -293,3 +293,49 @@ def test_readonly_timestamps_stay_complete_and_deterministic_past_cache_cap(
             window_fetches.clear()
             ro.list_threads()
             assert sorted(window_fetches) == [20, 21, 22, 23]
+
+
+def test_run_bounded_on_result_bounds_submissions_during_head_stall() -> None:
+    release_first = threading.Event()
+    window_completed = threading.Event()
+    started: list[int] = []
+    finished_later = 0
+    state_lock = threading.Lock()
+    applied: list[int] = []
+    started_during_stall: list[int] = []
+
+    def _work(item: int) -> int:
+        nonlocal finished_later
+        with state_lock:
+            started.append(item)
+        if item == 0:
+            release_first.wait(timeout=5.0)
+            return item
+        if item < zulip_read._MAX_READ_WORKERS:
+            with state_lock:
+                finished_later += 1
+                if finished_later == zulip_read._MAX_READ_WORKERS - 1:
+                    window_completed.set()
+        return item
+
+    def _release_after_window_finishes() -> None:
+        assert window_completed.wait(timeout=5.0)
+        time.sleep(0.03)
+        with state_lock:
+            started_during_stall.append(len(started))
+        release_first.set()
+
+    releaser = threading.Thread(target=_release_after_window_finishes)
+    releaser.start()
+    try:
+        items = list(range(20))
+        out = zulip_read._run_bounded(
+            items, _work, on_result=lambda item, res: applied.append(res)
+        )
+    finally:
+        release_first.set()
+        releaser.join(timeout=5.0)
+
+    assert started_during_stall == [zulip_read._MAX_READ_WORKERS]
+    assert out == []
+    assert applied == list(range(20))
