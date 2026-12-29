@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -197,6 +198,7 @@ def test_resolve_repo_folder_ignore_on_unborn_split_index_repo(tmp_path: Path) -
     marker = tmp_path / "hook-ran"
     if os.name != "nt":
         hook = repo_dir / ".git/hooks/post-index-change"
+        hook.parent.mkdir(parents=True, exist_ok=True)
         hook.write_text(f"#!/bin/sh\necho ran > '{marker}'\n", encoding="utf-8")
         hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
     (repo_dir / "docs/drafts").mkdir(parents=True)
@@ -213,3 +215,20 @@ def test_resolve_repo_folder_ignore_on_unborn_split_index_repo(tmp_path: Path) -
     after = {p.relative_to(repo_dir / ".git") for p in (repo_dir / ".git").rglob("*")}
     assert after == before
     assert not marker.exists()
+
+
+def test_resolve_repo_folder_wraps_tempdir_oserror_in_doc_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_dir = tmp_path / "repo"
+    _init_repo(repo_dir)
+    (repo_dir / "docs/guides").mkdir(parents=True)
+    blocking_file = tmp_path / "not-a-dir"
+    blocking_file.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(tempfile, "tempdir", str(blocking_file))
+
+    repo = RepoConfig(
+        name="app", path=repo_dir, subdir="docs", ignore=("docs/drafts/**",)
+    )
+    with pytest.raises(DocError, match="temporary git index"):
+        resolve_repo_folder(repo, "docs/guides")

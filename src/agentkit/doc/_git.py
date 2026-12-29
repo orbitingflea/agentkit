@@ -306,27 +306,32 @@ def _matches_ignore(
         root, ["hash-object", "-t", "blob", "--stdin"], stdin=""
     ).stdout.strip()
     index_info = "".join(f"100644 {empty_blob}\t{path}\0" for path in probes)
-    with tempfile.TemporaryDirectory(prefix="agentkit-doc-index-") as tmp_dir:
-        extra_env = {"GIT_INDEX_FILE": str(Path(tmp_dir) / "index")}
-        cfg = (
-            "-c",
-            "core.splitIndex=false",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            f"core.hooksPath={Path(tmp_dir) / 'hooks'}",
-        )
-        _run_git(
-            root,
-            [*cfg, "update-index", "-z", "--index-info"],
-            stdin=index_info,
-            extra_env=extra_env,
-        )
-        proc = _run_git(
-            root,
-            [*cfg, "ls-files", "-z", "--cached", *pathspec],
-            extra_env=extra_env,
-        )
+    try:
+        with tempfile.TemporaryDirectory(prefix="agentkit-doc-index-") as tmp_dir:
+            extra_env = {"GIT_INDEX_FILE": str(Path(tmp_dir) / "index")}
+            cfg = (
+                "-c",
+                "core.splitIndex=false",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                f"core.hooksPath={Path(tmp_dir) / 'hooks'}",
+            )
+            _run_git(
+                root,
+                [*cfg, "update-index", "-z", "--index-info"],
+                stdin=index_info,
+                extra_env=extra_env,
+            )
+            proc = _run_git(
+                root,
+                [*cfg, "ls-files", "-z", "--cached", *pathspec],
+                extra_env=extra_env,
+            )
+    except OSError as exc:
+        raise DocError(
+            f"failed to manage temporary git index in {root}: {exc}"
+        ) from exc
     return not any(proc.stdout.split("\0"))
 
 
