@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import fnmatch
 import os
 import subprocess
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -65,9 +65,11 @@ class _DocTree(NamedTuple):
     pathspec: tuple[str, ...]
 
 
-def _git_env() -> dict[str, str]:
+def _git_env(extra_env: Mapping[str, str] | None = None) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_STRIP}
     env["GIT_TERMINAL_PROMPT"] = "0"
+    if extra_env:
+        env.update(extra_env)
     return env
 
 
@@ -77,12 +79,13 @@ def _run_git(
     *,
     check: bool = True,
     stdin: str | None = None,
+    extra_env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         ["git", "-C", str(repo_path), *args],
         stdin=subprocess.DEVNULL if stdin is None else None,
         input=stdin,
-        env=_git_env(),
+        env=_git_env(extra_env),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -296,107 +299,38 @@ def _resolve_folder(root: Path, folder: str) -> str:
     return target.relative_to(root).as_posix()
 
 
-def _to_fnmatch(token: str) -> str | None:
-    out: list[str] = []
-    i = 0
-    n = len(token)
-    while i < n:
-        ch = token[i]
-        if ch == "\\":
-            if i + 1 >= n:
-                return None
-            nxt = token[i + 1]
-            out.append(f"[{nxt}]" if nxt in "*?[" else nxt)
-            i += 2
-        elif ch == "[":
-            i += 1
-            neg = i < n and token[i] in ("^", "!")
-            if neg:
-                i += 1
-            body: list[str] = []
-            trailing_dash = False
-            while i < n and (not (body or trailing_dash) or token[i] != "]"):
-                if token[i] == "\\" and i + 1 < n:
-                    nxt = token[i + 1]
-                    if nxt == "-":
-                        trailing_dash = True
-                    else:
-                        body.append(nxt)
-                    i += 2
-                else:
-                    body.append(token[i])
-                    i += 1
-            if i >= n:
-                return None
-            i += 1
-            if "]" in body[1:]:
-                body = ["]", *(c for c in body if c != "]")]
-            if not neg and body and body[0] == "!":
-                if len(body) >= 3 and body[1] == "-":
-                    body = [body[2], *body]
-                elif len(body) > 1:
-                    body = [*body[1:], "!"]
-                elif trailing_dash:
-                    body = ["-", "!"]
-                    trailing_dash = False
-            if trailing_dash:
-                body.append("-")
-            if not neg and body == ["!"]:
-                out.append("!")
-            else:
-                prefix = "!" if neg else ""
-                out.append(f"[{prefix}{''.join(body)}]")
-        else:
-            out.append(ch)
-            i += 1
-    return "".join(out)
-
-
-def _glob_parts_match(path: tuple[str, ...], pat: tuple[str, ...]) -> bool:
-    states = {0}
-    for token in pat:
-        if token == "**":
-            states = set(range(min(states), len(path) + 1))
-        else:
-            translated = _to_fnmatch(token)
-            if translated is None:
-                return False
-            states = {
-                i + 1
-                for i in states
-                if i < len(path) and fnmatch.fnmatchcase(path[i], translated)
-            }
-        if not states:
-            return False
-    return len(path) in states
-
-
 def _matches_ignore(
-    resolved: str, patterns: tuple[str, ...], probes: Sequence[str]
+    root: Path, probes: Sequence[str], pathspec: tuple[str, ...]
 ) -> bool:
-    if not probes:
-        return True
-    parts = () if resolved == "." else PurePosixPath(resolved).parts
-    remaining = {(*parts, name) for name in probes}
-    for raw in patterns:
-        if not any(ch in raw for ch in "*?["):
-            base = () if raw.rstrip("/") in ("", ".") else PurePosixPath(raw).parts
-            if parts[: len(base)] == base:
-                return True
-            continue
-        if raw.endswith("/"):
-            continue
-        pat_parts = tuple(p for p in raw.split("/") if p not in ("", "."))
-        if pat_parts:
-            remaining = {p for p in remaining if not _glob_parts_match(p, pat_parts)}
-            if not remaining:
-                return True
-    return False
+    empty_blob = _run_git(
+        root, ["hash-object", "-t", "blob", "--stdin"], stdin=""
+    ).stdout.strip()
+    index_info = "".join(f"100644 {empty_blob}\t{path}\0" for path in probes)
+    with tempfile.TemporaryDirectory(prefix="agentkit-doc-index-") as tmp_dir:
+        extra_env = {"GIT_INDEX_FILE": str(Path(tmp_dir) / "index")}
+        cfg = (
+            "-c",
+            "core.splitIndex=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            f"core.hooksPath={Path(tmp_dir) / 'hooks'}",
+        )
+        _run_git(
+            root,
+            [*cfg, "update-index", "-z", "--index-info"],
+            stdin=index_info,
+            extra_env=extra_env,
+        )
+        proc = _run_git(
+            root,
+            [*cfg, "ls-files", "-z", "--cached", *pathspec],
+            extra_env=extra_env,
+        )
+    return not any(proc.stdout.split("\0"))
 
 
-def _gitignored_probes(root: Path, resolved: str) -> set[str]:
-    prefix = "" if resolved == "." else f"{resolved}/"
-    probes = tuple(f"{prefix}{name}" for name in _PROBE_MARKDOWN_NAMES)
+def _gitignored_probes(root: Path, probes: Sequence[str]) -> set[str]:
     proc = _run_git(
         root,
         ["check-ignore", "-z", "--stdin"],
@@ -408,12 +342,7 @@ def _gitignored_probes(root: Path, resolved: str) -> set[str]:
         raise DocError(f"git check-ignore failed in {root}: {detail}")
     if proc.returncode == 1:
         return set()
-    ignored = {item for item in proc.stdout.split("\0") if item}
-    return {
-        name
-        for name, path in zip(_PROBE_MARKDOWN_NAMES, probes, strict=True)
-        if path in ignored
-    }
+    return {item for item in proc.stdout.split("\0") if item}
 
 
 def _in_same_git_repo(root: Path, resolved: str) -> bool:
@@ -423,22 +352,33 @@ def _in_same_git_repo(root: Path, resolved: str) -> bool:
     return proc.returncode == 0 and Path(proc.stdout.strip()).resolve() == root
 
 
-def _is_folder_ignored(root: Path, resolved: str, ignore: tuple[str, ...]) -> bool:
-    gitignored = _gitignored_probes(root, resolved)
-    remaining = tuple(name for name in _PROBE_MARKDOWN_NAMES if name not in gitignored)
-    return _matches_ignore(resolved, ignore, remaining)
+def _is_folder_ignored(
+    root: Path,
+    resolved: str,
+    ignore: tuple[str, ...],
+    pathspec: tuple[str, ...],
+) -> bool:
+    prefix = "" if resolved == "." else f"{resolved}/"
+    probes = tuple(f"{prefix}{name}" for name in _PROBE_MARKDOWN_NAMES)
+    gitignored = _gitignored_probes(root, probes)
+    remaining = tuple(path for path in probes if path not in gitignored)
+    if not remaining:
+        return True
+    if not ignore:
+        return False
+    return _matches_ignore(root, remaining, pathspec)
 
 
 def resolve_repo_folder(repo: RepoConfig, folder: str) -> str:
     """Normalize a repository-relative folder and verify it is in the documentation tree."""
-    root, subdir, _ = _doc_tree(repo)
+    root, subdir, pathspec = _doc_tree(repo)
     resolved = _resolve_folder(root, folder)
     if not PurePosixPath(resolved).is_relative_to(subdir):
         raise DocError(f"folder {resolved!r} is outside subdir {subdir!r}")
     if _is_hidden(resolved, subdir):
         raise DocError(f"folder {resolved!r} is hidden")
     if resolved not in discover_folders(repo):
-        if _is_folder_ignored(root, resolved, repo.ignore):
+        if _is_folder_ignored(root, resolved, repo.ignore, pathspec):
             raise DocError(f"folder {resolved!r} is ignored")
         if not _in_same_git_repo(root, resolved):
             raise DocError(f"folder {resolved!r} is in a nested git repository")
