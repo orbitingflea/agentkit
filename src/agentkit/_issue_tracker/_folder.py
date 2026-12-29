@@ -20,27 +20,34 @@ from agentkit._issue_tracker._types import (
     IssueState,
     ValidationError,
 )
+from agentkit._markdown import literal_prefix, render
 from agentkit.agent._file_lock import ensure_private_dir, try_lock_file
 
 _LOCK_WAIT_SECONDS = 20.0
-_FENCE = "---\n"
 
 
 def format_issue(issue: Issue) -> str:
     fields = issue.fields()
     body = fields.pop("body")
-    lines = (f"{k}: {json.dumps(v, ensure_ascii=False)}\n" for k, v in fields.items())
-    return f"{_FENCE}{''.join(lines)}{_FENCE}" + (f"{body}\n" if body else "")
+    header = "\n".join(
+        f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in fields.items()
+    )
+    return render("issue/document", header=header, body=f"{body}\n" if body else "")
 
 
 def parse_issue(text: str) -> Issue:
-    opening, fence, rest = text.partition(_FENCE)
-    header, end, body = rest.partition(f"\n{_FENCE}")
-    if opening or not fence or not end:
+    fence = literal_prefix("issue/document")
+    opening, sep, rest = text.partition(fence)
+    header, end, body = rest.partition(f"\n{fence}")
+    if opening or not sep or not end:
         raise ValidationError("expected a header between two `---` lines")
     fields: dict[str, object] = {}
     for line in header.split("\n"):
-        name, _, value = line.partition(": ")
+        name, colon, value = line.partition(": ")
+        if not colon:
+            raise ValidationError(f"expected `field: value`, got {line!r}")
+        if name in fields or name == "body":
+            raise ValidationError(f"duplicate header field: {name!r}")
         try:
             fields[name] = json.loads(value)
         except ValueError as exc:

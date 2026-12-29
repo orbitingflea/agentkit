@@ -6,7 +6,7 @@ import os
 import tomllib
 from pathlib import Path
 
-from agentkit._issue_tracker._client import RemoteTracker
+from agentkit._issue_tracker._client import RemoteTracker, is_valid_owner_url
 from agentkit._issue_tracker._folder import IssueFolder
 from agentkit._issue_tracker._types import IssueError, IssueTracker
 
@@ -25,15 +25,19 @@ def default_root() -> Path:
 def owner_url() -> str | None:
     """Return the address of the machine that owns the issues, or None on that machine."""
     path = _base_dir("XDG_CONFIG_HOME", ".config") / "config.toml"
-    if not os.path.lexists(path):
-        return None
     try:
         config = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise IssueError(f"{path}: a link to nothing") from None
+        return None
     except (OSError, ValueError) as exc:
         raise IssueError(f"{path}: {exc}") from exc
     url = config.pop("url", "")
-    if config or not str(url).startswith(("http://", "https://")):
-        raise IssueError(f"{path}: expected only `url`, the http address of the owner")
+    if config or not is_valid_owner_url(url):
+        raise IssueError(
+            f"{path}: expected only `url`, an http address of the owner without credentials"
+        )
     return url
 
 
