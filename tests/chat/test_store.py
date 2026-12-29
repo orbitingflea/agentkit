@@ -168,6 +168,31 @@ def test_find_by_id_releases_deleted_metadata(
     assert loaded[0]() is None
 
 
+def test_find_by_id_keeps_surviving_cache_after_dir_touch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ThreadStore(tmp_path)
+    for idx in range(5):
+        store.save("a", Thread(f"t{idx}", f"k{idx}", f"T{idx}"))
+    assert len(store.list_all("a")) == 5
+
+    opened: list[str] = []
+    real_open = open
+
+    def counting_open(file: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(file).endswith(".json"):
+            opened.append(Path(file).name)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", counting_open)
+    touch = tmp_path / "a" / "threads" / ".touch"
+    touch.write_text("x")
+    touch.unlink()
+    assert store.find_by_id("missing") == []
+    assert len(store.list_all("a")) == 5
+    assert opened == []
+
+
 def test_find_by_id_raises_only_for_matching_symlink_loop(tmp_path: Path) -> None:
     d = tmp_path / "a" / "threads"
     d.mkdir(parents=True)

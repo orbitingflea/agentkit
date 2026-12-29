@@ -152,7 +152,7 @@ class LogEntry:
     ext_id: str = ""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class ThreadLog:
     """Immutable snapshot of a thread's log in write order, deleted entries included."""
 
@@ -163,11 +163,6 @@ class ThreadLog:
         """Return undeleted messages in chronological write order."""
         return [entry.message for entry in self.entries if not entry.deleted]
 
-    @property
-    def ids(self) -> tuple[str, ...]:
-        """Return every message ID ever written, including deleted ones."""
-        return tuple(entry.message.id for entry in self.entries)
-
     def pos(self, msg_id: str | None) -> int | None:
         """Return the 0-based index of `msg_id` (counting deleted entries), or None."""
         if msg_id is None:
@@ -176,15 +171,6 @@ class ThreadLog:
             if entry.message.id == msg_id:
                 return idx
         return None
-
-    def after(self, anchor: str | None) -> list[Message]:
-        """Return live messages strictly after `anchor` (all live if None or empty)."""
-        if not anchor:
-            return self.live
-        idx = self.pos(anchor)
-        if idx is None:
-            raise ValueError(f"Unknown message id: {anchor!r}")
-        return [entry.message for entry in self.entries[idx + 1 :] if not entry.deleted]
 
 
 @dataclass(frozen=True, slots=True)

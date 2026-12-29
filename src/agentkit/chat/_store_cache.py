@@ -196,13 +196,7 @@ class MetaCache:
                 proj.mark_corrupt(tid)
                 errors[tid] = exc
                 continue
-            if entry is not None and entry.sig == (
-                st.st_dev,
-                st.st_ino,
-                st.st_size,
-                st.st_mtime_ns,
-                st.st_ctime_ns,
-            ):
+            if entry is not None and entry.sig == stat_sig(st):
                 continue
             stale.append(tid)
         for tid in missing:
@@ -226,16 +220,10 @@ class MetaCache:
         proj = self._projects.get(p)
         try:
             fsig = stat_sig(os.stat(path))
-        except FileNotFoundError:
-            if proj is not None and tid in proj.tid_set:
-                proj.remove(tid)
-                proj.dir_sig = None
-            return None
-        if proj is not None:
-            prev = proj.entries.get(tid)
-            if prev is not None and prev.sig == fsig:
-                return clone_thread(prev.thread)
-        try:
+            if proj is not None:
+                prev = proj.entries.get(tid)
+                if prev is not None and prev.sig == fsig:
+                    return clone_thread(prev.thread)
             rsig, thread = self._read(path)
         except FileNotFoundError:
             if proj is not None and tid in proj.tid_set:
@@ -261,8 +249,14 @@ class MetaCache:
             proj = self._projects.get(p)
             if proj is not None and proj.dir_sig == sig:
                 return tid in proj.tid_set
-            self._projects.pop(p, None)
-            return f"{tid}.json" in os.listdir(d)
+            names = set(os.listdir(d))
+            if proj is not None:
+                proj.dir_sig = None
+                for stale in [t for t in proj.tids if f"{t}.json" not in names]:
+                    proj.remove(stale)
+                if not proj.tids:
+                    self._projects.pop(p, None)
+            return f"{tid}.json" in names
         except OSError as exc:
             self._projects.pop(p, None)
             if exc.errno in _MISSING_DIR_ERRNOS:
@@ -407,10 +401,8 @@ class CachedLog:
     ext_chunk_live: dict[str, int] | None = None
 
     def clear_ext_index(self) -> None:
-        self.ext_exact_any = None
-        self.ext_chunk_any = None
-        self.ext_exact_live = None
-        self.ext_chunk_live = None
+        self.ext_exact_any = self.ext_chunk_any = None
+        self.ext_exact_live = self.ext_chunk_live = None
 
     def ensure_ext_index(self) -> None:
         if self.ext_exact_any is not None:

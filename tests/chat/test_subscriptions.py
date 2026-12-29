@@ -205,9 +205,8 @@ def test_core_works_without_runtime_and_checks_unread_before_send(
         assert is_msg_id(msg_id, 3)
         core.edit("p1", "k1", msg_id, "ok!")
         log = core.thread_log("p1", thread.id)
-        (last,) = log.after(msg2.id)
-        assert (last.text, last.author_id) == ("ok!", "sess-1")
-        assert log.live[-1].id == msg_id
+        last = log.live[-1]
+        assert (last.id, last.text, last.author_id) == (msg_id, "ok!", "sess-1")
         assert core.list_messages("p1", "k1")[0].author_id is None
         lines = (tmp_path / "p1" / "threads" / f"{thread.id}.jsonl").read_text()
         assert lines.count('"author_id"') == 1
