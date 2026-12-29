@@ -300,7 +300,7 @@ def write_item(
     for pool in pools:
         recover_pending_tx(real_state, pool)
 
-    delivered_ids = frozenset((*ctx.injected, *ctx.read))
+    delivered_ids = frozenset(ctx.delivered)
     draft = _check_evidence(
         item,
         target=target,

@@ -157,7 +157,7 @@ def test_session_context_get_type_hints_resolves_session_target() -> None:
     from agentkit.memory._session import ReadResult
 
     hints = typing.get_type_hints(SessionContext)
-    assert set(hints) == {"injected", "target", "read", "before_replay"}
+    assert set(hints) == {"injected", "target", "read", "delivered"}
     assert hints["target"] is not None
 
     read_hints = typing.get_type_hints(ReadResult)

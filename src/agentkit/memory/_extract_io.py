@@ -62,11 +62,7 @@ def _load_delivered_catalog_lines(
 ) -> tuple[tuple[str, ...], frozenset[str]]:
     if session is None:
         return (), frozenset()
-    ctx = load_session_context(session, state_dir=state_dir)
-    # The transcript to extract can start before the latest compaction.
-    groups = (ctx.before_replay, ctx.injected, ctx.read)
-    newest_first = dict.fromkeys(i for ids in reversed(groups) for i in reversed(ids))
-    ordered_ids = tuple(reversed(newest_first))
+    ordered_ids = load_session_context(session, state_dir=state_dir).delivered
     if not ordered_ids:
         return (), frozenset()
     try:

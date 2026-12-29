@@ -317,7 +317,6 @@ def test_replay_session_rejects_unavailable_referenced_pool_and_allows_unreferen
 
     session = "s-missing-pool"
     record_injected(state, session, [S1, L1])
-    read_item(synced, local, S1, session=session, state_dir=state)
     read_item(synced, local, L1, session=session, state_dir=state)
 
     synced.rename(tmp_path / "synced-away")
@@ -325,11 +324,11 @@ def test_replay_session_rejects_unavailable_referenced_pool_and_allows_unreferen
         replay_session(synced, local, session=session, state_dir=state)
 
     preserved = _load_session_state(_session_path(state, session))
-    assert set(preserved.read) == {S1, L1}
+    assert set(preserved.read) == {L1}
     assert set(preserved.injected) == {S1, L1}
 
     local_only_session = "s-local-only"
-    record_injected(state, local_only_session, [S1, L1])
+    record_injected(state, local_only_session, [L1])
     read_item(None, local, L1, session=local_only_session, state_dir=state)
     local_plan = replay_session(
         synced, local, session=local_only_session, state_dir=state
@@ -338,7 +337,7 @@ def test_replay_session_rejects_unavailable_referenced_pool_and_allows_unreferen
 
     (tmp_path / "synced-away").rename(synced)
     restored = replay_session(synced, local, session=session, state_dir=state)
-    assert {m.id for m in restored.replayed_items} == {S1, L1}
+    assert [m.id for m in restored.replayed_items] == [L1]
 
 
 def test_corrupted_session_state_recovers_and_rejects_blank_session(

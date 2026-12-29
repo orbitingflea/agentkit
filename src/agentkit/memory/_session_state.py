@@ -202,7 +202,7 @@ class SessionDelivery:
 @dataclass(slots=True)
 class _SessionState:
     injected: dict[str, dict[str, Any]] = field(default_factory=dict)
-    before_replay: list[str] = field(default_factory=list)
+    earlier: list[str] = field(default_factory=list)
     read: dict[str, dict[str, Any]] = field(default_factory=dict)
     read_seq: int = 0
     round: int = 0
@@ -210,6 +210,15 @@ class _SessionState:
     delivery: SessionDelivery | None = None
     target: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
+
+    def delivered(self) -> tuple[str, ...]:
+        """Return all items ever shown to or read by the session, the latest one last."""
+        ids = (
+            *self.earlier,
+            *_ordered_seq_ids(self.injected, "seq"),
+            *_ordered_seq_ids(self.read, "read_seq"),
+        )
+        return tuple(reversed(dict.fromkeys(reversed(ids))))
 
     def apply_post(self, post: PendingPost, target_round: int) -> None:
         """Mark the items and conflict groups of one confirmed post as injected."""
@@ -233,10 +242,7 @@ class _SessionState:
         replayed_conflicts: Mapping[str, str] = {},
     ) -> None:
         """Keep only the replayed items as injected, and start a new read table."""
-        self.before_replay = [
-            *(i for i in _ordered_seq_ids(self.injected, "seq") if i not in self.read),
-            *_ordered_seq_ids(self.read, "read_seq"),
-        ]
+        self.earlier = list(self.delivered())
         self.read.clear()
         self.injected = {
             m.id: {
@@ -323,12 +329,10 @@ def _load_session_snapshot(state_path: Path) -> tuple[_SessionState, bytes | Non
     else:
         state.warnings.append("ignored malformed 'injected' list in session snapshot")
 
-    before_replay = data.get("before_replay")
-    if isinstance(before_replay, list):
-        state.before_replay = [
-            iid
-            for iid in before_replay
-            if isinstance(iid, str) and ITEM_ID_RE.match(iid)
+    earlier = data.get("earlier")
+    if isinstance(earlier, list):
+        state.earlier = [
+            iid for iid in earlier if isinstance(iid, str) and ITEM_ID_RE.match(iid)
         ]
 
     state.round = nonneg_int(data.get("round", 0))
@@ -398,8 +402,8 @@ def _locked_session(state_dir: Path, session: str) -> Generator[_SessionState]:
             ],
             "read": state.read,
         }
-        if state.before_replay:
-            payload["before_replay"] = state.before_replay
+        if state.earlier:
+            payload["earlier"] = state.earlier
         if state.seen_conflicts:
             payload["seen_conflicts"] = state.seen_conflicts
         if state.delivery is not None:
@@ -425,7 +429,7 @@ def load_session_context(session: str, *, state_dir: Path) -> SessionContext:
         injected=_ordered_seq_ids(state.injected, "seq"),
         target=target,
         read=_ordered_seq_ids(state.read, "read_seq"),
-        before_replay=tuple(state.before_replay),
+        delivered=state.delivered(),
     )
 
 

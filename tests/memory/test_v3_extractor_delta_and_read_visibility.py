@@ -31,6 +31,7 @@ from agentkit.memory import (
 from agentkit.memory._extract_io import (
     _load_delivered_catalog_lines,
 )
+from agentkit.memory._stats_signals import find_delivered_session_items
 from tests.memory._support import append_nocommit, host_config, write_transcript
 from tests.memory.conftest import record_injected
 
@@ -174,8 +175,12 @@ def test_extraction_after_a_compaction_still_sees_the_cards_that_the_replay_drop
     record_injected(state, "sess-drop", [read, unread])
     read_item(synced, None, read, session="sess-drop", state_dir=state)
 
-    replay_session(synced, None, session="sess-drop", state_dir=state)
-    assert load_session_context("sess-drop", state_dir=state).injected == (read,)
+    for in_context in ((read,), ()):
+        replay_session(synced, None, session="sess-drop", state_dir=state)
+        ctx = load_session_context("sess-drop", state_dir=state)
+        assert ctx.injected == in_context
+    pairs = {("sess-drop", unread), ("sess-drop", read)}
+    assert find_delivered_session_items(state, pairs) == pairs
     lines, ids = _load_delivered_catalog_lines(
         StoreLayout(synced=synced), session="sess-drop", state_dir=state
     )

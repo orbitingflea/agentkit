@@ -158,12 +158,10 @@ def find_delivered_session_items(
         by_session.setdefault(sid, set()).add(iid)
     for sid, iids in by_session.items():
         try:
-            s_state = _load_session_state(_session_path(state_dir, sid))
+            shown = _load_session_state(_session_path(state_dir, sid)).delivered()
         except OSError:
             continue
-        found = {
-            (sid, iid) for iid in iids if iid in s_state.injected or iid in s_state.read
-        }
+        found = {(sid, iid) for iid in iids.intersection(shown)}
         delivered.update(found)
         remaining.difference_update(found)
     if not remaining:

@@ -20,6 +20,7 @@ from agentkit.memory import (
     load_host_config,
     load_item,
     load_routing,
+    replay_session,
     show_source,
 )
 from agentkit.memory._bookmarks import iter_bookmarks
@@ -339,6 +340,9 @@ def test_correction_opens_a_conflict_with_a_known_item(host: _Host) -> None:
     assert code == 2 and "not injected or read" in err
 
     record_injected(host.state, _SESSION, [old["id"]])
+    # An unread card leaves the context at a compaction but stays known to the session.
+    for _ in range(2):
+        replay_session(None, host.pool, session=_SESSION, state_dir=host.state)
     code, new, _ = host.write(*fix, **text)
     assert code == 0
     routing = load_routing(None, host.pool, state_dir=host.state)

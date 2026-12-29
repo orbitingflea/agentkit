@@ -275,8 +275,8 @@ class SessionContext:
     injected: tuple[str, ...] = ()
     target: SessionTarget | None = None
     read: tuple[str, ...] = ()
-    before_replay: tuple[str, ...] = ()
-    """The injected and read items at the latest compaction, before its replay."""
+    delivered: tuple[str, ...] = ()
+    """All items ever shown to or read by the session, the latest one last."""
 
 
 @dataclass(frozen=True, slots=True)

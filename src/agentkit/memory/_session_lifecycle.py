@@ -208,11 +208,13 @@ def replay_session(
             return _resolve_target_ids(routing, raw_ids)
 
         snapshot = _load_snapshot_unlocked(layout, target_pools, select_wanted=_select)
+        # An unread card can hold the other side of a conflict of a read card.
+        shown_ids = {*raw_ids, *state.injected}
         missing_pools = [
             pool
             for pool in target_pools
             if pool not in snapshot.routing.pools
-            and any(pool_for_item_id(item_id) is pool for item_id in raw_ids)
+            and any(pool_for_item_id(item_id) is pool for item_id in shown_ids)
         ]
         if missing_pools:
             names = ", ".join(pool.value for pool in missing_pools)
