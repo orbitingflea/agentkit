@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +13,7 @@ from support.chat import RecordingAdapter, chat
 from support.cli import run_t3_cli
 
 from agentkit.chat import MockRuntime
-from agentkit.chat._router_core import DeliveryCore
+from agentkit.chat import _router_core as router_core
 from agentkit.chat._rpc import IPCError, send_command
 from agentkit.chat._types import Thread, ThreadLog
 from agentkit.chat.t3code import T3Bridge
@@ -146,25 +148,101 @@ def test_feed_returns_consistent_status_when_thread_reopens_mid_call(
 def test_thread_busy_queries_status_and_rows_atomically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real_ask = DeliveryCore.ask
-    forbid = False
+    real_lock_factory = threading.Lock
+    real_popen = subprocess.Popen
+    real_init = router_core.DeliveryCore.__init__
+    capturing_init = False
+    recording = False
+    delivery_locks: list[TrackingLock] = []
+    seen: list[tuple[str, bool, int]] = []
 
-    def guarded_ask(self: DeliveryCore, *args: Any, **kwargs: Any) -> list[str]:
-        if forbid and args and args[0] in ("status", "rows"):
-            raise AssertionError("thread_busy must not split queries across ask()")
-        return real_ask(self, *args, **kwargs)
+    class TrackingLock:
+        def __init__(self) -> None:
+            self._inner = real_lock_factory()
+            self.acquires = 0
+            self.held = False
 
-    monkeypatch.setattr(DeliveryCore, "ask", guarded_ask)
+        def acquire(self, *args: Any, **kwargs: Any) -> bool:
+            if not self._inner.acquire(*args, **kwargs):
+                return False
+            self.acquires += 1
+            self.held = True
+            return True
+
+        def release(self) -> None:
+            self.held = False
+            self._inner.release()
+
+        def __enter__(self) -> bool:
+            return self.acquire()
+
+        def __exit__(self, *exc: object) -> None:
+            self.release()
+
+    class TrackingStdin:
+        def __init__(self, inner: Any, lock: TrackingLock) -> None:
+            self._inner = inner
+            self._lock = lock
+
+        def write(self, data: bytes) -> Any:
+            if recording:
+                cmd = data.decode().rstrip("\n").split("\t", 1)[0]
+                seen.append((cmd, self._lock.held, self._lock.acquires))
+            return self._inner.write(data)
+
+        def flush(self) -> Any:
+            return self._inner.flush()
+
+        def close(self) -> Any:
+            return self._inner.close()
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    def tracking_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        nonlocal capturing_init
+        capturing_init = True
+        try:
+            real_init(self, *args, **kwargs)
+        finally:
+            capturing_init = False
+
+    def tracking_lock() -> Any:
+        if capturing_init:
+            lock = TrackingLock()
+            delivery_locks.append(lock)
+            return lock
+        return real_lock_factory()
+
+    def tracking_popen(*args: Any, **kwargs: Any) -> Any:
+        nonlocal capturing_init
+        in_delivery_init = capturing_init
+        capturing_init = False
+        proc: Any = real_popen(*args, **kwargs)
+        if in_delivery_init and delivery_locks:
+            proc.stdin = TrackingStdin(proc.stdin, delivery_locks[-1])
+        return proc
+
+    monkeypatch.setattr(router_core.DeliveryCore, "__init__", tracking_init)
+    monkeypatch.setattr(router_core.threading, "Lock", tracking_lock)
+    monkeypatch.setattr(router_core.subprocess, "Popen", tracking_popen)
     with chat(tmp_path, RecordingAdapter(), MockRuntime()) as (core, router):
         router.on_message("p1", "meeting", "question")
         thread = core.find_thread_by_key("p1", "meeting")
         assert thread is not None
         router.set_session_busy("sess-1", True)
-        forbid = True
+
+        recording = True
         try:
             assert router.thread_busy(thread.id) is True
         finally:
-            forbid = False
+            recording = False
+
+    assert len(delivery_locks) == 1
+    status_and_rows = [entry for entry in seen if entry[0] in ("status", "rows")]
+    assert [cmd for cmd, _, _ in status_and_rows] == ["status", "rows"]
+    assert all(is_held for _, is_held, _ in status_and_rows)
+    assert len({gen for _, _, gen in status_and_rows}) == 1
 
 
 def test_feed_requires_one_target_valid_role_and_positive_limit(

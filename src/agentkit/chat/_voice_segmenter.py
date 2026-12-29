@@ -239,35 +239,26 @@ class MultiSpeakerSegmenter:
         chunk_s = (len(pcm) // 2) / self._cfg.sample_rate
         with self._lock:
             track = self._get_track_locked(speaker_id)
-            if track.active and track.turn_complete:
-                emitted = self._finalize_locked(speaker_id, track, flush_pending=True)
-                if emitted is not None:
-                    clips.append(emitted)
             gap_s = (
                 max(0.0, (ts - chunk_s) - track.last_frame_at)
                 if track.last_frame_at is not None
                 else 0.0
             )
-            if gap_s > 0.0:
-                if track.active:
-                    emitted = self._check_wall_silence_locked(
-                        speaker_id, track, self._silence_s(track, ts - chunk_s)
-                    )
-                    if emitted is not None:
-                        clips.append(emitted)
-                    if (
-                        track.active
-                        and gap_s >= self._cfg.pause_check_s
-                        and track.pending
-                    ):
-                        pad = self._cfg.frame_bytes - len(track.pending)
-                        track.frames.append(bytes(track.pending) + b"\x00" * pad)
-                        track.pending.clear()
-                if not track.active:
-                    stale_s = self._cfg.pre_roll_s or self._cfg.pause_check_s
-                    if gap_s + _TIME_EPS >= stale_s:
-                        track.pre_roll.clear()
-                        track.pending.clear()
+            if track.active and (gap_s > 0.0 or track.turn_complete):
+                emitted = self._check_wall_silence_locked(
+                    speaker_id, track, self._silence_s(track, ts - chunk_s)
+                )
+                if emitted is not None:
+                    clips.append(emitted)
+                if track.active and gap_s >= self._cfg.pause_check_s and track.pending:
+                    pad = self._cfg.frame_bytes - len(track.pending)
+                    track.frames.append(bytes(track.pending) + b"\x00" * pad)
+                    track.pending.clear()
+            if gap_s > 0.0 and not track.active:
+                stale_s = self._cfg.pre_roll_s or self._cfg.pause_check_s
+                if gap_s + _TIME_EPS >= stale_s:
+                    track.pre_roll.clear()
+                    track.pending.clear()
 
             track.last_frame_at = (
                 ts if track.last_frame_at is None else max(track.last_frame_at, ts)
