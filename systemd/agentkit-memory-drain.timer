@@ -1,9 +1,9 @@
 [Unit]
-Description=Periodic agentkit memory queue drain (every 60s)
+Description=Periodic agentkit memory queue drain (60s after the previous run ends)
 
 [Timer]
 OnBootSec=60s
-OnUnitActiveSec=60s
+OnUnitInactiveSec=60s
 AccuracySec=10s
 
 [Install]

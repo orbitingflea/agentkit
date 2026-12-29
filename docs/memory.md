@@ -22,12 +22,15 @@ sources:
   - id: server
     resource: "../src/agentkit/memory/_pool_server.py"
     title: "Shared pool server"
+  - id: drain
+    resource: "../src/agentkit/memory/_bookmarks.py"
+    title: "Session bookmarks and drain order"
   - id: plugin
     resource: "../src/agentkit/memory/helper_plugin.py"
     title: "Memory selector plugin"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T23:51:40+00:00
+  at: 2026-12-29T00:14:40+00:00
 status: stable
 ---
 
@@ -188,7 +191,11 @@ The helper must have `stateless = true` and no other plugin; otherwise the plugi
 
 ## Periodic drain and compaction
 
-`agentkit memory drain --all` runs queue GC, reconciles pending snapshot commits, drains ready extraction nudges, and runs at most one due Compactor unit per pool. On systemd hosts, install the shipped user units:
+`agentkit memory drain --all` runs queue GC, reconciles pending snapshot commits, drains ready extraction nudges, and runs at most one due Compactor unit per pool.
+
+Each session has a bookmark in `<state_dir>/bookmarks`. A hook, nudge or extraction marks the bookmark as pending, and it stays pending until a read finds nothing left to extract. A drain checks every pending bookmark and the next 8 settled ones in turn, so the number of sessions it reads does not grow with the number of old sessions.[^drain] The turn through the settled bookmarks finds text that was written without a hook and removes bookmarks whose transcript file is gone. With 2,400 settled bookmarks and the timer below, one full turn takes about 5 hours.
+
+On systemd hosts, install the shipped user units:
 
 ```bash
 mkdir -p ~/.config/systemd/user ~/.config/systemd/user/agentkit-memory-drain.service.d
@@ -202,7 +209,7 @@ Because `systemd --user` starts with a minimal `PATH`, add `~/.config/systemd/us
 Environment=PATH=/path/to/bin:/usr/local/bin:/usr/bin:/bin
 ```
 
-Reload and enable the 60-second timer:
+Reload and enable the timer, which starts a drain 60 seconds after the previous one ends:
 
 ```bash
 systemctl --user daemon-reload
@@ -217,4 +224,5 @@ On non-systemd hosts or for custom `--state-dir` roots, schedule `agentkit memor
 [^write]: Memory write command
 [^compactor]: Compactor source checks
 [^server]: Shared pool server
+[^drain]: Session bookmarks and drain order
 [^plugin]: Memory selector plugin

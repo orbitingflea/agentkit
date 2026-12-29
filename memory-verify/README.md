@@ -34,6 +34,7 @@ Models `_drain_transcript` and `drain_all` in `src/agentkit/memory/_drain.py`, `
 
 - Python callers translate real pool snapshots, redirect tables, SHA-256 digests, and receipt logs faithfully into these decision rules.
 - `publish()` holds `LOCK_EX` on the target pool (and `LOCK_SH` on `synced` for cross-pool `local` writes), deduplicates `FileOp.rel_path`, and verifies CAS preconditions before writing the journal.
+- Every pending bookmark has a marker file that `drain_all` lists, so `drain_all` reaches it on each run. The model does not cover the marker or the turn through settled bookmarks.
 - `atomic_write_json` and `atomic_write_bytes` perform atomic file replacement with file and parent-directory `fsync`, and no external writer mutates pool files concurrently while a journal is pending.
 - SHA-256 digests identify distinct file contents without collision.
 - Rattle and AnTT are sound.

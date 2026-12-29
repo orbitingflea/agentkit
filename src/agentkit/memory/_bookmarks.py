@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import time
+from bisect import bisect_right
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,7 @@ from agentkit.agent import (
 from agentkit.memory import AgentKitMemoryError, StoreLayout, ValidationError
 from agentkit.memory._locks import (
     HEX64_RE,
+    atomic_write_bytes,
     atomic_write_json,
     ensure_real_state_dir,
     file_lock,
@@ -34,6 +36,8 @@ from agentkit.memory._session_state import _append_jsonl, load_session_context
 from agentkit.memory._yaml import utc_now_rfc3339
 
 BOOKMARKS_DIRNAME = "bookmarks"
+_PENDING_SUFFIX = ".pending"
+_SWEEP_FILENAME = ".sweep"
 REVIEW_NEEDED_FILENAME = "review_needed.jsonl"
 _MAX_EXTRACTED_SUMMARIES = 100
 
@@ -109,6 +113,13 @@ class TranscriptBookmark:
     def host_config_path(self) -> Path | None:
         return Path(self.host_config) if self.host_config is not None else None
 
+    @property
+    def is_pending(self) -> bool:
+        """Whether a registered request still waits for a read that acknowledges it."""
+        return self.request_id > 0 and (
+            not self.quiet_stamp or self.stop_at is not None or self.force_extract
+        )
+
     def is_quiet(self) -> bool:
         if self.request_id == 0:
             return self.target.check() != "missing"
@@ -122,13 +133,14 @@ class TranscriptBookmark:
                 return "skip"
             if status == "missing":
                 path.unlink()
+                path.with_suffix(_PENDING_SUFFIX).unlink(missing_ok=True)
                 return "removed"
             if status != "live" or self.request_id == 0:
                 return "skip"
             if self.stop_at is None and not self.force_extract:
                 self.stop_at = now
                 self.quiet_stamp = ()
-                atomic_write_json(path, self.to_dict())
+            _save_bookmark(path, self)
             return "pending"
 
     def to_dict(self) -> dict[str, Any]:
@@ -228,6 +240,16 @@ def load_bookmark(path: Path) -> TranscriptBookmark | None:
     return _parse_bookmark(data) if isinstance(data, dict) else None
 
 
+def _save_bookmark(path: Path, bm: TranscriptBookmark) -> None:
+    """Write a bookmark under its lock; every pending bookmark has a marker beside it."""
+    marker = path.with_suffix(_PENDING_SUFFIX)
+    if bm.is_pending:
+        atomic_write_bytes(marker, b"")
+    atomic_write_json(path, bm.to_dict())
+    if not bm.is_pending:
+        marker.unlink(missing_ok=True)
+
+
 def _merge_summaries(
     existing: Sequence[dict[str, str]],
     added: Sequence[Mapping[str, str]],
@@ -305,7 +327,7 @@ def record_request(
         bm.updated_at = time.time() if now is None else float(now)
         bm.request_id += 1
         bm.quiet_stamp = ()
-        atomic_write_json(bm_file, bm.to_dict())
+        _save_bookmark(bm_file, bm)
     return bm
 
 
@@ -320,7 +342,7 @@ def record_written_item(
         bm.extracted_summaries = _merge_summaries(
             bm.extracted_summaries, [{"id": item_id, "summary": summary}]
         )
-        atomic_write_json(bm_file, bm.to_dict())
+        _save_bookmark(bm_file, bm)
 
 
 class TranscriptBatch:
@@ -376,7 +398,7 @@ class TranscriptBatch:
                 if not self.stream.has_pending:
                     current.stop_at = None
                     current.force_extract = False
-            atomic_write_json(self.path, current.to_dict())
+            _save_bookmark(self.path, current)
         self._stale_ids = frozenset()
         self.summaries = list(current.extracted_summaries)
 
@@ -402,28 +424,38 @@ def capture_batch(
     return None
 
 
-def iter_bookmarks(state_dir: Path) -> list[tuple[str, Path, TranscriptBookmark]]:
-    """Scan `<state_dir>/bookmarks/*.json` in one pass, rejecting symlinks."""
+def _next_window(bdir: Path, settled: Sequence[str], size: int) -> list[str]:
+    """Advance the sweep position and return the next `size` keys, wrapping at the end."""
+    position = bdir / _SWEEP_FILENAME
+    last = position.read_bytes() if position.is_file() else b""
+    start = bisect_right(settled, last.decode("utf-8", "replace"))
+    window = [*settled[start:], *settled[:start]][:size]
+    if window:
+        atomic_write_bytes(position, window[-1].encode())
+    return window
+
+
+def iter_bookmarks(
+    state_dir: Path, *, sweep: int | None = None
+) -> list[tuple[str, Path, TranscriptBookmark]]:
+    """Load all bookmarks, or the pending ones and the next `sweep` others, without symlinks."""
     real_state = ensure_real_state_dir(state_dir)
     bdir = real_state / BOOKMARKS_DIRNAME
     if bdir.is_symlink():
         raise AgentKitMemoryError(f"bookmarks directory cannot be a symlink: {bdir}")
     if not bdir.is_dir():
         return []
+    names = [os.path.splitext(name) for name in os.listdir(bdir)]
+    keys = {key for key, ext in names if ext == ".json" and is_valid_key(key)}
+    if sweep is not None:
+        pending = keys & {key for key, ext in names if ext == _PENDING_SUFFIX}
+        keys = pending.union(_next_window(bdir, sorted(keys - pending), sweep))
     out: list[tuple[str, Path, TranscriptBookmark]] = []
-    with os.scandir(bdir) as it:
-        for entry in it:
-            name = entry.name
-            if name.startswith(".") or not name.endswith(".json"):
-                continue
-            key = name[:-5]
-            if not is_valid_key(key):
-                continue
-            path = Path(entry.path)
-            bm = load_bookmark(path)
-            if bm is not None:
-                out.append((key, path, bm))
-    out.sort(key=lambda item: item[0])
+    for key in sorted(keys):
+        path = bdir / f"{key}.json"
+        bm = load_bookmark(path)
+        if bm is not None:
+            out.append((key, path, bm))
     return out
 
 

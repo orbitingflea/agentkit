@@ -54,6 +54,8 @@ from agentkit.memory._spawn import (
 )
 from agentkit.memory._store import initialized_pools, validate_layout
 
+_SWEEP_WINDOW = 8
+
 
 def _due_batch(
     bm: TranscriptBookmark, bm_file: Path, threshold: int, idle_s: float, now: float
@@ -393,12 +395,12 @@ def drain_all(
     spawn: bool = True,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Prune missing-transcript bookmarks, commit pools, spawn due extractors, and run compactors."""
+    """Commit pools, drain pending bookmarks, recheck a few settled ones, and run compactors."""
     real_state = ensure_real_state_dir(state_dir)
     cur_now = time.time() if now is None else float(now)
     warnings: list[str] = []
 
-    bookmarks = iter_bookmarks(real_state)
+    bookmarks = iter_bookmarks(real_state, sweep=_SWEEP_WINDOW)
 
     try:
         hp = load_host_paths(host_config)
