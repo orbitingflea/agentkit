@@ -176,19 +176,36 @@ def test_find_by_id_keeps_surviving_cache_after_dir_touch(
         store.save("a", Thread(f"t{idx}", f"k{idx}", f"T{idx}"))
     assert len(store.list_all("a")) == 5
 
+    threads_dir = tmp_path / "a" / "threads"
     opened: list[str] = []
+    listdir_hits = 0
     real_open = Path.open
+    real_listdir = os.listdir
 
     def counting_open(path: Path, *args: Any, **kwargs: Any) -> Any:
         if path.suffix == ".json":
             opened.append(path.name)
         return real_open(path, *args, **kwargs)
 
+    def counting_listdir(path: Any = ".") -> Any:
+        nonlocal listdir_hits
+        if Path(path) == threads_dir:
+            listdir_hits += 1
+        return real_listdir(path)
+
     monkeypatch.setattr(Path, "open", counting_open)
-    touch = tmp_path / "a" / "threads" / ".touch"
+    monkeypatch.setattr(os, "listdir", counting_listdir)
+    before_st = os.stat(threads_dir)
+    touch = threads_dir / ".touch"
     touch.write_text("x")
     touch.unlink()
+    os.utime(
+        threads_dir,
+        ns=(before_st.st_atime_ns, before_st.st_mtime_ns + 1_000_000_000),
+    )
+    assert os.stat(threads_dir).st_mtime_ns != before_st.st_mtime_ns
     assert store.find_by_id("missing") == []
+    assert listdir_hits == 1
     assert len(store.list_all("a")) == 5
     assert opened == []
 

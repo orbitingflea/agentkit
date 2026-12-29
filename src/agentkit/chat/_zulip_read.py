@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from typing import Any, TypeVar
 
 from agentkit.chat._bounded import BoundedDict
@@ -55,15 +55,26 @@ def _run_bounded(items: Sequence[_T], fn: Callable[[_T], _R]) -> list[_R]:
     if len(items) <= 1:
         return [fn(item) for item in items]
     pool = ThreadPoolExecutor(max_workers=min(_MAX_READ_WORKERS, len(items)))
+    futures: list[Future[_R]] = []
+    by_idx: dict[int, _R] = {}
+    failed = False
+    cancel = True
     try:
-        future_to_idx = {pool.submit(fn, item): idx for idx, item in enumerate(items)}
-        by_idx: dict[int, _R] = {}
+        futures = [pool.submit(fn, item) for item in items]
+        future_to_idx = {fut: idx for idx, fut in enumerate(futures)}
         for fut in as_completed(future_to_idx):
+            if fut.exception() is not None:
+                failed = True
+                break
             by_idx[future_to_idx[fut]] = fut.result()
-    except BaseException:
-        pool.shutdown(wait=True, cancel_futures=True)
-        raise
-    pool.shutdown(wait=True)
+        else:
+            cancel = False
+    finally:
+        pool.shutdown(wait=True, cancel_futures=cancel)
+    if failed:
+        for fut in futures:
+            if not fut.cancelled() and (exc := fut.exception()) is not None:
+                raise exc
     return [by_idx[i] for i in range(len(items))]
 
 
@@ -72,6 +83,18 @@ def _parse_timestamp(value: object) -> float | None:
         return None
     ts = float(value)
     return ts if ts > 0 else None
+
+
+def _extract_timestamps(
+    msgs: Sequence[Mapping[str, Any]],
+) -> list[tuple[int, float]]:
+    pairs: list[tuple[int, float]] = []
+    for msg in msgs:
+        mid = opt_int(msg.get("id"))
+        ts = _parse_timestamp(msg.get("timestamp"))
+        if mid is not None and mid > 0 and ts is not None:
+            pairs.append((mid, ts))
+    return pairs
 
 
 class ZulipReadBackend:
@@ -199,16 +222,20 @@ class ZulipReadBackend:
             return self._format_messages(msgs)
 
         stream_ids = sorted(self._state.read_only_stream_ids(self._settings))
-        topic_lists = _run_bounded(
-            stream_ids, lambda sid: self._fetch_stream_topics(sid, strict=False)
-        )
         needle = topic_fold(topic_ref)
-        matches: list[tuple[int, str]] = []
-        for sid, topics in zip(stream_ids, topic_lists, strict=True):
-            for name, _ in topics:
+
+        def _find_match(sid: int) -> str | None:
+            for name, _ in self._fetch_stream_topics(sid, strict=False):
                 if topic_fold(name) == needle:
-                    matches.append((sid, name))
-                    break
+                    return name
+            return None
+
+        found = _run_bounded(stream_ids, _find_match)
+        matches = [
+            (sid, name)
+            for sid, name in zip(stream_ids, found, strict=True)
+            if name is not None
+        ]
         if not matches:
             raise ExternalNotFoundError(f"Unknown thread: {topic_ref!r}")
         if len(matches) > 1:
@@ -279,19 +306,14 @@ class ZulipReadBackend:
         return list(dedup.values())
 
     def _cache_message_timestamps(self, msgs: Sequence[Mapping[str, Any]]) -> None:
-        pairs: list[tuple[int, float]] = []
-        for msg in msgs:
-            mid = opt_int(msg.get("id"))
-            ts = _parse_timestamp(msg.get("timestamp"))
-            if mid is not None and mid > 0 and ts is not None:
-                pairs.append((mid, ts))
+        pairs = _extract_timestamps(msgs)
         if not pairs:
             return
         with self._lock:
             for mid, ts in pairs:
                 self._msg_ts[mid] = ts
 
-    def _fetch_stream_window(self, stream_id: int) -> None:
+    def _fetch_stream_window(self, stream_id: int) -> list[tuple[int, float]]:
         try:
             msgs, _ = self._client.get_messages(
                 anchor="newest",
@@ -302,13 +324,13 @@ class ZulipReadBackend:
             )
         except ZulipApiError as exc:
             if exc.status in (400, 404):
-                return
+                return []
             raise
-        self._cache_message_timestamps(msgs)
+        return _extract_timestamps(msgs)
 
     def _fetch_topic_timestamp(
         self, item: tuple[int, int, str]
-    ) -> tuple[int, int, float | None]:
+    ) -> tuple[int, int, float | None, list[tuple[int, float]]]:
         max_id, sid, topic = item
         try:
             msgs, _ = self._client.get_messages(
@@ -323,20 +345,17 @@ class ZulipReadBackend:
             )
         except ZulipApiError as exc:
             if exc.status in (400, 404):
-                return (sid, max_id, None)
+                return (sid, max_id, None, [])
             raise
-        self._cache_message_timestamps(msgs)
+        pairs = _extract_timestamps(msgs)
         ts = _parse_timestamp(msgs[-1].get("timestamp")) if msgs else None
-        if ts is not None:
-            with self._lock:
-                self._msg_ts[max_id] = ts
-        return (sid, max_id, ts)
+        return (sid, max_id, ts, pairs)
 
     def _resolve_timestamps(
         self, selected: Sequence[tuple[int, int, str, str]]
     ) -> dict[tuple[int, int], float]:
         resolved: dict[tuple[int, int], float] = {}
-        missing_streams: set[int] = set()
+        wanted_by_stream: dict[int, set[int]] = {}
         with self._lock:
             for max_id, sid, _, _ in selected:
                 if max_id <= 0:
@@ -344,13 +363,20 @@ class ZulipReadBackend:
                 if (cached := self._msg_ts.get(max_id)) is not None:
                     resolved[(sid, max_id)] = cached
                 else:
-                    missing_streams.add(sid)
+                    wanted_by_stream.setdefault(sid, set()).add(max_id)
 
         # Fetch stream-narrow windows (never message_ids, which omit pre-subscription history).
-        _run_bounded(sorted(missing_streams), self._fetch_stream_window)
+        ordered_streams = sorted(wanted_by_stream)
+        windows = _run_bounded(ordered_streams, self._fetch_stream_window)
 
         still_missing: list[tuple[int, int, str]] = []
         with self._lock:
+            for sid, pairs in zip(ordered_streams, windows, strict=True):
+                wanted = wanted_by_stream[sid]
+                for mid, ts in pairs:
+                    self._msg_ts[mid] = ts
+                    if mid in wanted:
+                        resolved[(sid, mid)] = ts
             for max_id, sid, topic, _ in selected:
                 if max_id <= 0 or (sid, max_id) in resolved:
                     continue
@@ -359,11 +385,16 @@ class ZulipReadBackend:
                 else:
                     still_missing.append((max_id, sid, topic))
 
-        for sid, max_id, ts in _run_bounded(
+        fallback_results = _run_bounded(
             still_missing[:_MAX_FALLBACK_TS_FETCHES], self._fetch_topic_timestamp
-        ):
-            if ts is not None:
-                resolved[(sid, max_id)] = ts
+        )
+        with self._lock:
+            for sid, max_id, ts, pairs in fallback_results:
+                for mid, mts in pairs:
+                    self._msg_ts[mid] = mts
+                if ts is not None:
+                    self._msg_ts[max_id] = ts
+                    resolved[(sid, max_id)] = ts
         return resolved
 
     def _fetch_topic_messages(

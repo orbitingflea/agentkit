@@ -84,7 +84,7 @@ class DeliveryEngine:
     def status_and_rows(self, kind: str, name: str) -> tuple[list[str], list[Row]]:
         """Return `status` and `rows` from one atomic DeliveryCore lock."""
         status, raw_rows = self._desk.ask_many(("status",), ("rows", kind, name))
-        return status, sorted(_rows(raw_rows), key=lambda row: row.sub_gen)
+        return status, _rows(raw_rows)
 
     def session_lock(self, session_id: str) -> AbstractContextManager[None]:
         return self._session_locks.acquire(session_id)
