@@ -289,6 +289,24 @@ def test_replay_session_clears_read_prunes_deleted_and_returns_live_catalog(
     ).has_changes
 
 
+def test_replayed_catalog_grows_and_shrinks_with_the_reads_between_compactions(
+    tmp_path: Path,
+) -> None:
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    ids = [f"s-03k9ma1{encode_base32(n, 4)}" for n in range(1, 13)]
+    for item_id in ids:
+        _write(synced, item_id, "Rule.", "Body.")
+
+    for reads in (ids[:3], ids[2:3], ids[2:8], [], ids[9:11]):
+        record_injected(state, "s-long", ids)
+        for item_id in reads:
+            read_item(synced, None, item_id, session="s-long", state_dir=state)
+        plan = replay_session(synced, None, session="s-long", state_dir=state)
+        latest_first = tuple(reversed(reads))
+        assert tuple(m.id for m in plan.replayed_items) == latest_first
+        assert load_session_context("s-long", state_dir=state).injected == latest_first
+
+
 def test_replay_session_rejects_unavailable_referenced_pool_and_allows_unreferenced_pool(
     tmp_path: Path,
 ) -> None:
