@@ -148,23 +148,25 @@ def _program_binds(program: str, host_path: str) -> tuple[list[Path], str]:
     return list(dict.fromkeys(binds)), host_path
 
 
-def _non_standard_bind(path: str) -> list[Path]:
-    target = Path(path)
-    if any(target.is_relative_to(root) for root in _STANDARD_ROOTS):
-        return []
-    return [target]
+def _first_non_standard_hop(path: str) -> list[Path]:
+    for hop in _symlink_chain(path):
+        target = Path(hop)
+        if not any(target.is_relative_to(root) for root in _STANDARD_ROOTS):
+            return [target]
+    return []
 
 
 def _python_runtime_binds(real_program: str) -> list[Path]:
     base = getattr(sys, "_base_executable", None) or sys.executable
     if real_program != os.path.realpath(base):
         return []
+    base_vars = {"base": sys.base_prefix, "platbase": sys.base_exec_prefix}
     candidates = [
         Path(os.path.realpath(raw))
         for raw in (
             sysconfig.get_config_var("LIBDIR"),
-            sysconfig.get_path("stdlib"),
-            sysconfig.get_path("platstdlib"),
+            sysconfig.get_path("stdlib", vars=base_vars),
+            sysconfig.get_path("platstdlib", vars=base_vars),
         )
         if raw
     ]
@@ -178,28 +180,21 @@ def _python_runtime_binds(real_program: str) -> list[Path]:
     return binds
 
 
-def _mcp_program_binds(
-    real_program: str, host_path: str, sandbox_path: str
-) -> tuple[list[Path], str]:
-    binds = _non_standard_bind(real_program) + _python_runtime_binds(real_program)
-    interp = shebang_interpreter(real_program, host_path)
-    if interp is None:
-        return list(dict.fromkeys(binds)), sandbox_path
-    interp_dir = os.path.dirname(interp)
-    if _non_standard_bind(interp) and interp_dir not in sandbox_path.split(os.pathsep):
-        sandbox_path = f"{interp_dir}:{sandbox_path}"
-    for hop in _symlink_chain(interp):
-        hop_binds = _non_standard_bind(hop)
-        if hop_binds:
-            binds += hop_binds
-            break
-    binds += _python_runtime_binds(os.path.realpath(interp))
-    return list(dict.fromkeys(binds)), sandbox_path
+def _mcp_program_binds(program: str, host_path: str) -> list[Path]:
+    binds = _first_non_standard_hop(program) + _python_runtime_binds(
+        os.path.realpath(program)
+    )
+    interp = shebang_interpreter(program, host_path)
+    if interp is not None:
+        binds += _first_non_standard_hop(interp) + _python_runtime_binds(
+            os.path.realpath(interp)
+        )
+    return list(dict.fromkeys(binds))
 
 
 def _prepare_mcp_servers(
-    tools: AllowlistTools, host_path: str, sandbox_path: str
-) -> tuple[AllowlistTools, list[Path], str]:
+    tools: AllowlistTools, host_path: str
+) -> tuple[AllowlistTools, list[Path]]:
     servers = dict(tools.mcp_servers)
     binds: list[Path] = []
     changed = False
@@ -208,14 +203,13 @@ def _prepare_mcp_servers(
         found = shutil.which(server.command[0], path=host_path)
         if found is None:
             continue
-        real = os.path.realpath(found)
-        if real != server.command[0]:
-            servers[name] = replace(server, command=(real, *server.command[1:]))
+        resolved = os.path.abspath(found)
+        if resolved != server.command[0]:
+            servers[name] = replace(server, command=(resolved, *server.command[1:]))
             changed = True
-        server_binds, sandbox_path = _mcp_program_binds(real, host_path, sandbox_path)
-        binds += server_binds
+        binds += _mcp_program_binds(resolved, host_path)
     updated = replace(tools, mcp_servers=servers) if changed else tools
-    return updated, list(dict.fromkeys(binds)), sandbox_path
+    return updated, list(dict.fromkeys(binds))
 
 
 def auth_file_secrets(data: bytes) -> list[str]:
@@ -421,9 +415,7 @@ def _plan_sandbox(
     binds, sandbox_path = _program_binds(program, host_path)
     tools = req.tools
     if isinstance(tools, AllowlistTools):
-        tools, mcp_binds, sandbox_path = _prepare_mcp_servers(
-            tools, host_path, sandbox_path
-        )
+        tools, mcp_binds = _prepare_mcp_servers(tools, host_path)
         binds = list(dict.fromkeys((*binds, *mcp_binds)))
     system_prompt_target = (
         _sandbox_system_prompt_path(req.call_id)

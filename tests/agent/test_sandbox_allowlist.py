@@ -3,6 +3,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
+import sys
 from collections.abc import Callable, Generator
 from pathlib import Path
 
@@ -28,6 +30,7 @@ from agentkit.agent._sandbox import (
     _SANDBOX_ALLOWLIST_HOME,
     _SANDBOX_HOME,
     _plan_sandbox,
+    _python_runtime_binds,
     _write_box,
     run_sandboxed,
 )
@@ -62,11 +65,54 @@ def test_sandbox_mounts_only_mcp_server_file_not_parent_dirs(
         req, ws, "codex", (), (), "/usr/bin/true", "/usr/bin/bwrap", None
     ) as plan:
         assert plan.bwrap is not None
-        real_server = str(server.resolve())
-        assert real_server in plan.bwrap.options
+        expected = os.path.abspath(server)
+        assert expected in plan.bwrap.options
         assert str(tmp_path / "tools") not in plan.bwrap.options
         assert str(tmp_path / "tools" / "bin") not in plan.bwrap.options
-        assert f'mcp_servers.helper.command="{real_server}"' in plan.argv
+        assert f'mcp_servers.helper.command="{expected}"' in plan.argv
+
+
+def test_sandbox_mcp_symlink_preserves_invocation_name_and_keeps_path_clean(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_exe: Callable[..., Path],
+) -> None:
+    interp = write_exe(tmp_path / "interp" / "bin" / "shwrap", "#!/bin/sh\n")
+    target = write_exe(tmp_path / "real" / "bin" / "multicall", f"#!{interp}\n")
+    link_dir = tmp_path / "links" / "bin"
+    link_dir.mkdir(parents=True)
+    applet = link_dir / "applet"
+    applet.symlink_to(target)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.chdir(tmp_path / "links")
+    tools = AllowlistTools(
+        mcp_servers={"helper": McpServer(["./bin/applet"])},
+        allowed_mcp_tools=("helper/ping",),
+    )
+    ws = SandboxWorkspace({}, scratch_dir=tmp_path / "scratch")
+    req = OneShotRequest("c3b", LaunchConfig("codex", "m"), ws, tools, "hi", 10.0)
+    with _plan_sandbox(
+        req, ws, "codex", (), (), "/usr/bin/true", "/usr/bin/bwrap", None
+    ) as plan:
+        assert plan.bwrap is not None
+        opts = list(plan.bwrap.options)
+        expected = os.path.abspath(applet)
+        assert f'mcp_servers.helper.command="{expected}"' in plan.argv
+        assert expected in opts
+        assert str(interp) in opts
+        assert str(tmp_path / "links") not in opts
+        assert str(tmp_path / "real") not in opts
+        assert str(tmp_path / "interp") not in opts
+        path_idx = opts.index("PATH")
+        assert opts[path_idx + 1] == "/usr/bin:/bin"
+
+
+def test_python_runtime_binds_excludes_caller_venv() -> None:
+    base = getattr(sys, "_base_executable", None) or sys.executable
+    binds = _python_runtime_binds(os.path.realpath(base))
+    if os.path.realpath(sys.prefix) != os.path.realpath(sys.base_prefix):
+        venv_root = Path(os.path.realpath(sys.prefix))
+        assert not any(bind.is_relative_to(venv_root) for bind in binds)
 
 
 _MCP_RUNNER_CLI = """#!/usr/bin/env python3
@@ -144,7 +190,7 @@ def test_sandbox_relative_mcp_command_runs_without_exposing_parent_dirs(
     assert record.ok and record.reply is not None, record.error_message
     seen = json.loads(record.reply)
     assert seen["cwd"] == "/work"
-    assert seen["command"] == str(helper.resolve())
+    assert seen["command"] == os.path.abspath(helper)
     assert seen["output"] == "ran:arg1"
     assert seen["secret_visible"] is False
     assert seen["sibling_visible"] is False
@@ -174,6 +220,8 @@ def test_codex_mcp_env_secret_masked_on_pre_yield_setup_error(
     tmp_path: Path,
     write_exe: Callable[..., Path],
 ) -> None:
+    if workspace_kind == "sandbox" and shutil.which("bwrap") is None:
+        pytest.skip("bwrap unavailable")
     cli = write_exe(tmp_path / "codex", "#!/bin/sh\nexit 0\n")
     ledger = tmp_path / "calls.sqlite"
     tools = AllowlistTools(
@@ -194,10 +242,12 @@ def test_codex_mcp_env_secret_masked_on_pre_yield_setup_error(
         ledger_path=ledger,
     )
     assert res.record.error_kind == "setup_failed"
+    assert "control or surrogate" in res.record.error_message
     assert "MCPSECRET-" not in res.record.error_message
     assert "MCPSECRET-" not in (res.record.prompt or "")
     stored = read_call(res.record.call_id, ledger_path=ledger)
     assert stored is not None
+    assert "control or surrogate" in stored.error_message
     assert "MCPSECRET-" not in stored.error_message
     assert "MCPSECRET-" not in (stored.prompt or "")
 
