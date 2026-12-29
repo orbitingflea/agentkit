@@ -43,7 +43,8 @@ class _TreeEntry:
     link_target: str = ""
 
 
-def _is_junction(st: os.stat_result) -> bool:
+def is_junction(st: os.stat_result) -> bool:
+    """Tell whether ``st``, read without following links, is a Windows junction."""
     # Python reports a Windows junction as a plain directory; following it can leave
     # the tree.
     if sys.platform == "win32":
@@ -78,7 +79,7 @@ def walk_tree(
                         raise InputError(f"folder contains nested .git entry: {path}")
                 st = raw.stat(follow_symlinks=False)
                 mode, rel = st.st_mode, rel_dir / raw.name
-                if _is_junction(st):
+                if is_junction(st):
                     entry = _TreeEntry(rel, path, "other", mode)
                 elif stat.S_ISLNK(mode):
                     entry = _TreeEntry(rel, path, "symlink", mode, 0, os.readlink(path))

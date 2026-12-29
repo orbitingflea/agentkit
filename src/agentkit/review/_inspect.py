@@ -9,7 +9,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO
+from typing import IO, Any, BinaryIO
 
 import agentkit
 from agentkit._mcp import McpToolReply, McpToolSpec, object_schema, serve_stdio_mcp
@@ -90,11 +90,14 @@ def _numbered(handle: BinaryIO, first: int, count: int | None) -> Iterator[bytes
         line += line_start
 
 
-def _renamed(lines: Iterable[bytes], root: Path, name: str) -> Iterator[bytes]:
+def _renamed(stream: IO[bytes], root: Path, name: str) -> Iterator[bytes]:
     """Replace ``root`` with ``name`` in the path that starts a line."""
     old, new = os.fsencode(root.as_posix()), os.fsencode(name)
-    for line in lines:
-        yield new + line.removeprefix(old) if line.startswith(old) else line
+    line_start = True
+    while piece := stream.readline(_CHUNK_BYTES):
+        renames = line_start and piece.startswith(old)
+        yield new + piece.removeprefix(old) if renames else piece
+        line_start = piece.endswith(b"\n")
 
 
 class Inspector:

@@ -15,6 +15,7 @@ import pytest
 from fakes import write_exe
 
 from agentkit import cli
+from agentkit.agent._file_lock import link_directory
 from agentkit.review import InputError, _cli, _git, _git_windows, _gitleaks
 from agentkit.review._egress.git_push_args import classify_git_remote
 from agentkit.review._git import GIT_WRAPPER_NOTE
@@ -24,7 +25,6 @@ from agentkit.review._workspace.stage import StageBusy
 from agentkit.review._workspace.stage_windows import open_stage
 
 _WINDOWS = SimpleNamespace(platform="win32")
-_FAKE_GIT = '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\nexit 7\n'
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def real_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Put the wrapper folder and then a fake Git on PATH, as on a set-up machine."""
     program = tmp_path / "Git" / "git.exe"
     program.parent.mkdir()
-    write_exe(program, _FAKE_GIT)
+    write_exe(program)
     launcher = tmp_path / "Scripts" / "agentkit.exe"
     launcher.parent.mkdir()
     launcher.write_bytes(b"launcher")
@@ -68,13 +68,29 @@ def test_git_wrapper_is_the_launcher_and_never_counts_as_git(
     ],
 )
 def test_git_wrapper_passes_other_commands_on(
-    real_git: Path, tmp_path: Path, args: list[str]
+    real_git: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
 ) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        _git_windows.subprocess, "call", lambda argv: calls.append(argv) or 7
+    )
     folder = tmp_path / "wrapper"
     _git_windows.write_git_wrapper(folder)
     assert _git_windows.run_as_git(args, folder) == 7
-    seen = Path(f"{real_git}.args").read_text(encoding="utf-8")
-    assert seen == "".join(f"{arg}\n" for arg in args or [""])
+    (folder / GIT_WRAPPER_NOTE).unlink()
+    assert _git_windows.run_as_git(args, folder) == 7
+    assert calls == [[str(real_git), *args]] * 2
+
+
+def test_git_wrapper_never_replaces_the_real_git(real_git: Path) -> None:
+    before = real_git.read_bytes()
+    with pytest.raises(InputError, match="already holds another git.exe"):
+        _git_windows.write_git_wrapper(real_git.parent)
+    assert real_git.read_bytes() == before
+    assert _git.git_program() == str(real_git)
 
 
 def test_git_wrapper_gates_push_with_its_host_config(
@@ -99,7 +115,6 @@ def test_git_wrapper_gates_push_with_its_host_config(
     (folder / GIT_WRAPPER_NOTE).write_text("{}", encoding="utf-8")
     assert _git_windows.run_as_git(push, folder) == 1
     assert len(calls) == 2
-    assert not Path(f"{real_git}.args").exists()
 
 
 def test_drive_paths_are_local_remotes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -161,9 +176,9 @@ def test_windows_help_lists_only_supported_commands(
 def test_review_tools_use_mount_names_for_host_folders(tmp_path: Path) -> None:
     code = tmp_path / "stage" / "code"
     (code / "src").mkdir(parents=True)
-    (code / "src" / "a.txt").write_text("needle\n", encoding="utf-8")
+    (code / "src" / "a.txt").write_bytes(b"needle\n" + b"needle " * 40_000)
     note = tmp_path / "stage" / "note"
-    note.write_text("needle in note\n", encoding="utf-8")
+    note.write_bytes(b"needle in note\n")
     (tmp_path / "stage" / "code-secret").write_text("private\n", encoding="utf-8")
     rg = shutil.which("rg", path="/usr/bin:/bin") or shutil.which("rg")
     assert rg is not None
@@ -172,8 +187,8 @@ def test_review_tools_use_mount_names_for_host_folders(tmp_path: Path) -> None:
     def reply(name: str, **arguments: Any) -> str:
         return call_tool(tools, name, arguments).text
 
-    assert reply("read_file", path="/code/src/a.txt") == "1\tneedle\n"
-    assert reply("read_file", path="src/a.txt") == "1\tneedle\n"
+    assert reply("read_file", path="/code/src/a.txt", line_count=1) == "1\tneedle\n"
+    assert reply("read_file", path="src/a.txt", line_count=1) == "1\tneedle\n"
     assert reply("read_file", path="/attachments/note") == "1\tneedle in note\n"
     found = reply("search_text", pattern="needle", path="/code")
     assert found.startswith("/code/src/a.txt")
@@ -199,6 +214,18 @@ def test_windows_stage_is_deleted_or_left_for_the_next_run(tmp_path: Path) -> No
     assert (busy / "a.txt").exists()
 
 
+def test_stale_stage_cleanup_never_follows_a_link(tmp_path: Path) -> None:
+    staging, other = tmp_path / "staging", tmp_path / "other"
+    staging.mkdir()
+    with pytest.raises(StageBusy), open_stage(staging) as stage:
+        (stage / "a.txt").touch()
+        raise StageBusy
+    stage.rename(other)
+    link_directory(other, stage)
+    with open_stage(staging):
+        assert (other / "a.txt").exists()
+
+
 def test_gitleaks_paths_are_plain_files_on_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -214,5 +241,6 @@ def test_gitleaks_paths_are_plain_files_on_windows(
 
 def test_recheck_hint_quotes_for_powershell(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(privacy, "sys", _WINDOWS)
-    hint = privacy.format_recheck_hint("ab12", host_config=Path("/it's/host.toml"))
-    assert hint.endswith("--host '/it''s/host.toml'")
+    host = Path("it's host.toml")
+    hint = privacy.format_recheck_hint("ab12", host_config=host)
+    assert hint.endswith("--host 'it''s host.toml'")

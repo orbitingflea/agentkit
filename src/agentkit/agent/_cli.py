@@ -387,7 +387,8 @@ def _root_parser(
     )
     commands = parser.add_subparsers(dest="command", required=True)
     for name, help_text in _COMMAND_HELP:
-        commands.add_parser(name, help=help_text)
+        if not IS_WINDOWS or name in _LOCAL_CONFIGURERS:
+            commands.add_parser(name, help=help_text)
     for name, description in (extra_commands or {}).items():
         commands.add_parser(name, help=description)
     return parser

@@ -27,6 +27,8 @@ def write_git_wrapper(folder: Path, *, host_config: Path | None = None) -> Path:
         raise InputError("agentkit.exe not found on PATH")
     host = None if host_config is None else str(host_config.expanduser().resolve())
     wrapper = folder / "git.exe"
+    if wrapper.exists() and not (folder / GIT_WRAPPER_NOTE).exists():
+        raise InputError(f"{folder} already holds another git.exe; use an empty folder")
     try:
         folder.mkdir(parents=True, exist_ok=True)
         note = json.dumps({"host": host})
@@ -40,7 +42,7 @@ def write_git_wrapper(folder: Path, *, host_config: Path | None = None) -> Path:
 def run_as_git(args: Sequence[str], folder: Path) -> int:
     """Act as the wrapper in ``folder``: gate ``git push``, pass on everything else."""
     try:
-        real_git = git_program()
+        real_git = git_program(wrapper=folder)
     except InputError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 127

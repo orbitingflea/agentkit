@@ -156,14 +156,22 @@ def clean_env(
 GIT_WRAPPER_NOTE = "agentkit-git-wrapper.json"
 
 
-def git_program() -> str:
-    """Return the command that starts Git; on Windows the full path of the real one."""
+def git_program(*, wrapper: Path | None = None) -> str:
+    """Return the command that starts Git; on Windows the full path of the real one.
+
+    ``wrapper`` is a folder that is known to hold the wrapper, even without its note.
+    """
     if sys.platform != "win32":
         return "git"
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         found = find_program("git", entry)
-        if found is not None and not Path(found).with_name(GIT_WRAPPER_NOTE).exists():
-            return found
+        if found is not None:
+            folder = Path(found).parent
+            is_wrapper = (folder / GIT_WRAPPER_NOTE).exists() or (
+                wrapper is not None and folder.samefile(wrapper)
+            )
+            if not is_wrapper:
+                return found
     raise InputError("git.exe not found on PATH")
 
 
@@ -248,7 +256,8 @@ def merge_base(repo: Path, base: str, target: str) -> str:
     return proc.stdout.decode("ascii", "replace").strip()
 
 
-_LS_TREE_ARG_BUDGET = 32_768
+# Windows allows 32,767 characters for a whole command line.
+_LS_TREE_ARG_BUDGET = 24_576
 
 
 def _normalize_rel_path(rel_path: str) -> str | None:
