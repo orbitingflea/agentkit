@@ -101,9 +101,10 @@ def remove_lock_file(fd: int, lock_path: Path) -> None:
 
 def remove_path(path: Path) -> None:
     """Remove a directory tree, or only the link when ``path`` is one."""
-    if path.is_symlink():
+    try:
+        # Unlinking also removes a Windows junction, which is not a symlink to Python.
         path.unlink(missing_ok=True)
-    else:
+    except OSError:
         shutil.rmtree(path, ignore_errors=True)
 
 
