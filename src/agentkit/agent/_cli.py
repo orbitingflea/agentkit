@@ -430,7 +430,7 @@ def _build_command_parser(name: str) -> argparse.ArgumentParser:
 _KNOWN_COMMANDS = frozenset(name for name, _ in _COMMAND_HELP)
 
 
-def _use_utf8_streams() -> None:
+def use_utf8_streams() -> None:
     # Python gives Windows pipes and files the legacy code page, unlike the console.
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
@@ -441,7 +441,7 @@ def main(
     argv: Sequence[str] | None = None, *, extra_commands: dict[str, str] | None = None
 ) -> int:
     if IS_WINDOWS:
-        _use_utf8_streams()
+        use_utf8_streams()
     args_list = list(sys.argv[1:] if argv is None else argv)
     cmd = args_list[0] if args_list else ""
     if IS_WINDOWS and cmd in _KNOWN_COMMANDS and cmd not in _LOCAL_CONFIGURERS:

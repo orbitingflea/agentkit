@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -271,11 +272,15 @@ def classify_git_remote(
     host: str | None = None
     path_part = ""
     is_ssh = False
+    # A Windows path such as C:/repo looks like an SSH remote on the host "C".
+    is_drive_path = bool(os.path.splitdrive(url)[0])
     if (m := _HTTP_REMOTE_RE.match(url)) is not None:
         host = m.group(1).lower()
         path_part = m.group(2)
     elif (m := _SSH_URL_REMOTE_RE.match(url)) is not None or (
-        "://" not in url and (m := _SCP_REMOTE_RE.match(url)) is not None
+        "://" not in url
+        and not is_drive_path
+        and (m := _SCP_REMOTE_RE.match(url)) is not None
     ):
         host = m.group(1).lower()
         path_part = m.group(2)

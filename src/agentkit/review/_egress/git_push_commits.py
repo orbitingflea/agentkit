@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,8 @@ from agentkit.review._egress.git_push_args import classify_git_remote
 from agentkit.review._git import COMMIT_HEX, clean_env, discover_repo, run_git
 from agentkit.review._workflow.privacy_regex import extract_added_diff
 
+# Git for Windows stores this setting in 32 bits and refuses larger values.
+_BIG_FILE_BYTES = 2**32 - 1 if sys.platform == "win32" else 2**40
 _DIFF_TREE_ARGS = (
     "--root",
     "-r",
@@ -135,7 +138,9 @@ def read_published_commits(
     object_format = f"--object-format={repo.object_format}"
     run_git(scratch_root, "init", "--bare", object_format, str(scratch))
     alternates = scratch / "objects" / "info" / "alternates"
-    alternates.write_text(f"{repo.common_dir / 'objects'}\n", encoding="utf-8")
+    alternates.write_text(
+        f"{repo.common_dir / 'objects'}\n", encoding="utf-8", newline="\n"
+    )
     if repo.shallow is not None:
         shutil.copyfile(repo.shallow, scratch / "shallow")
 
@@ -309,7 +314,7 @@ def prepare_ref_update(
         raw_patch = run_git(
             repo_path,
             "-c",
-            "core.bigFileThreshold=1024g",
+            f"core.bigFileThreshold={_BIG_FILE_BYTES}",
             "diff-tree",
             *_DIFF_TREE_ARGS,
             "--stdin",

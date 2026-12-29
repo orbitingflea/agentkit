@@ -270,13 +270,15 @@ def _spool_body(chunks: Iterable[bytes]) -> SpooledBody:
     try:
         with contextlib.ExitStack() as cleanup:
             spool = cleanup.enter_context(
-                tempfile.TemporaryFile(prefix="agentkit-review-upload-")
+                tempfile.TemporaryFile(prefix="agentkit-review-upload-", buffering=0)
             )
+            writer = io.BufferedWriter(spool)
             for chunk in chunks:
                 digest.update(chunk)
-                spool.write(chunk)
-            size = spool.tell()
-            body = SpooledBody(spool.detach(), size, digest.hexdigest())
+                writer.write(chunk)
+            size = writer.tell()
+            writer.detach()
+            body = SpooledBody(spool, size, digest.hexdigest())
             cleanup.pop_all()
             return body
     except OSError as exc:

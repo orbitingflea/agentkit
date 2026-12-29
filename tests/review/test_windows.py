@@ -1,0 +1,218 @@
+"""Tests for the Windows branches of agentkit.review that also run on POSIX."""
+
+from __future__ import annotations
+
+import ntpath
+import os
+import shutil
+import signal
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fakes import write_exe
+
+from agentkit import cli
+from agentkit.review import InputError, _cli, _git, _git_windows, _gitleaks
+from agentkit.review._egress.git_push_args import classify_git_remote
+from agentkit.review._git import GIT_WRAPPER_NOTE
+from agentkit.review._inspect import Inspector, call_tool
+from agentkit.review._workflow import privacy
+from agentkit.review._workspace.stage import StageBusy
+from agentkit.review._workspace.stage_windows import open_stage
+
+_WINDOWS = SimpleNamespace(platform="win32")
+_FAKE_GIT = '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\nexit 7\n'
+
+
+@pytest.fixture
+def real_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put the wrapper folder and then a fake Git on PATH, as on a set-up machine."""
+    program = tmp_path / "Git" / "git.exe"
+    program.parent.mkdir()
+    write_exe(program, _FAKE_GIT)
+    launcher = tmp_path / "Scripts" / "agentkit.exe"
+    launcher.parent.mkdir()
+    launcher.write_bytes(b"launcher")
+    wrapper = tmp_path / "wrapper"
+    folders = (wrapper, launcher.parent, program.parent)
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, folders)))
+    monkeypatch.setattr("agentkit.agent._platform.IS_WINDOWS", True)
+    monkeypatch.setattr(_git, "sys", _WINDOWS)
+    monkeypatch.setattr(signal, "signal", lambda *_args: None)
+    return program
+
+
+def test_git_wrapper_is_the_launcher_and_never_counts_as_git(
+    real_git: Path, tmp_path: Path
+) -> None:
+    folder = tmp_path / "wrapper"
+    wrapper = _git_windows.write_git_wrapper(folder)
+    assert wrapper == folder / "git.exe"
+    assert wrapper.read_bytes() == b"launcher"
+    assert _git.git_program() == str(real_git)
+    real_git.unlink()
+    with pytest.raises(InputError, match="git.exe not found on PATH"):
+        _git.git_program()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["commit", "-m", "push", "", 'a "b" ^c'],
+        ["-C", "push", "status"],
+        ["stash", "push", "--", "a,b"],
+        [],
+    ],
+)
+def test_git_wrapper_passes_other_commands_on(
+    real_git: Path, tmp_path: Path, args: list[str]
+) -> None:
+    folder = tmp_path / "wrapper"
+    _git_windows.write_git_wrapper(folder)
+    assert _git_windows.run_as_git(args, folder) == 7
+    seen = Path(f"{real_git}.args").read_text(encoding="utf-8")
+    assert seen == "".join(f"{arg}\n" for arg in args or [""])
+
+
+def test_git_wrapper_gates_push_with_its_host_config(
+    real_git: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(_cli, "entrypoint", lambda argv: calls.append(argv) or 1)
+    folder = tmp_path / "wrapper"
+    host = tmp_path / "host.toml"
+    push = ["-C", "x", "push", "origin", "main"]
+    gate = ["--real-git", str(real_git), "--exec", "--", *push]
+
+    _git_windows.write_git_wrapper(folder)
+    assert _git_windows.run_as_git(push, folder) == 1
+    _git_windows.write_git_wrapper(folder, host_config=host)
+    assert _git_windows.run_as_git(push, folder) == 1
+    assert calls == [
+        ["git-push-gate", *gate],
+        ["git-push-gate", "--host", str(host), *gate],
+    ]
+
+    (folder / GIT_WRAPPER_NOTE).write_text("{}", encoding="utf-8")
+    assert _git_windows.run_as_git(push, folder) == 1
+    assert len(calls) == 2
+    assert not Path(f"{real_git}.args").exists()
+
+
+def test_drive_paths_are_local_remotes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os.path, "splitdrive", ntpath.splitdrive)
+    for url, slug in [
+        ("C:/repos/tool.git", None),
+        ("C:\\repos\\tool.git", None),
+        ("git@github.com:o/r.git", "o/r"),
+    ]:
+        assert classify_git_remote(
+            url, gated_hosts=["github.com"], gate_all_remotes=True
+        ) == (True, slug)
+
+
+def test_a_launcher_named_git_acts_as_git(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[tuple[list[str], Path]] = []
+    monkeypatch.setattr(
+        _git_windows, "run_as_git", lambda args, folder: calls.append((args, folder))
+    )
+    argv = [str(tmp_path / "git"), "sync", "--version"]
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", argv)
+    cli.main()
+    assert calls == [(["sync", "--version"], tmp_path)]
+
+
+@pytest.mark.parametrize(
+    "name", ["chat", "doc", "helper", "hooks", "memory", "store", "task"]
+)
+def test_unsupported_commands_fail_on_windows(
+    name: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    # "hook" and "sweep" are background commands, which stay silent when disabled.
+    for rest in ([], ["--help"], ["hook"], ["sweep"]):
+        assert cli.main([name, *rest]) == 1
+        captured = capsys.readouterr()
+        assert captured.err == f"agentkit: {name} is not supported on Windows\n"
+        assert captured.out == ""
+
+
+def test_windows_help_lists_only_supported_commands(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    out = capsys.readouterr().out
+    assert "Review changes." in out
+    assert "Apply agent settings." in out
+    assert "Manage tasks." not in out
+    assert "Manage hooks" not in out
+
+
+@pytest.mark.skipif(shutil.which("rg") is None, reason="rg unavailable")
+def test_review_tools_use_mount_names_for_host_folders(tmp_path: Path) -> None:
+    code = tmp_path / "stage" / "code"
+    (code / "src").mkdir(parents=True)
+    (code / "src" / "a.txt").write_text("needle\n", encoding="utf-8")
+    note = tmp_path / "stage" / "note"
+    note.write_text("needle in note\n", encoding="utf-8")
+    (tmp_path / "stage" / "code-secret").write_text("private\n", encoding="utf-8")
+    rg = shutil.which("rg", path="/usr/bin:/bin") or shutil.which("rg")
+    assert rg is not None
+    tools = Inspector({"/code": code, "/attachments/note": note}, rg=rg)
+
+    def reply(name: str, **arguments: Any) -> str:
+        return call_tool(tools, name, arguments).text
+
+    assert reply("read_file", path="/code/src/a.txt") == "1\tneedle\n"
+    assert reply("read_file", path="src/a.txt") == "1\tneedle\n"
+    assert reply("read_file", path="/attachments/note") == "1\tneedle in note\n"
+    found = reply("search_text", pattern="needle", path="/code")
+    assert found.startswith("/code/src/a.txt")
+    assert str(tmp_path) not in found
+    for outside in ("/code-secret", "/code/../code-secret", "/attachments/other"):
+        assert call_tool(tools, "read_file", {"path": outside}).is_error
+
+
+def test_windows_stage_is_deleted_or_left_for_the_next_run(tmp_path: Path) -> None:
+    with open_stage(tmp_path) as stage:
+        locked = stage / "code" / "sub"
+        locked.mkdir(parents=True)
+        (locked / "a.txt").write_text("x", encoding="utf-8")
+        (locked / "a.txt").chmod(0o400)
+        locked.chmod(0o500)
+        with open_stage(tmp_path):
+            assert locked.is_dir()
+    assert not stage.exists()
+
+    with pytest.raises(StageBusy), open_stage(tmp_path) as busy:
+        (busy / "a.txt").touch()
+        raise StageBusy
+    assert (busy / "a.txt").exists()
+
+
+def test_gitleaks_paths_are_plain_files_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_gitleaks, "sys", _WINDOWS)
+    assert _gitleaks._safe_parts("a:b/nul/NUL.txt/x. /console.log") == [
+        "a_b",
+        "_nul",
+        "_NUL.txt",
+        "x_",
+        "console.log",
+    ]
+
+
+def test_recheck_hint_quotes_for_powershell(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(privacy, "sys", _WINDOWS)
+    hint = privacy.format_recheck_hint("ab12", host_config=Path("/it's/host.toml"))
+    assert hint.endswith("--host '/it''s/host.toml'")

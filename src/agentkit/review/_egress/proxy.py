@@ -9,7 +9,6 @@ import math
 import os
 import socket
 import socketserver
-import stat
 import tempfile
 import threading
 from collections.abc import Iterable, Mapping
@@ -50,6 +49,12 @@ from agentkit.review._egress.release_asset import (
     RELEASE_ASSET_MAX_BYTES,
     inspect_large_release_asset,
     is_release_asset_upload,
+)
+from agentkit.review._egress.unix_socket import (
+    accept_unix,
+    bind_unix,
+    connect_unix,
+    is_unix_socket,
 )
 from agentkit.review._workflow.privacy import CHECK_ERRORS, execute_privacy_check
 
@@ -138,19 +143,17 @@ def _prepare_socket_path(socket_path: Path) -> None:
             f"cannot prepare proxy socket directory {parent}: {exc}"
         ) from exc
     try:
-        st = os.lstat(socket_path)
+        is_socket = is_unix_socket(str(socket_path))
     except FileNotFoundError:
         return
     except OSError as exc:
         raise ConfigError(f"cannot inspect proxy socket {socket_path}: {exc}") from exc
-    if not stat.S_ISSOCK(st.st_mode):
+    if not is_socket:
         raise ConfigError(
             f"proxy socket path exists and is not a socket: {socket_path}"
         )
-    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    probe.settimeout(0.5)
     try:
-        probe.connect(str(socket_path))
+        connect_unix(str(socket_path), timeout=0.5).close()
     except (ConnectionRefusedError, FileNotFoundError):
         try:
             socket_path.unlink(missing_ok=True)
@@ -164,8 +167,6 @@ def _prepare_socket_path(socket_path: Path) -> None:
         ) from exc
     else:
         raise ConfigError(f"privacy-proxy is already listening on {socket_path}")
-    finally:
-        probe.close()
 
 
 class _ProxyHandler(socketserver.StreamRequestHandler):
@@ -455,11 +456,28 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
         )
 
 
-class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
+class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    """``socketserver.ThreadingUnixStreamServer``, which Windows Python lacks."""
+
+    def __init__(
+        self, path: str, handler: type[socketserver.BaseRequestHandler]
+    ) -> None:
+        socketserver.BaseServer.__init__(self, path, handler)
+        self.socket = bind_unix(path)
+        try:
+            self.server_activate()
+        except OSError:
+            self.server_close()
+            raise
+
+    def get_request(self) -> tuple[socket.socket, str]:
+        return accept_unix(self.socket), ""
+
+
+class PrivacyProxyServer(_ThreadingUnixServer):
     """Multi-threaded Unix-socket HTTP proxy enforcing host privacy policy on GitHub writes."""
 
     daemon_threads = True
-    allow_reuse_address = True
 
     def __init__(
         self,
@@ -493,7 +511,6 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
         _prepare_socket_path(self.socket_path)
         try:
             super().__init__(str(self.socket_path), _ProxyHandler)
-            os.chmod(self.socket_path, 0o600)
         except OSError as exc:
             raise ConfigError(
                 f"cannot bind proxy socket {self.socket_path}: {exc}"
@@ -505,7 +522,8 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
         if os.environ.get("HOME") == "":
             return None
         expanded = os.path.expanduser(DEFAULT_HOST_CONFIG)
-        return Path(expanded) if expanded.startswith("/") else None
+        path = Path(expanded)
+        return path if path.is_absolute() else None
 
     def effective_allowed_hosts(self) -> frozenset[str]:
         target = self._host_config_path()
@@ -565,7 +583,7 @@ class PrivacyProxyServer(socketserver.ThreadingUnixStreamServer):
             super().server_close()
         finally:
             with contextlib.suppress(OSError):
-                if self.socket_path.is_socket():
+                if is_unix_socket(str(self.socket_path)):
                     self.socket_path.unlink()
 
 

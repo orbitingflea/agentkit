@@ -18,6 +18,7 @@ from agentkit.review import (
     AttachmentInput,
     ClassifyResult,
     GitTarget,
+    InputError,
     PathTarget,
     RunResult,
     classify,
@@ -32,6 +33,7 @@ from agentkit.review._egress import (
     run_git_push_gate,
     serve_privacy_proxy,
 )
+from agentkit.review._git_windows import write_git_wrapper
 from agentkit.review._pr import PrReviewResult, serialize_pr_outcome
 from agentkit.review._workflow import (
     BUILTIN_PRIVACY_RECHECK_COMMAND,
@@ -232,11 +234,18 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="execute the gated git push directly inside a single git invocation",
     )
-    gate.add_argument(
-        "--print-wrapper",
-        action="store_true",
-        help="print the portable POSIX sh git wrapper script and exit",
-    )
+    if sys.platform == "win32":
+        gate.add_argument(
+            "--write-wrapper",
+            metavar="DIR",
+            help="write a git.exe that gates git push to DIR, which must come before Git on PATH, and exit",
+        )
+    else:
+        gate.add_argument(
+            "--print-wrapper",
+            action="store_true",
+            help="print the portable POSIX sh git wrapper script and exit",
+        )
     gate.add_argument(
         "git_args",
         nargs=argparse.REMAINDER,
@@ -304,7 +313,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"error: {exc}", file=sys.stderr)
                 return EXIT_USAGE_OR_ERROR
         if args.mode == "git-push-gate":
-            if args.print_wrapper:
+            if sys.platform == "win32":
+                if args.write_wrapper:
+                    try:
+                        print(
+                            write_git_wrapper(
+                                Path(args.write_wrapper), host_config=host_path
+                            )
+                        )
+                    except InputError as exc:
+                        print(f"error: {exc}", file=sys.stderr)
+                        return EXIT_USAGE_OR_ERROR
+                    return EXIT_OK
+            elif args.print_wrapper:
                 sys.stdout.write(render_git_wrapper(host_config=host_path))
                 return EXIT_OK
             git_args = list(args.git_args)

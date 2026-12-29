@@ -15,6 +15,9 @@ MODULES = {
     "store": "Store and retrieve artifacts.",
 }
 
+# The other modules, and "hooks", need POSIX.
+WINDOWS_MODULES = frozenset({"review"})
+
 BACKGROUND_COMMANDS = {
     "doc": frozenset({"patrol", "sync"}),
     "helper": frozenset({"sweep", "run"}),
