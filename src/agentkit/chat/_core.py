@@ -421,7 +421,11 @@ class Core:
         projs = (
             self._allowed_projects()
             if channel is None
-            else ([channel] if self._allowed(channel) else [])
+            else (
+                [channel]
+                if self._allowed(channel) and self._store.has_project(channel)
+                else []
+            )
         )
         if not projs:
             return []
