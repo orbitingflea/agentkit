@@ -125,7 +125,7 @@ class IssueFolder:
             raise ValidationError(f"invalid issue ID: {issue_id!r}")
         path = self._root / f"{issue_id}.md"
         try:
-            issue = parse_issue(path.read_bytes().decode())
+            issue = parse_issue(path.read_text(encoding="utf-8"))
             if issue.id != issue_id:
                 raise ValidationError(f"holds {issue.id}")
         except FileNotFoundError:

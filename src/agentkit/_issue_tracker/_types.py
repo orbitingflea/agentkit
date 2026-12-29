@@ -69,7 +69,10 @@ class Issue:
             "labels": tuple(sorted({_one_line(x, "label") for x in self.labels})),
             "created_at": _one_line(self.created_at, "created_at"),
             "updated_at": _one_line(self.updated_at, "updated_at"),
-            "body": _text(self.body, "body").replace("\r\n", "\n").strip("\n"),
+            "body": _text(self.body, "body")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .strip("\n"),
         }
         for name, value in normalized.items():
             object.__setattr__(self, name, value)

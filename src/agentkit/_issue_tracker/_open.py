@@ -25,15 +25,15 @@ def default_root() -> Path:
 def owner_url() -> str | None:
     """Return the address of the machine that owns the issues, or None on that machine."""
     path = _base_dir("XDG_CONFIG_HOME", ".config") / "config.toml"
+    if not os.path.lexists(path):
+        return None
     try:
         config = tomllib.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
     except (OSError, ValueError) as exc:
         raise IssueError(f"{path}: {exc}") from exc
-    url = config.pop("url", None)
-    if config or not isinstance(url, str) or not url:
-        raise IssueError(f"{path}: expected only `url`, the address of the owner")
+    url = config.pop("url", "")
+    if config or not str(url).startswith(("http://", "https://")):
+        raise IssueError(f"{path}: expected only `url`, the http address of the owner")
     return url
 
 

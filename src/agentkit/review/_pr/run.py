@@ -146,7 +146,11 @@ def execute_pr_review(
 
     issues: dict[str, str] = {}
     issue_error: str | None = None
-    if review_res.status == "ok" and initial_pr.state != "closed":
+    if (
+        review_res.findings
+        and review_res.status == "ok"
+        and initial_pr.state != "closed"
+    ):
         issues, issue_error = file_findings(
             initial_pr, review_res.findings, scrubber, issue_tracker
         )

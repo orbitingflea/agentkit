@@ -68,7 +68,10 @@ class _IssueRequestHandler(TokenRequestHandler):
             self.send_json(200, self._folder.get(issue_id).fields())
             return
         query = _only(
-            dict(parse_qsl(urlsplit(self.path).query)), "repo", "label", "state"
+            dict(parse_qsl(urlsplit(self.path).query, keep_blank_values=True)),
+            "repo",
+            "label",
+            "state",
         )
         issues = self._folder.find(**{"state": None, **query})
         self.send_json(200, {"issues": [issue.fields() for issue in issues]})

@@ -17,7 +17,7 @@ from agentkit._source_hash import (
     slice_source_lines,
     validate_repo_rel_path,
 )
-from agentkit._store_access import fetch_session_excerpt
+from agentkit._store_access._sessions import fetch_session_excerpt
 from agentkit.agent import ResolvedSessionExcerpt, resolve_session_source_excerpt
 from agentkit.memory import AgentKitMemoryError, ValidationError
 from agentkit.memory._locks import (

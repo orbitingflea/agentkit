@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -79,6 +81,7 @@ def test_issue_life(tracker: IssueTracker) -> None:
     assert tracker.find() == [first, second]
     assert tracker.find(repo="ACME/app") == [first]
     assert tracker.find(label="nit") == [second]
+    assert tracker.find(label="") == []
 
     closed = tracker.update("i-1", state="closed")
     assert (closed.state, closed.title, closed.body) == (
@@ -157,6 +160,13 @@ def test_a_damaged_document_is_named(old: str, new: str) -> None:
             call()
 
 
+def test_a_document_saved_with_windows_line_ends_is_the_same() -> None:
+    issue = open_tracker().create(repo="acme/app", title="Bad", body="One\nTwo")
+    path = default_root() / "i-1.md"
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    assert open_tracker().find() == [issue]
+
+
 def test_parallel_writers_get_their_own_ids(owner_folder: Path) -> None:
     trackers = [open_tracker(), IssueFolder(owner_folder)] * 10
 
@@ -190,10 +200,30 @@ def test_only_the_owner_serves(capsys: pytest.CaptureFixture[str]) -> None:
     assert "http://owner.invalid" in capsys.readouterr().err
 
 
-def test_config_mistakes_are_errors() -> None:
-    _use_owner("")
+@pytest.mark.parametrize("url", ["", "issue-host:8767"])
+def test_config_mistakes_are_errors(url: str) -> None:
+    _use_owner(url)
     with pytest.raises(IssueError, match=r"config\.toml: expected only `url`"):
         open_tracker()
+
+
+def test_a_config_link_to_nothing_does_not_make_an_owner() -> None:
+    config = Path.home() / "config/agentkit-issue/config.toml"
+    config.parent.mkdir(parents=True)
+    config.symlink_to("missing.toml")
+    with pytest.raises(IssueError, match=r"config\.toml: "):
+        open_tracker()
+
+
+def test_windows_can_load_the_tracker() -> None:
+    script = (
+        "import ctypes, os, socket, subprocess, sys, tempfile, types, urllib.request\n"
+        "os.O_BINARY = os.O_NOINHERIT = 0\n"
+        "sys.modules.update(fcntl=None, msvcrt=types.ModuleType('msvcrt'))\n"
+        "sys.platform = 'win32'\n"
+        "import agentkit.issue._cli\n"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True)
 
 
 def test_command_line(

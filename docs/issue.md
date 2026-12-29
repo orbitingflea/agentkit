@@ -44,7 +44,7 @@ Each issue is one Markdown file, such as `~/.local/share/agentkit-issue/i-1.md`,
 
 One machine owns the issues. Every other machine is a client: it keeps no copy, and its commands fail while the owner cannot be reached. A machine without the configuration below is an owner.[^open]
 
-On the owner, issue one token for each client and serve the issues. The token file can be the one of `agentkit store` and [`agentkit memory`](memory.md):
+The owner needs [`agentkit-store-core`](../store-core/README.md) on `PATH` to check tokens. Issue one token for each client and serve the issues. The token file can be the one of `agentkit store` and [`agentkit memory`](memory.md):
 
 ```bash
 agentkit store token issue <name> --tokens tokens.json

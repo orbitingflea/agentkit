@@ -195,9 +195,9 @@ When `code-review` or `pr` returns `status == "ok"`, the JSON output includes a 
 
 `agentkit review pr <URL>` reviews a GitHub pull request, which can be open, merged or closed. It only reads from GitHub. Pass `--since REV` to review only the commits after `REV`.
 
-If the review is complete, each finding is filed in the [issue tracker](issue.md) with its verdict as the label, and its output entry names the `issue`. Known secrets are masked first. A pull request that was closed without a merge files nothing. Findings on an open pull request are filed too, so close the ones that you fix before the merge.[^filing]
+If the review is complete, each finding is filed in the [issue tracker](issue.md) with its verdict as the label, and its output entry names the `issue`. Known secrets are masked first. A pull request that was closed without a merge when the review started files nothing. Findings on an open pull request are filed too, so close the ones that you fix before the merge.[^filing]
 
-A second run on the same commits and rules uses the saved review and files no issue twice. If the tracker cannot be reached, the findings are still in the output, `issue_error` holds the reason and the exit code is `3`. Run the command again to file the rest.
+A second run on the same commits and rules uses the saved review, unless you turned `runs_database` off, and files no issue twice. If the tracker cannot be reached, the findings are still in the output, `issue_error` holds the reason and the exit code is `3`. Run the command again to file the rest.
 
 ## Attachments
 
