@@ -42,6 +42,7 @@ from agentkit.chat._zulip_settings import (
     ZulipCredentials,
     ZulipSettings,
     load_zuliprc,
+    parse_stream_project_id,
     stream_project,
 )
 from agentkit.chat._zulip_typing import TypingManager
@@ -188,13 +189,12 @@ class ZulipAdapter:
         ]
 
     def _require_stream(self, project: str) -> int:
-        prefix = f"{self._settings.project}-"
-        if project.startswith(prefix):
-            suffix = project[len(prefix) :]
-            if suffix.isascii() and suffix.isdigit():
-                sid = int(suffix)
-                if self._state.stream_policy(self._settings, sid) is not None:
-                    return sid
+        sid = parse_stream_project_id(self._settings.project, project)
+        if (
+            sid is not None
+            and self._state.stream_policy(self._settings, sid) is not None
+        ):
+            return sid
         raise ValueError(f"Zulip project is not in an allowed stream: {project!r}")
 
     def resolve_channel_project(self, channel_id: int | str | None = None) -> str:
