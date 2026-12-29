@@ -2,6 +2,7 @@ import type { CheckScope, TargetHomes } from "../abstract/sync.ts";
 import {
   errorText,
   isFile,
+  onWindows,
   physicalPath,
   readStateFile,
   realPathOrNull,
@@ -190,7 +191,10 @@ const planProject = (
   });
   if (!inspected.ok) return inspected.plan;
   const { rules } = inspected;
-  const { targets, planned: targetFindings } = resolveTargets(home, given, "problem", codexTrustDir);
+  // A project uses the target folders only for hooks.
+  const { targets, planned: targetFindings } = onWindows()
+    ? { targets: [], planned: [] }
+    : resolveTargets(home, given, "problem", codexTrustDir);
   const hooks = hookFindings(home, targets, "project");
   if (typeof project === "string") {
     return {

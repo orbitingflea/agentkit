@@ -32,7 +32,7 @@ What it promises:
 
 ## Windows
 
-- Sync and check cover skills and instructions. They read and write no hook file and start no hook runner, and a `note` says so.
+- Sync and check cover skills and instructions. They read and write no hook file and start no hook runner, and a `note` says so. Project scope reads no target folder.
 - Every link is a symbolic link, so Windows needs Developer Mode, or an account that can create such links. When the plan makes a link and Windows refuses a trial link in the temporary folder, the plan has a conflict and changes nothing.
 - From `config.json`, only `sources` counts. Of the modules' built-in skills, only those of `agent` are linked.
 - The home folder is the user profile. `HOME` does not count.

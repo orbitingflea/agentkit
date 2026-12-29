@@ -111,6 +111,14 @@ describe("sync and check with the platform set to Windows", () => {
       "source 3 must be an absolute path or ~/...",
       expect.stringContaining(`${home}/missing`),
     ]);
+    expect(texts('{"sources": null}')).toEqual(['"sources" must be a list of folder paths']);
+    expect(texts('{"sources": ["~", "~/", "~/.agentkit"]}')).toEqual([
+      `duplicate source ${home}`,
+      "source must not be ~/.agents or ~/.agentkit",
+    ]);
+    NodeFS.rmSync(config);
+    NodeFS.symlinkSync("missing.json", config);
+    expect(SyncConfig(GLOBAL, home)).toEqual({ conflicts: [expect.objectContaining({ path: config })] });
   });
 
   it("refuse and change nothing when Windows does not allow symbolic links", () => {
@@ -140,6 +148,26 @@ describe("sync and check with the platform set to Windows", () => {
 
     expect(NodeFS.realpathSync(NodePath.join(root, ".claude", "skills"))).toBe(NodePath.join(root, ".agents", "skills"));
     expect(CheckConfig(project, home).findings.map((finding) => finding.level)).toEqual(["note"]);
+  });
+
+  it("check a project when the home folder has no agent folders", () => {
+    const { root } = makeProject(tempFolder);
+    const home = NodeFS.realpathSync(tempFolder("agentkit-sync-bare-home-"));
+    const project = { scope: "project", folder: root } as const;
+
+    expect(SyncConfig(project, home)).toHaveProperty("changed");
+    expect(CheckConfig(project, home).findings.map((finding) => finding.level)).toEqual(["note"]);
+  });
+
+  it("refuse an import line with a backslash, which Claude Code cannot follow", () => {
+    const { claude, canonical, sync } = makeHome(tempFolder);
+    const instructions = NodePath.join(NodePath.dirname(canonical), "AGENTS.md");
+    NodeFS.symlinkSync(instructions, NodePath.join(claude, "..\\AGENTS.md"));
+    writeFile(NodePath.join(claude, "CLAUDE.md"), "@..\\AGENTS.md\n");
+
+    expect(sync()).toEqual({
+      conflicts: [expect.objectContaining({ text: expect.stringContaining("its first line must be @") })],
+    });
   });
 
   it("take the user profile as the home folder and ignore HOME", () => {

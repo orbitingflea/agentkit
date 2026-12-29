@@ -69,7 +69,7 @@ export const kernelPath = (path: string): string => {
 export const isAtOrInside = (path: string, folder: string): boolean =>
   path === folder || path.startsWith(`${folder}${NodePath.sep}`);
 
-/** A path as an import line holds it: Claude Code ends an import at a backslash. */
+/** A path as an import line holds it, with no backslash from Windows. */
 export const importSpec = (path: string): string => path.replaceAll(NodePath.sep, "/");
 
 export const describe = (entry: Stats, linkText: string | null): string => {

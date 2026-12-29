@@ -99,7 +99,8 @@ const judgeEntry = (
   }
 };
 
-const IMPORT_LINE = /^@(\S+)[ \t]*$/;
+/** Claude Code ends an import at a backslash. */
+const IMPORT_LINE = /^@([^\s\\]+)[ \t]*$/;
 
 const firstLine = (file: string): string =>
   (NodeFS.readFileSync(file, "utf8").split("\n", 1)[0] ?? "").replace(/\r$/, "");
