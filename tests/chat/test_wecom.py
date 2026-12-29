@@ -542,6 +542,15 @@ def test_group_replay_skips_history_query_via_has_ext_id(
     dm_proj = adapter.chat_project("single", "bob")
     try:
         with running_bridge(adapter, tmp_path, lambda *_: None) as (core, router):
+            checked: list[tuple[str, bool]] = []
+            real_has_ext = core.has_ext_id
+
+            def spy_has_ext(project: str, tid: str, ext_id: str) -> bool:
+                res = real_has_ext(project, tid, ext_id)
+                checked.append((ext_id, res))
+                return res
+
+            monkeypatch.setattr(core, "has_ext_id", spy_has_ext)
             router.ingest_message(
                 proj, "wr-replay", "same", title="team", ext_id="orig-1", addressed=True
             )
@@ -561,6 +570,7 @@ def test_group_replay_skips_history_query_via_has_ext_id(
             )
             gateway.push_frame(text_frame("sentinel", "done", user="bob"))
             wait_until(lambda: bool(core.list_messages(dm_proj, "bob")))
+            assert checked == [("orig-1", True)]
             assert queries == []
             assert [m.text for m in core.list_messages(proj, "wr-replay")] == ["same"]
     finally:

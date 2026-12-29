@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import io
 import logging
 import queue
 import re
@@ -196,19 +197,27 @@ class WeComAdapter:
         if not chunks and not files:
             raise ValueError("WeCom send requires non-empty text or attachments")
         max_upload_bytes = UPLOAD_CHUNK_BYTES * MAX_UPLOAD_CHUNKS
-        staged: list[tuple[str, bytes]] = []
         for name, stream in files:
-            data = stream.read(max_upload_bytes + 1)
-            if len(data) > max_upload_bytes:
-                raise ValueError(
-                    f"attachment {name!r} exceeds WeCom upload limit ({max_upload_bytes} bytes)"
-                )
-            staged.append((name, data))
+            if stream.seekable():
+                pos = stream.tell()
+                size = stream.seek(0, io.SEEK_END) - pos
+                stream.seek(pos)
+                if size == 0:
+                    raise ValueError(f"cannot upload empty attachment {name!r}")
+                if size > max_upload_bytes:
+                    raise ValueError(
+                        f"attachment {name!r} exceeds WeCom upload limit ({max_upload_bytes} bytes)"
+                    )
         sent_ids: list[str] = []
         try:
             for chunk in chunks:
                 sent_ids.append(self._client.send_markdown(key, chunk))
-            for name, data in staged:
+            for name, stream in files:
+                data = stream.read(max_upload_bytes + 1)
+                if len(data) > max_upload_bytes:
+                    raise ValueError(
+                        f"attachment {name!r} exceeds WeCom upload limit ({max_upload_bytes} bytes)"
+                    )
                 sent_ids.append(self._client.upload_and_send_media(key, name, data))
         except DeliveryUnknown as exc:
             if sent_ids:

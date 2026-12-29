@@ -90,7 +90,7 @@ class AutoTitleWatcher:
         self._on_error = on_error
         self._clock = clock
         self._stop = threading.Event()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         # Ownership and progress live in `Thread.title_auto`; everything below is
         # a disposable cache guarded by `self._lock` and safe to lose on restart.
         self._activity: dict[_Key, tuple[_Sig, int, float]] = {}
