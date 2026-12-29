@@ -193,7 +193,7 @@ The helper must have `stateless = true` and no other plugin; otherwise the plugi
 
 `agentkit memory drain --all` runs queue GC, reconciles pending snapshot commits, drains ready extraction nudges, and runs at most one due Compactor unit per pool.
 
-Each session has a bookmark in `<state_dir>/bookmarks`. A hook, nudge or extraction marks the bookmark as pending, and it stays pending until a read finds nothing left to extract. A drain checks every pending bookmark and the next 8 settled ones in turn, so its cost does not grow with the number of old sessions.[^drain] The turn through the settled bookmarks finds text that was written without a hook and removes bookmarks whose transcript file is gone. With 2,400 settled bookmarks and the timer below, one full turn takes about 5 hours.
+Each session has a bookmark in `<state_dir>/bookmarks`. A hook, nudge or extraction marks the bookmark as pending, and it stays pending until a read finds nothing left to extract. A drain checks every pending bookmark and the next 8 settled ones in turn, so the number of sessions it reads does not grow with the number of old sessions.[^drain] The turn through the settled bookmarks finds text that was written without a hook and removes bookmarks whose transcript file is gone. With 2,400 settled bookmarks and the timer below, one full turn takes about 5 hours.
 
 On systemd hosts, install the shipped user units:
 

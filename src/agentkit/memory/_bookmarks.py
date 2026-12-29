@@ -23,6 +23,7 @@ from agentkit.agent import (
 from agentkit.memory import AgentKitMemoryError, StoreLayout, ValidationError
 from agentkit.memory._locks import (
     HEX64_RE,
+    atomic_write_bytes,
     atomic_write_json,
     ensure_real_state_dir,
     file_lock,
@@ -139,7 +140,7 @@ class TranscriptBookmark:
             if self.stop_at is None and not self.force_extract:
                 self.stop_at = now
                 self.quiet_stamp = ()
-                _save_bookmark(path, self)
+            _save_bookmark(path, self)
             return "pending"
 
     def to_dict(self) -> dict[str, Any]:
@@ -243,7 +244,7 @@ def _save_bookmark(path: Path, bm: TranscriptBookmark) -> None:
     """Write a bookmark under its lock; every pending bookmark has a marker beside it."""
     marker = path.with_suffix(_PENDING_SUFFIX)
     if bm.is_pending:
-        marker.touch(mode=0o600)
+        atomic_write_bytes(marker, b"")
     atomic_write_json(path, bm.to_dict())
     if not bm.is_pending:
         marker.unlink(missing_ok=True)
@@ -426,11 +427,11 @@ def capture_batch(
 def _next_window(bdir: Path, settled: Sequence[str], size: int) -> list[str]:
     """Advance the sweep position and return the next `size` keys, wrapping at the end."""
     position = bdir / _SWEEP_FILENAME
-    last = position.read_text(encoding="utf-8") if position.is_file() else ""
-    start = bisect_right(settled, last)
+    last = position.read_bytes() if position.is_file() else b""
+    start = bisect_right(settled, last.decode("utf-8", "replace"))
     window = [*settled[start:], *settled[:start]][:size]
     if window:
-        position.write_text(window[-1], encoding="utf-8")
+        atomic_write_bytes(position, window[-1].encode())
     return window
 
 

@@ -10,13 +10,14 @@ from fake_t3 import serve_t3, thread_page
 
 from agentkit.agent import T3SessionTarget
 from agentkit.memory import (
+    AgentKitMemoryError,
     OrganizerResult,
     Pool,
     StoreLayout,
     drain_all,
     init_v3_pool,
 )
-from agentkit.memory._bookmarks import record_target_trigger
+from agentkit.memory._bookmarks import bookmark_path, record_target_trigger
 from agentkit.memory._drain import _SWEEP_WINDOW, _drain_transcript
 from tests.memory._support import host_config
 
@@ -119,9 +120,17 @@ def test_a_trigger_is_followed_on_every_drain_until_it_is_done(
     assert asked == 1
 
 
-def test_a_write_without_a_trigger_is_found_by_the_sweep(threads: _Threads) -> None:
+@pytest.mark.parametrize("triggered", [False, True])
+def test_the_sweep_finds_new_text_without_a_marker(
+    threads: _Threads, triggered: bool
+) -> None:
     name = "thread-0"
     threads.lengths[name] += 1
+    if triggered:
+        threads.trigger(name, 1000.0)
+        bookmark_path(threads.state, threads.keys[name]).with_suffix(
+            ".pending"
+        ).unlink()
     now = next(
         now
         for now in (1000.0 + tick for tick in range(_THREADS // _SWEEP_WINDOW))
@@ -129,3 +138,23 @@ def test_a_write_without_a_trigger_is_found_by_the_sweep(threads: _Threads) -> N
     )
     assert threads.drain(now + 1.0) == [] and name in threads.asked
     assert threads.drain(now + _IDLE_S) == [threads.keys[name]]
+
+
+def test_a_damaged_sweep_position_is_replaced(threads: _Threads) -> None:
+    (threads.state / "bookmarks" / ".sweep").write_bytes(b"\xff")
+    assert threads.drain(1000.0) == []
+    assert len(threads.asked) == _SWEEP_WINDOW
+
+
+@pytest.mark.parametrize("name", [".sweep", "{}.pending"])
+def test_progress_files_do_not_follow_links(
+    threads: _Threads, tmp_path: Path, name: str
+) -> None:
+    outside = tmp_path / "outside"
+    link = threads.state / "bookmarks" / name.format(threads.keys["thread-0"])
+    link.unlink(missing_ok=True)
+    link.symlink_to(outside)
+    with pytest.raises(AgentKitMemoryError, match="symlink"):
+        threads.drain(1000.0)
+        threads.trigger("thread-0", 1000.0)
+    assert not outside.exists()
