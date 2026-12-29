@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from agentkit._issue_tracker._types import (
     Issue,
@@ -25,10 +25,33 @@ def _given(**fields: object) -> dict[str, object]:
     return {name: value for name, value in fields.items() if value is not None}
 
 
+def is_valid_owner_url(url: object) -> bool:
+    """Return whether url is a plain http(s) owner address without credentials."""
+    if (
+        not isinstance(url, str)
+        or not url
+        or any(ch <= " " or ch in "?#" for ch in url)
+    ):
+        return False
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in ("http", "https")
+        and bool(parsed.hostname)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
 class RemoteTracker:
     """The owner's issues. This machine keeps no copy."""
 
     def __init__(self, url: str) -> None:
+        if not is_valid_owner_url(url):
+            raise IssueError("invalid issue owner URL")
         self._url = url
 
     def _request(
