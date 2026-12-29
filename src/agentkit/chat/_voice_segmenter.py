@@ -490,8 +490,8 @@ class MultiSpeakerSegmenter:
         *,
         now: float | None = None,
     ) -> None:
-        ts = self._clock() if now is None else now
         with self._lock:
+            ts = self._clock() if now is None else now
             track = self._tracks.get(probe.speaker_id)
             if (
                 track is None

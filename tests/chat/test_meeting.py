@@ -232,7 +232,8 @@ def test_meeting_restart_recovery_rejoin_autotitle_and_delivery_errors(
 def test_meeting_tick_endpoint_probe_does_not_block_audio_frames(
     attendee: FakeAttendee, fake: FakeT3, tmp_path: Path
 ) -> None:
-    started, release, finished = (
+    started, release, probe_done, finished = (
+        threading.Event(),
         threading.Event(),
         threading.Event(),
         threading.Event(),
@@ -241,6 +242,7 @@ def test_meeting_tick_endpoint_probe_does_not_block_audio_frames(
     def slow_probe(_wav: bytes) -> bool:
         started.set()
         release.wait(5)
+        probe_done.set()
         return True
 
     runtime = make_t3_runtime(fake)
@@ -263,7 +265,7 @@ def test_meeting_tick_endpoint_probe_does_not_block_audio_frames(
         try:
             assert started.wait(2)
             adapter.handle_audio_frame(speech("p_bob"))
-            assert not finished.is_set()
+            assert not probe_done.is_set()
         finally:
             release.set()
             ticker.join(2)
