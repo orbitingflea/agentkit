@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import stat
 import subprocess
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 
 import pytest
@@ -431,20 +432,22 @@ def test_has_v3_git_changes_falls_back_on_git_error_or_symlink(
     init_v3_pool(repo, Pool.SYNCED)
     _commit(repo, "v3")
 
-    # Non-zero git status exit falls back to True (full lint + commit path).
-    monkeypatch.setattr(
-        "agentkit.memory._git_commit._run_git",
-        lambda *_a, **_kw: subprocess.CompletedProcess(["git"], 128, "", "fatal: bad"),
-    )
-    assert has_v3_git_changes(repo)
+    with monkeypatch.context() as mp:
+        # Non-zero git status exit falls back to True (full lint + commit path).
+        mp.setattr(
+            "agentkit.memory._git_commit._run_git",
+            lambda *_a, **_kw: subprocess.CompletedProcess(
+                ["git"], 128, "", "fatal: bad"
+            ),
+        )
+        assert has_v3_git_changes(repo)
 
-    # OSError from git falls back to True.
-    def _raise_oserror(*_a: object, **_kw: object) -> object:
-        raise OSError("git missing")
+        # OSError from git falls back to True.
+        def _raise_oserror(*_a: object, **_kw: object) -> object:
+            raise OSError("git missing")
 
-    monkeypatch.setattr("agentkit.memory._git_commit._run_git", _raise_oserror)
-    assert has_v3_git_changes(repo)
-    monkeypatch.undo()
+        mp.setattr("agentkit.memory._git_commit._run_git", _raise_oserror)
+        assert has_v3_git_changes(repo)
 
     # Symlinked .git falls back to full path so commit_v3_snapshot warns safely.
     poisoned = tmp_path / "poisoned"
@@ -521,3 +524,73 @@ def test_commit_validated_pool_snapshot_replays_pending_journal_before_clean_ski
     assert (repo / rel).is_file()
     assert rel in _head(repo)
     assert not committed_tx_path(state, Pool.SYNCED).exists()
+
+
+def test_has_v3_git_changes_detects_gitignored_untracked_v3_only(
+    repo: Path, tmp_path: Path
+) -> None:
+    state = tmp_path / "state"
+    (repo / ".gitignore").write_text("v3/\n", encoding="utf-8")
+    _commit(repo, ".gitignore")
+    init_v3_pool(repo, Pool.SYNCED)
+    assert has_v3_git_changes(repo)
+    warnings: list[str] = []
+    commit_validated_pool_snapshot(
+        StoreLayout(synced=repo, local=None),
+        Pool.SYNCED,
+        state_dir=state,
+        warnings=warnings,
+    )
+    assert any("git commit failed" in w for w in warnings)
+
+    tracked = tmp_path / "tracked"
+    tracked.mkdir()
+    git(tracked, "init", "-q")
+    init_v3_pool(tracked, Pool.SYNCED)
+    (tracked / ".gitignore").write_text("v3/ignored.tmp\n", encoding="utf-8")
+    _commit(tracked, "v3", ".gitignore")
+    (tracked / "v3" / "ignored.tmp").write_text("scratch\n", encoding="utf-8")
+    assert not has_v3_git_changes(tracked)
+
+
+def test_commit_validated_pool_snapshot_checks_v3_under_read_locked_pools(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tmp_path / "state"
+    init_v3_pool(repo, Pool.SYNCED)
+    _commit(repo, "v3")
+
+    import agentkit.memory._extract_io as extract_io
+
+    real_lock = extract_io.read_locked_pools
+    real_has_changes = extract_io.has_v3_git_changes
+    lock_depth = 0
+    checked_depths: list[int] = []
+
+    @contextlib.contextmanager
+    def _tracking_lock(
+        lock_state_dir: Path, *, synced: bool = False, local: bool = False
+    ) -> Generator[None]:
+        nonlocal lock_depth
+        with real_lock(lock_state_dir, synced=synced, local=local):
+            lock_depth += 1
+            try:
+                yield
+            finally:
+                lock_depth -= 1
+
+    def _tracking_has_changes(pool_root: Path) -> bool:
+        checked_depths.append(lock_depth)
+        return real_has_changes(pool_root)
+
+    monkeypatch.setattr(extract_io, "read_locked_pools", _tracking_lock)
+    monkeypatch.setattr(extract_io, "has_v3_git_changes", _tracking_has_changes)
+    warnings: list[str] = []
+    commit_validated_pool_snapshot(
+        StoreLayout(synced=repo, local=None),
+        Pool.SYNCED,
+        state_dir=state,
+        warnings=warnings,
+    )
+    assert warnings == []
+    assert checked_depths == [1]
