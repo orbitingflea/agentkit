@@ -25,6 +25,7 @@ from agentkit._issue_tracker import (
     ValidationError,
     default_root,
     open_tracker,
+    tracker_key,
 )
 from agentkit._issue_tracker._client import RemoteTracker
 from agentkit._store_access._tokens import issue_token, write_client_config
@@ -317,3 +318,22 @@ def test_command_line(
     ]
     assert cli.main(["issue", "show", "i-9"]) == 1
     assert capsys.readouterr().err == "agentkit issue: no issue i-9\n"
+
+
+def test_tracker_key_normalizes_local_and_remote_trackers(tmp_path: Path) -> None:
+    folder = tmp_path / "issues"
+    assert tracker_key(IssueFolder(folder)) == folder.resolve().as_uri()
+    assert tracker_key(RemoteTracker("HTTP://Issue-Host:80/")) == "http://issue-host"
+    assert (
+        tracker_key(RemoteTracker("https://ISSUE-HOST:443/Api/"))
+        == "https://issue-host/Api"
+    )
+    assert tracker_key(RemoteTracker("http://[::1]:8767/")) == "http://[::1]:8767"
+
+    class _Custom:
+        def create(self, **_: Any) -> Any: ...
+        def get(self, issue_id: str) -> Any: ...
+        def find(self, **_: Any) -> list[Any]: ...
+        def update(self, issue_id: str, **_: Any) -> Any: ...
+
+    assert tracker_key(_Custom()) is None

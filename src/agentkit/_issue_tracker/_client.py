@@ -46,6 +46,10 @@ class RemoteTracker:
             raise IssueError("invalid issue owner URL")
         self._url = url
 
+    @property
+    def url(self) -> str:
+        return self._url
+
     def _request(
         self, method: str, path: str, payload: dict[str, object] | None = None
     ) -> dict[str, Any]:

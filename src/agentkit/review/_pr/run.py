@@ -166,6 +166,7 @@ def execute_pr_review(
 
     issues: dict[str, str] = {}
     issue_error: str | None = None
+    filing_archive_error: str | None = None
     if (
         review_res.findings
         and review_res.status == "ok"
@@ -179,7 +180,7 @@ def execute_pr_review(
             issue_error = str(exc)
         else:
             if filing_enabled:
-                issues, issue_error = file_run_findings(
+                filing = file_run_findings(
                     initial_pr,
                     review_res.findings,
                     scrubber,
@@ -187,6 +188,16 @@ def execute_pr_review(
                     run_id=review_res.run_id,
                     tracker=issue_tracker,
                 )
+                issues = filing.issues
+                issue_error = filing.issue_error
+                filing_archive_error = filing.archive_error
+    archive_parts = [
+        part
+        for err in (review_res.archive_error, filing_archive_error)
+        if err
+        for part in err.split("; ")
+    ]
+    archive_error = "; ".join(dict.fromkeys(archive_parts)) or None
     can_file_later = (
         bool(review_res.findings)
         and review_res.status == "ok"
@@ -215,7 +226,7 @@ def execute_pr_review(
         ),
         step_failures=review_res.step_failures,
         call_ids=review_res.call_ids,
-        archive_error=review_res.archive_error,
+        archive_error=archive_error,
         reminder=review_res.reminder if status == "ok" else None,
     )
     return scrub_pr_result(raw_result, scrubber)

@@ -317,12 +317,23 @@ def exit_code_for(result: RunResult | PrReviewResult) -> int:
 
 def _file_issues(run_id: str, finding_ids: list[str], host_path: Path | None) -> int:
     try:
-        issues, error = file_saved_findings(run_id, finding_ids, host_config=host_path)
+        filing = file_saved_findings(run_id, finding_ids, host_config=host_path)
     except AgentKitReviewError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE_OR_ERROR
-    print(json.dumps({"run_id": run_id, "issues": issues, "issue_error": error}))
-    return EXIT_OK if error is None else EXIT_PARTIAL
+    print(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "issues": filing.issues,
+                "issue_error": filing.issue_error,
+                "archive_error": filing.archive_error,
+            }
+        )
+    )
+    if filing.archive_error is not None:
+        print(f"warning: archive failed: {filing.archive_error}", file=sys.stderr)
+    return EXIT_OK if filing.issue_error is None else EXIT_PARTIAL
 
 
 def main(argv: Sequence[str] | None = None) -> int:
