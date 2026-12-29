@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from support.cli import run_t3_cli
@@ -12,6 +15,7 @@ from support.zulip_server import FakeZulipServer
 
 from agentkit.chat import Channel
 from agentkit.chat._external import ExternalNotFoundError
+from agentkit.chat._zulip_http import ZulipApiError
 from agentkit.chat._zulip_settings import (
     ZulipCredentials,
     ZulipSettings,
@@ -415,3 +419,92 @@ def test_live_policy_events_update_readonly_scope(tmp_path: Path) -> None:
             assert srv.wait_for(lambda: ro.list_channels() == [])
             with pytest.raises(ValueError, match="not in read-only scope"):
                 ro.read_thread("t20", "zulip-ro:20")
+
+
+def test_readonly_multistream_parallel_order_and_cancel_on_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with FakeZulipServer() as srv:
+        srv.add_user(11, "Alice")
+        srv.add_stream(10, "ai", invite_only=False, subscribed=True)
+        for sid in range(20, 40):
+            srv.add_stream(sid, f"pub-{sid}", invite_only=False, subscribed=True)
+            srv.add_message(
+                sid,
+                "shared",
+                f"body {sid}",
+                sender_id=11,
+                emit_event=False,
+                timestamp=1_700_000_000 + sid,
+            )
+
+        with running(tmp_path, srv, streams=[10], read_public_streams=True) as (
+            _,
+            _,
+            adapter,
+            _,
+        ):
+            ro = adapter.read_backend
+            assert ro is not None
+
+            orig_dispatch = srv.dispatch_http
+            barrier = threading.Barrier(2, timeout=5.0)
+            pair_lock = threading.Lock()
+            paired = 0
+
+            def parallel_dispatch(
+                method: str,
+                path: str,
+                query: dict[str, str],
+                form: dict[str, str],
+                auth: str,
+                **kwargs: Any,
+            ) -> tuple[int | str, dict[str, Any] | None]:
+                nonlocal paired
+                if path.endswith("/topics"):
+                    with pair_lock:
+                        take = paired < 2
+                        if take:
+                            paired += 1
+                    if take:
+                        barrier.wait()
+                return orig_dispatch(method, path, query, form, auth, **kwargs)
+
+            monkeypatch.setattr(srv, "dispatch_http", parallel_dispatch)
+            page = ro.list_threads()
+            assert paired == 2
+            assert not barrier.broken
+            assert len(page.threads) == 20
+
+            # Ambiguous unscoped read preserves sorted channel order.
+            monkeypatch.setattr(srv, "dispatch_http", orig_dispatch)
+            expected_chans = ", ".join(f"zulip-ro:{sid}" for sid in range(20, 40))
+            with pytest.raises(ValueError, match=expected_chans):
+                ro.read_thread("shared")
+
+            # Early 429 on a later stream cancels queued futures even when stream 20 is slow.
+            lock = threading.Lock()
+            topic_calls = 0
+
+            def rate_limit_dispatch(
+                method: str,
+                path: str,
+                query: dict[str, str],
+                form: dict[str, str],
+                auth: str,
+                **kwargs: Any,
+            ) -> tuple[int | str, dict[str, Any] | None]:
+                nonlocal topic_calls
+                if path.endswith("/topics"):
+                    with lock:
+                        topic_calls += 1
+                    if path.endswith("/21/topics"):
+                        return 429, {"result": "error", "msg": "rate limited"}
+                    time.sleep(0.12 if path.endswith("/20/topics") else 0.08)
+                return orig_dispatch(method, path, query, form, auth, **kwargs)
+
+            monkeypatch.setattr(srv, "dispatch_http", rate_limit_dispatch)
+            with pytest.raises(ZulipApiError) as exc_info:
+                ro.list_threads()
+            assert exc_info.value.status == 429
+            assert topic_calls < 20
