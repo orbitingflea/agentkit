@@ -133,7 +133,10 @@ def test_resolve_repo_folder_git_glob_negation_and_escapes(tmp_path: Path) -> No
         "docs/5",
         "docs/a",
         "docs/b",
+        "docs/B",
         "docs/-",
+        "docs/]",
+        "docs/é",
         "docs/[a]",
         "docs/a b",
         "docs/ab",
@@ -146,15 +149,22 @@ def test_resolve_repo_folder_git_glob_negation_and_escapes(tmp_path: Path) -> No
     cases: list[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = [
         (("docs/[^a]*/**",), ("docs/gen",), ("docs/apple",)),
         (("docs/[^a]en/**",), ("docs/gen",), ("docs/aen",)),
+        (("docs/[^a]/**",), ("docs/b",), ("docs/a", "docs/é")),
         ((r"docs/[\^]a/**",), ("docs/^a",), ("docs/ba",)),
         ((r"docs/[\!a]/**",), ("docs/!", "docs/a"), ("docs/b",)),
+        ((r"docs/[\!a-]/**",), ("docs/!", "docs/a", "docs/-"), ("docs/b",)),
         ((r"docs/[\!-9]/**",), ("docs/!", "docs/5"), ("docs/a",)),
+        ((r"docs/[\--9]/**",), ("docs/-", "docs/5"), ("docs/a", "docs/!")),
+        ((r"docs/[A-\]]/**",), ("docs/B", "docs/]"), ("docs/a",)),
         ((r"docs/draft[ \-_]*/**",), ("docs/draft-2025",), ("docs/draft2025",)),
         ((r"docs/[a\-z]/**",), ("docs/a", "docs/-"), ("docs/b",)),
         ((r"docs/\[a\]/**",), ("docs/[a]",), ("docs/a",)),
         ((r"docs/a\ b/**",), ("docs/a b",), ("docs/ab",)),
         (("docs/a[b/**",), (), ("docs/a[b",)),
         (("docs/[^]/**",), (), ("docs/a",)),
+        (("docs/gen/",), ("docs/gen",), ("docs/aen",)),
+        (("docs/gen",), ("docs/gen",), ("docs/aen",)),
+        (("docs/ge*/",), (), ("docs/gen",)),
     ]
     for rel in ("docs/star*dir", "docs/starXdir", "docs/q?dir", "docs/qXdir"):
         try:
@@ -176,3 +186,22 @@ def test_resolve_repo_folder_git_glob_negation_and_escapes(tmp_path: Path) -> No
                 resolve_repo_folder(repo, folder)
         for folder in accepted:
             assert resolve_repo_folder(repo, folder) == folder
+
+
+def test_resolve_repo_folder_ignore_on_unborn_split_index_repo(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "unborn"
+    _init_repo(repo_dir)
+    _git(repo_dir, "config", "core.splitIndex", "true")
+    (repo_dir / "docs/drafts").mkdir(parents=True)
+    (repo_dir / "docs/guides").mkdir(parents=True)
+    before = {p.relative_to(repo_dir / ".git") for p in (repo_dir / ".git").rglob("*")}
+
+    repo = RepoConfig(
+        name="unborn", path=repo_dir, subdir="docs", ignore=("docs/drafts/**",)
+    )
+    with pytest.raises(DocError, match="is ignored"):
+        resolve_repo_folder(repo, "docs/drafts")
+    assert resolve_repo_folder(repo, "docs/guides") == "docs/guides"
+
+    after = {p.relative_to(repo_dir / ".git") for p in (repo_dir / ".git").rglob("*")}
+    assert after == before
