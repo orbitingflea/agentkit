@@ -268,6 +268,27 @@ def test_i05_i25_i34_redirect_gate_partial_split_and_malformed_row(
     show_source(
         synced, local, id_l1, repo_root=code, receipt_log=rlog2, state_dir=state
     )
+    with pytest.raises(GateError, match=id_s1):
+        put(
+            Pool.LOCAL,
+            local,
+            state,
+            FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
+            synced_root=synced,
+            receipt_log=rlog2,
+        )
+    show_source(
+        synced, local, id_s2, repo_root=code, receipt_log=rlog2, state_dir=state
+    )
+    with pytest.raises(GateError, match=id_s1):
+        put(
+            Pool.LOCAL,
+            local,
+            state,
+            FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
+            synced_root=synced,
+            receipt_log=rlog2,
+        )
     snap_res = show_source(
         synced, local, id_s1, repo_root=code, receipt_log=rlog2, state_dir=state
     )
