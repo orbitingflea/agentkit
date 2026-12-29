@@ -634,6 +634,9 @@ def test_switching_trackers_files_findings_instead_of_reusing_unrelated_ids(
     host = _host(host_config_writer, tmp_path)
     gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
     seats = _Seats()
+    folder_a = tmp_path / "issues-a"
+    folder_b = tmp_path / "issues-b"
+    monkeypatch.setattr("agentkit._issue_tracker._open._base_dir", lambda *_: folder_a)
 
     first = pr_review(
         meta.url,
@@ -642,7 +645,60 @@ def test_switching_trackers_files_findings_instead_of_reusing_unrelated_ids(
         github_client=gh,
     )
     assert list(first.issues.values()) == ["i-1", "i-2"]
-    open_tracker().update("i-1", title="Retitled on local tracker", body="No PR link")
+    open_tracker().update("i-1", title="Retitled on tracker A", body="No PR link")
+
+    tracker_b = IssueFolder(folder_b)
+    tracker_b.create(
+        repo=meta.repo_slug,
+        title="Unrelated issue mentioning same PR",
+        body=f"See {meta.url}",
+    )
+    tracker_b.create(
+        repo=meta.repo_slug,
+        title="Unrelated issue mentioning pull 123",
+        body=f"See {meta.url}3",
+    )
+    monkeypatch.setattr("agentkit._issue_tracker._open._base_dir", lambda *_: folder_b)
+
+    second = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    assert list(second.issues.values()) == ["i-3", "i-4"]
+    assert len(tracker_b.find(state=None)) == 4
+    assert len(seats.finder_prompts) == 1
+
+    monkeypatch.setattr("agentkit._issue_tracker._open._base_dir", lambda *_: folder_a)
+    back = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    assert back.issues == first.issues
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX token lock")
+def test_switching_to_remote_tracker_files_findings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    meta = _make_pr(*_seed_pr_repo(git_repo), number=12)
+    host = _host(host_config_writer, tmp_path)
+    gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
+    seats = _Seats()
+
+    first = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    assert list(first.issues.values()) == ["i-1", "i-2"]
 
     remote_root = tmp_path / "remote-issues"
     tokens = tmp_path / "tokens.json"
@@ -661,11 +717,6 @@ def test_switching_trackers_files_findings_instead_of_reusing_unrelated_ids(
             title="Unrelated issue mentioning same PR",
             body=f"See {meta.url}",
         )
-        remote_folder.create(
-            repo=meta.repo_slug,
-            title="Unrelated issue mentioning pull 123",
-            body=f"See {meta.url}3",
-        )
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(
             f'url = "http://127.0.0.1:{server.server_address[1]}"\n',
@@ -678,22 +729,12 @@ def test_switching_trackers_files_findings_instead_of_reusing_unrelated_ids(
             runner_override={"fake": seats},
             github_client=gh,
         )
-        assert list(second.issues.values()) == ["i-3", "i-4"]
-        assert len(remote_folder.find(state=None)) == 4
-        assert len(seats.finder_prompts) == 1
+        assert list(second.issues.values()) == ["i-2", "i-3"]
+        assert len(remote_folder.find(state=None)) == 3
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
-
-    cfg.unlink()
-    back = pr_review(
-        meta.url,
-        host_config=host,
-        runner_override={"fake": seats},
-        github_client=gh,
-    )
-    assert back.issues == first.issues
 
 
 def test_edited_issue_body_without_pr_url_is_not_filed_again(
