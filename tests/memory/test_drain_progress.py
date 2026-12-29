@@ -14,10 +14,15 @@ from agentkit.memory import (
     OrganizerResult,
     Pool,
     StoreLayout,
+    _bookmarks,
     drain_all,
     init_v3_pool,
 )
-from agentkit.memory._bookmarks import bookmark_path, record_target_trigger
+from agentkit.memory._bookmarks import (
+    bookmark_path,
+    iter_bookmarks,
+    record_target_trigger,
+)
 from agentkit.memory._drain import _SWEEP_WINDOW, _drain_transcript
 from tests.memory._support import host_config
 
@@ -158,3 +163,67 @@ def test_progress_files_do_not_follow_links(
         threads.drain(1000.0)
         threads.trigger("thread-0", 1000.0)
     assert not outside.exists()
+
+
+def test_sweep_link_to_existing_file_is_rejected_without_reading(
+    tmp_path: Path,
+) -> None:
+    state = tmp_path / "state"
+    bdir = state / "bookmarks"
+    bdir.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"existing")
+    outside.chmod(0o000)
+    try:
+        (bdir / ".sweep").symlink_to(outside)
+        with pytest.raises(AgentKitMemoryError, match="symlink"):
+            iter_bookmarks(state, sweep=_SWEEP_WINDOW)
+    finally:
+        outside.chmod(0o600)
+
+
+def test_waiting_claim_does_not_rewrite_unchanged_bookmark_or_marker(
+    threads: _Threads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = "thread-0"
+    bm_file = bookmark_path(threads.state, threads.keys[name])
+    marker = bm_file.with_suffix(".pending")
+    threads.lengths[name] += 1
+    threads.trigger(name, 1000.0)
+
+    written: list[Path] = []
+    real_write_bytes = _bookmarks.atomic_write_bytes
+    real_write_json = _bookmarks.atomic_write_json
+
+    def record_bytes(path: Path, *args: Any, **kwargs: Any) -> None:
+        written.append(path)
+        real_write_bytes(path, *args, **kwargs)
+
+    def record_json(path: Path, *args: Any, **kwargs: Any) -> None:
+        written.append(path)
+        real_write_json(path, *args, **kwargs)
+
+    monkeypatch.setattr(_bookmarks, "atomic_write_bytes", record_bytes)
+    monkeypatch.setattr(_bookmarks, "atomic_write_json", record_json)
+
+    for now in (1010.0, 1020.0):
+        assert threads.drain(now) == []
+        assert name in threads.asked
+    assert bm_file not in written
+    assert marker not in written
+
+    marker.unlink()
+    written.clear()
+    now = next(
+        now
+        for now in (1030.0 + tick for tick in range(_THREADS // _SWEEP_WINDOW))
+        if threads.drain(now) == [] and name in threads.asked
+    )
+    assert marker in written
+    assert bm_file not in written
+
+    written.clear()
+    assert threads.drain(now + 1.0) == []
+    assert name in threads.asked
+    assert bm_file not in written
+    assert marker not in written
