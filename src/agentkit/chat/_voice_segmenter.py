@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from agentkit._markdown import render
+from agentkit.chat._validate import check_positive_int, check_seconds
 
 __all__ = [
     "AudioClip",
@@ -24,8 +25,6 @@ __all__ = [
     "encode_wav_pcm16",
     "format_voice_message",
 ]
-
-from agentkit.chat._validate import check_positive_int, check_seconds
 
 logger = logging.getLogger("agentkit.chat.voice_segmenter")
 
@@ -240,6 +239,10 @@ class MultiSpeakerSegmenter:
         chunk_s = (len(pcm) // 2) / self._cfg.sample_rate
         with self._lock:
             track = self._get_track_locked(speaker_id)
+            if track.active and track.turn_complete:
+                emitted = self._finalize_locked(speaker_id, track, flush_pending=True)
+                if emitted is not None:
+                    clips.append(emitted)
             gap_s = (
                 max(0.0, (ts - chunk_s) - track.last_frame_at)
                 if track.last_frame_at is not None
@@ -294,24 +297,27 @@ class MultiSpeakerSegmenter:
                     clips.append(emitted)
         return clips
 
-    def check_turn_endpoints(self, now: float | None = None) -> None:
-        """Ask the turn endpoint about each new pause, so `tick` can commit it.
+    def has_pending_turn_endpoints(self, now: float | None = None) -> bool:
+        """Return True when any speaker is due for a turn-endpoint probe."""
+        if self._turn_endpoint_fn is None:
+            return False
+        ts = self._clock() if now is None else now
+        with self._lock:
+            return any(self._is_probe_due_locked(t, ts) for t in self._tracks.values())
 
-        This waits for the endpoint. Audio intake and `tick` can run meanwhile.
-        """
+    def check_turn_endpoints(self, now: float | None = None) -> None:
+        """Probe each due pause off-lock so `tick` can commit completed turns."""
         if self._turn_endpoint_fn is None:
             return
         ts = self._clock() if now is None else now
         with self._lock:
             probes = [
-                probe
-                for speaker_id, track in self._tracks.items()
-                if track.active
-                and self._silence_s(track, ts) + _TIME_EPS >= self._cfg.pause_check_s
-                and (probe := self._make_probe_locked(speaker_id, track)) is not None
+                self._make_probe_locked(sid, t)
+                for sid, t in self._tracks.items()
+                if self._is_probe_due_locked(t, ts)
             ]
         for probe in probes:
-            self._run_probe(self._turn_endpoint_fn, probe)
+            self._run_probe(self._turn_endpoint_fn, probe, now=now)
 
     def _silence_s(self, track: _SpeakerTrack, at_ts: float) -> float:
         frame_s = track.silence_frames * self._cfg.frame_s
@@ -449,35 +455,62 @@ class MultiSpeakerSegmenter:
             return self._finalize_locked(speaker_id, track, flush_pending=False)
         return None
 
-    def _make_probe_locked(
-        self, speaker_id: str, track: _SpeakerTrack
-    ) -> _EndpointProbe | None:
-        if not self._has_emittable_speech(track):
-            return None
+    def _is_probe_due_locked(self, track: _SpeakerTrack, ts: float) -> bool:
+        if not track.active or not self._has_emittable_speech(track):
+            return False
         speech_end = track.last_speech_frame
         if speech_end <= 0 or track.checked_speech_end == speech_end:
-            return None
+            return False
+        silence_s = self._silence_s(track, ts)
+        return (
+            silence_s + _TIME_EPS >= self._cfg.pause_check_s
+            and silence_s + _TIME_EPS < self._cfg.silence_commit_s
+        )
+
+    def _make_probe_locked(
+        self, speaker_id: str, track: _SpeakerTrack
+    ) -> _EndpointProbe:
+        speech_end = track.last_speech_frame
         track.checked_speech_end = speech_end
         tail = track.frames[-self._endpoint_window_frames :]
         wav = encode_wav_pcm16(b"".join(tail), self._cfg.sample_rate)
         return _EndpointProbe(speaker_id, track.utterance_id, speech_end, wav)
 
-    def _run_probe(self, ends_turn: TurnEndpointFn, probe: _EndpointProbe) -> None:
+    def _same_pause_locked(self, track: _SpeakerTrack, probe: _EndpointProbe) -> bool:
+        return (
+            track.active
+            and track.utterance_id == probe.utterance_id
+            and track.last_speech_frame == probe.speech_end
+        )
+
+    def _run_probe(
+        self,
+        ends_turn: TurnEndpointFn,
+        probe: _EndpointProbe,
+        *,
+        now: float | None = None,
+    ) -> None:
+        ts = self._clock() if now is None else now
+        with self._lock:
+            track = self._tracks.get(probe.speaker_id)
+            if (
+                track is None
+                or not self._same_pause_locked(track, probe)
+                or self._silence_s(track, ts) + _TIME_EPS >= self._cfg.silence_commit_s
+            ):
+                return
         try:
             complete = ends_turn(probe.wav_bytes)
         except Exception:
             logger.warning(
-                "Voice turn-endpoint callback failed for %s; falling back to silence",
+                "Voice turn-endpoint failed for %s; falling back to silence",
                 probe.speaker_id,
                 exc_info=True,
             )
             return
         with self._lock:
             track = self._tracks[probe.speaker_id]
-            if (
-                track.utterance_id == probe.utterance_id
-                and track.last_speech_frame == probe.speech_end
-            ):
+            if self._same_pause_locked(track, probe):
                 track.turn_complete = complete
 
     def _make_clip_locked(

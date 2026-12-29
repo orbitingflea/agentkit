@@ -329,26 +329,29 @@ class MeetingAdapter:
 
     def tick(self, now: float | None = None) -> None:
         """Advance silence timers on all active meetings and dispatch emitted clips."""
-
-        def take(segmenter: MultiSpeakerSegmenter) -> list[AudioClip]:
-            segmenter.check_turn_endpoints(now=now)
-            return segmenter.tick(now=now)
-
-        self._store_from_all(take)
+        with self._lock:
+            bot_ids = list(self._meetings)
+        for bot_id in bot_ids:
+            segmenter: MultiSpeakerSegmenter | None = None
+            with self._live(bot_id) as meeting:
+                if meeting is not None:
+                    self._store_clips(meeting, meeting.segmenter.tick(now=now))
+                    if meeting.segmenter.has_pending_turn_endpoints(now=now):
+                        segmenter = meeting.segmenter
+            if segmenter is not None:
+                segmenter.check_turn_endpoints(now=now)
+                with self._live(bot_id) as meeting:
+                    if meeting is not None:
+                        self._store_clips(meeting, meeting.segmenter.tick(now=now))
 
     def flush_all(self) -> None:
         """Flush buffered audio across all active meetings on shutdown."""
-        self._store_from_all(MultiSpeakerSegmenter.flush_all)
-
-    def _store_from_all(
-        self, take: Callable[[MultiSpeakerSegmenter], list[AudioClip]]
-    ) -> None:
         with self._lock:
             bot_ids = list(self._meetings)
         for bot_id in bot_ids:
             with self._live(bot_id) as meeting:
                 if meeting is not None:
-                    self._store_clips(meeting, take(meeting.segmenter))
+                    self._store_clips(meeting, meeting.segmenter.flush_all())
 
     def handle_control_command(
         self, session_id: str, cmd: str, args: dict[str, Any]

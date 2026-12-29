@@ -405,3 +405,67 @@ def test_config_and_wav_encoder_reject_non_int_numeric_values() -> None:
     for bad in (20.0, 20.5, False, "20"):
         with pytest.raises(ValueError, match="frame_ms"):
             VoiceSegmenterConfig(frame_ms=cast(Any, bad))
+
+
+def test_turn_endpoint_skips_when_already_past_silence_commit() -> None:
+    cfg = VoiceSegmenterConfig(
+        pre_roll_s=0.0,
+        min_speech_s=0.2,
+        pause_check_s=0.3,
+        silence_commit_s=0.8,
+        early_chunk_s=0.0,
+    )
+    calls: list[bytes] = []
+    seg = MultiSpeakerSegmenter(
+        config=cfg, turn_endpoint_fn=lambda wav: calls.append(wav) or True
+    )
+    assert seg.push_pcm16("u1", tone(0.4), now=1.0) == []
+    assert not seg.has_pending_turn_endpoints(now=1.8)
+    seg.check_turn_endpoints(now=1.8)
+    assert calls == []
+    clips = seg.tick(now=1.8)
+    assert len(clips) == 1
+    assert clips[0].kind == "final"
+
+
+def test_turn_endpoint_skips_flushed_or_resumed_peer_probe() -> None:
+    cfg = VoiceSegmenterConfig(
+        pre_roll_s=0.0,
+        min_speech_s=0.2,
+        pause_check_s=0.3,
+        silence_commit_s=1.2,
+        early_chunk_s=0.0,
+    )
+    seen: list[bytes] = []
+
+    def probe(wav: bytes) -> bool:
+        seen.append(wav)
+        if len(seen) == 1:
+            seg.flush_all()
+        return True
+
+    seg = MultiSpeakerSegmenter(config=cfg, turn_endpoint_fn=probe)
+    assert seg.push_pcm16("u1", tone(0.4), now=1.0) == []
+    assert seg.push_pcm16("u2", tone(0.4), now=1.0) == []
+    seg.check_turn_endpoints(now=1.35)
+    assert len(seen) == 1
+
+
+def test_zero_gap_pcm_after_turn_complete_commits_prior_turn() -> None:
+    cfg = VoiceSegmenterConfig(
+        pre_roll_s=0.0,
+        min_speech_s=0.2,
+        pause_check_s=0.3,
+        silence_commit_s=1.2,
+        early_chunk_s=0.0,
+    )
+    seg = MultiSpeakerSegmenter(config=cfg, turn_endpoint_fn=lambda _wav: True)
+    assert seg.push_pcm16("u1", tone(0.4), now=1.0) == []
+    assert seg.push_pcm16("u1", silence(0.3), now=1.3) == []
+    seg.check_turn_endpoints(now=1.3)
+    emitted = seg.push_pcm16("u1", tone(0.4), now=1.7)
+    assert len(emitted) == 1
+    assert emitted[0].kind == "final"
+    next_clips = seg.flush_all()
+    assert len(next_clips) == 1
+    assert next_clips[0].utterance_id != emitted[0].utterance_id
