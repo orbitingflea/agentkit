@@ -5,8 +5,10 @@ from __future__ import annotations
 import contextlib
 import os
 import time
+import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import cast, get_args
 
@@ -16,6 +18,7 @@ from agentkit.agent import (
     DEFAULT_SANDBOX_CWD,
     FULL_TOOLS,
     AllowlistTools,
+    CallRecord,
     CallResult,
     CustomRunner,
     LaunchConfig,
@@ -25,6 +28,7 @@ from agentkit.agent import (
     RunnerResult,
     SandboxWorkspace,
     SecretScrubber,
+    TokenUsage,
     Tools,
     auth_file_secrets,
 )
@@ -204,6 +208,42 @@ def inspection_tools(mounts: Iterable[PurePosixPath]) -> AllowlistTools:
     )
 
 
+def _setup_failed_result(
+    *,
+    seat: SeatProfile,
+    prompt: str,
+    tags: Mapping[str, str] | None,
+    scrubber: SecretScrubber | None,
+    opts: BuiltinHarnessOptions,
+    message: str,
+) -> CallResult:
+    scrub = scrubber if scrubber is not None else SecretScrubber()
+    scrub.add(val for key in opts.secret_env if (val := os.environ.get(key)))
+    return CallResult(
+        CallRecord(
+            call_id=uuid.uuid4().hex,
+            written=datetime.now(UTC),
+            duration_ms=0,
+            source="agentkit-review",
+            tags={} if tags is None else tags,
+            runner=seat.runner,
+            model=seat.model,
+            effort=seat.effort,
+            workspace_kind="sandbox",
+            tools_kind="allowlist",
+            status="error",
+            error_kind="setup_failed",
+            error_message=scrub.scrub_text(message)[:2_000],
+            usage=TokenUsage(),
+            home_isolated=True,
+            native_session_id=None,
+            prompt=scrub.scrub_text(prompt),
+            reply=None,
+            transcript=b"",
+        )
+    )
+
+
 def run_attempt(
     *,
     seat: SeatProfile,
@@ -266,11 +306,15 @@ def run_attempt(
             else {}
         )
         tools: Tools = FULL_TOOLS
+        setup_error: str | None = None
         if tool_free:
             tools = AllowlistTools(allow_readonly_builtins=False)
         elif custom_fn is None:
             tools = inspection_tools(mounts)
-            ws_mounts = {**mounts, **server_mounts()}
+            try:
+                ws_mounts = {**mounts, **server_mounts()}
+            except FileNotFoundError as exc:
+                setup_error = str(exc)
         workspace = SandboxWorkspace(
             mounts=ws_mounts,
             cwd=sandbox_cwd,
@@ -279,6 +323,15 @@ def run_attempt(
             pass_env=opts.pass_env,
             memory_limit_mb=memory_limit_mb,
         )
+        if setup_error is not None:
+            return _setup_failed_result(
+                seat=seat,
+                prompt=prompt,
+                tags=tags,
+                scrubber=scrubber,
+                opts=opts,
+                message=setup_error,
+            )
         return agentkit.agent.run(
             prompt,
             config=config,
