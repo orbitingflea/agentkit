@@ -361,12 +361,12 @@ def test_final_milestone_threads_skip_log_reads_and_forget_cache(
     assert set(log_calls) == {"active"}
     assert env.title("active") == "Active5"
     for tid in ("done_later", "at_final", "past_final"):
-        assert (P, tid) not in w._activity
+        assert (P, tid) not in w.tracked_threads
     sig_calls.clear()
     log_calls.clear()
     assert env.poll(w) == 0
     assert sig_calls == [] and log_calls == []
-    assert (P, "active") not in w._activity
+    assert (P, "active") not in w.tracked_threads
 
 
 def test_project_filter_excludes_out_of_scope_projects(env: Env) -> None:

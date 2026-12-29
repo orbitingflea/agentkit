@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import io
 import logging
 import queue
 import re
@@ -196,6 +197,17 @@ class WeComAdapter:
         if not chunks and not files:
             raise ValueError("WeCom send requires non-empty text or attachments")
         max_upload_bytes = UPLOAD_CHUNK_BYTES * MAX_UPLOAD_CHUNKS
+        for name, stream in files:
+            if stream.seekable():
+                pos = stream.tell()
+                size = stream.seek(0, io.SEEK_END) - pos
+                stream.seek(pos)
+                if size == 0:
+                    raise ValueError(f"cannot upload empty attachment {name!r}")
+                if size > max_upload_bytes:
+                    raise ValueError(
+                        f"attachment {name!r} exceeds WeCom upload limit ({max_upload_bytes} bytes)"
+                    )
         sent_ids: list[str] = []
         try:
             for chunk in chunks:
@@ -324,10 +336,9 @@ class WeComAdapter:
 
             def known(ext_id: str) -> bool:
                 thread = router.core.find_thread_by_key(project, msg.chatid)
-                if thread is None:
-                    return False
-                log = router.core.thread_log(project, thread.id)
-                return any(entry.ext_id == ext_id for entry in log.entries)
+                return thread is not None and router.core.has_ext_id(
+                    project, thread.id, ext_id
+                )
 
             return self._history.receive(
                 msg.chatid,

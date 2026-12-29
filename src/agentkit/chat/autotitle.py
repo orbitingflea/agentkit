@@ -90,7 +90,7 @@ class AutoTitleWatcher:
         self._on_error = on_error
         self._clock = clock
         self._stop = threading.Event()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         # Ownership and progress live in `Thread.title_auto`; everything below is
         # a disposable cache guarded by `self._lock` and safe to lose on restart.
         self._activity: dict[_Key, tuple[_Sig, int, float]] = {}
@@ -104,6 +104,12 @@ class AutoTitleWatcher:
                 target=self._run, name="agentkit-chat-autotitle-watcher", daemon=True
             )
             self._thread.start()
+
+    @property
+    def tracked_threads(self) -> frozenset[tuple[str, str]]:
+        """Project/thread keys currently cached for milestone activity tracking."""
+        with self._lock:
+            return frozenset(self._activity)
 
     def __enter__(self) -> Self:
         return self

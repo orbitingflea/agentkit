@@ -75,6 +75,7 @@ def test_i1_all_public_core_methods_reject_after_close_with_zero_adapter_calls(
         lambda: core.list_messages("p1", "k1"),
         lambda: core.list_message_records("p1", "k1"),
         lambda: core.has_live_ext_id("p1", thread.id, "1"),
+        lambda: core.has_ext_id("p1", thread.id, "1"),
         lambda: core.thread_log("p1", thread.id),
         lambda: core.thread_snapshot("p1", thread.id),
         lambda: core.scan_threads(),

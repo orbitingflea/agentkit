@@ -9,6 +9,7 @@ import pytest
 from support.zulip import running
 from support.zulip_server import FakeZulipServer
 
+from agentkit.chat._store import ThreadStore
 from agentkit.chat.zulip import StreamConfig
 
 
@@ -140,7 +141,7 @@ def test_inbound_early_dedup_ignores_deleted_and_comma_chunks_and_lazy_quote_rep
         with running(tmp_path, srv, streams=[StreamConfig(10, respond="mention")]) as (
             core,
             router,
-            adapter,
+            _,
             rt,
         ):
             m1 = srv.mention(10, "topic", "hello")
@@ -148,18 +149,15 @@ def test_inbound_early_dedup_ignores_deleted_and_comma_chunks_and_lazy_quote_rep
             thread = core.find_thread_by_key("zulip-10", "topic")
             assert thread is not None
 
-            # Seed a deleted record (ext_id="9001") and a multi-chunk live record
-            # (ext_id="9002,9003") directly in the thread log.
-            with core._store.locked():
-                del_msg = core._store.append_message(
-                    "zulip-10", thread.id, "user", "deleted", ext_id="9001"
-                )
-                core._store.append_delete("zulip-10", thread.id, del_msg.id)
-                core._store.append_message(
-                    "zulip-10", thread.id, "agent", "bot reply", ext_id="9002,9003"
-                )
+            seed_store = ThreadStore(tmp_path)
+            del_msg = seed_store.append_message(
+                "zulip-10", thread.id, "user", "deleted", ext_id="9001"
+            )
+            seed_store.append_delete("zulip-10", thread.id, del_msg.id)
+            seed_store.append_message(
+                "zulip-10", thread.id, "agent", "bot reply", ext_id="9002,9003"
+            )
 
-            # Track `list_message_records` and `router.ingest_message` calls.
             list_calls = 0
             real_list = core.list_message_records
 
@@ -178,110 +176,45 @@ def test_inbound_early_dedup_ignores_deleted_and_comma_chunks_and_lazy_quote_rep
             monkeypatch.setattr(core, "list_message_records", spy_list)
             monkeypatch.setattr(router, "ingest_message", spy_ingest)
 
-            # 1. Exact live ext_id triggers O(1) early duplicate skip without listing
-            #    records or calling `router.ingest_message`.
-            adapter._ingest._handle_message(
-                {
-                    "id": m1,
-                    "type": "stream",
-                    "stream_id": 10,
-                    "subject": "topic",
-                    "sender_id": 11,
-                    "sender_full_name": "Alice",
-                    "content": "hello",
-                },
-                ["mentioned"],
-                core,
-                router,
-            )
-            assert list_calls == 0
-            assert ingest_ids == []
+            def push(mid: int, content: str, flags: list[str]) -> None:
+                srv.push_message_event(
+                    {
+                        "id": mid,
+                        "type": "stream",
+                        "stream_id": 10,
+                        "subject": "topic",
+                        "sender_id": 11,
+                        "sender_full_name": "Alice",
+                        "content": content,
+                    },
+                    flags,
+                )
 
-            # 2. Deleted record with matching ext_id does NOT trigger early skip:
-            #    explicit mention still re-enables `follow` and reaches `router.ingest_message`
-            #    (whose final locked duplicate check prevents adding a duplicate message).
             core.update_thread_by_id("zulip-10", thread.id, follow=False)
             before_count = len(real_list("zulip-10", "topic"))
-            adapter._ingest._handle_message(
-                {
-                    "id": 9001,
-                    "type": "stream",
-                    "stream_id": 10,
-                    "subject": "topic",
-                    "sender_id": 11,
-                    "sender_full_name": "Alice",
-                    "content": "@**AgentKitChat Bot|5** ping deleted id",
-                },
-                ["mentioned"],
-                core,
-                router,
-            )
+            push(m1, "hello", ["mentioned"])
+            push(9001, "@**AgentKitChat Bot|5** ping deleted id", ["mentioned"])
+            assert srv.wait_for(lambda: ingest_ids == ["9001"])
             assert list_calls == 0
-            assert ingest_ids == ["9001"]
             reloaded = core.find_thread_by_key("zulip-10", "topic")
             assert reloaded is not None and reloaded.follow is True
             assert len(real_list("zulip-10", "topic")) == before_count
 
-            # 3. Comma-separated ext_id component ("9002" in "9002,9003") does NOT trigger
-            #    early skip: reaches `router.ingest_message` (and final locked check guards it).
             core.update_thread_by_id("zulip-10", thread.id, follow=False)
-            adapter._ingest._handle_message(
-                {
-                    "id": 9002,
-                    "type": "stream",
-                    "stream_id": 10,
-                    "subject": "topic",
-                    "sender_id": 11,
-                    "sender_full_name": "Alice",
-                    "content": "@**AgentKitChat Bot|5** ping chunk id",
-                },
-                ["mentioned"],
-                core,
-                router,
-            )
+            push(9002, "@**AgentKitChat Bot|5** ping chunk id", ["mentioned"])
+            assert srv.wait_for(lambda: ingest_ids == ["9001", "9002"])
             assert list_calls == 0
-            assert ingest_ids == ["9001", "9002"]
             reloaded = core.find_thread_by_key("zulip-10", "topic")
             assert reloaded is not None and reloaded.follow is True
             assert len(real_list("zulip-10", "topic")) == before_count
 
-            # 4. Quote-reply to a bot message NOT in `_sent_ts` still triggers via lazy
-            #    history load (even when referencing a chunk ID of a multi-chunk bot reply).
-            assert not adapter._state.is_known_bot_message(9003)
             wakes_before = len(rt.calls)
-            adapter._ingest._handle_message(
-                {
-                    "id": 9010,
-                    "type": "stream",
-                    "stream_id": 10,
-                    "subject": "topic",
-                    "sender_id": 11,
-                    "sender_full_name": "Alice",
-                    "content": "see https://z.example/#narrow/near/9003 follow-up",
-                },
-                [],
-                core,
-                router,
-            )
+            push(9010, "see https://z.example/#narrow/near/9003 follow-up", [])
+            assert srv.wait_for(lambda: len(rt.calls) == wakes_before + 1)
             assert list_calls == 1
             assert ingest_ids == ["9001", "9002", "9010"]
-            assert srv.wait_for(lambda: len(rt.calls) == wakes_before + 1)
             assert "follow-up" in rt.calls[-1][1]
 
-            # 5. Normal non-quote-reply message does NOT call `list_message_records`.
-            adapter._ingest._handle_message(
-                {
-                    "id": 9011,
-                    "type": "stream",
-                    "stream_id": 10,
-                    "subject": "topic",
-                    "sender_id": 11,
-                    "sender_full_name": "Alice",
-                    "content": "ordinary chatter",
-                },
-                [],
-                core,
-                router,
-            )
+            push(9011, "ordinary chatter", [])
+            assert srv.wait_for(lambda: ingest_ids == ["9001", "9002", "9010", "9011"])
             assert list_calls == 1
-            assert ingest_ids == ["9001", "9002", "9010", "9011"]

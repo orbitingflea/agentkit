@@ -27,6 +27,7 @@ import agentkit.chat._wecom_ws as ws_mod
 import agentkit.chat.wecom as wecom_mod
 from agentkit.chat import Core, DeliveryUnknown, PartialDelivery, Router
 from agentkit.chat._prompts import wecom_system_prompt
+from agentkit.chat._wecom_mcp import WeComMsgMcpClient
 from agentkit.chat._wecom_ws import (
     CMD_EVENT_CALLBACK,
     CMD_SEND_MSG,
@@ -288,6 +289,27 @@ def test_wecom_auth_fail_fast_and_delivery_errors(tmp_path: Path) -> None:
                 files=[("a.txt", io.BytesIO(b"hello"))],
             )
         assert p_err.value.ext_id
+        before_sent = len(partial_gw.received)
+        with pytest.raises(ValueError, match="exceeds WeCom upload limit"):
+            adapter.send(
+                dm_proj,
+                "alice",
+                "should not send",
+                files=[
+                    (
+                        "huge.bin",
+                        io.BytesIO(
+                            b"x"
+                            * (
+                                wecom_mod.UPLOAD_CHUNK_BYTES
+                                * wecom_mod.MAX_UPLOAD_CHUNKS
+                                + 1
+                            )
+                        ),
+                    )
+                ],
+            )
+        assert len(partial_gw.received) == before_sent
     finally:
         adapter.stop()
         t.join(timeout=5.0)
@@ -496,3 +518,60 @@ def test_send_refuses_the_project_of_another_chat(tmp_path: Path) -> None:
             adapter.send(project, "wr-work", "private", files=[("a", io.BytesIO(b"x"))])
         with pytest.raises(RuntimeError, match="not connected"):
             adapter.send(project, "wr-family", "hello")
+
+
+def test_group_replay_skips_history_query_via_has_ext_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = FakeWeComGateway()
+    gateway.start()
+    queries: list[tuple[str, int, int]] = []
+    monkeypatch.setattr(
+        WeComMsgMcpClient,
+        "list_messages",
+        lambda _s, cid, a, b: queries.append((cid, a, b)) or [],
+    )
+    adapter = WeComAdapter(
+        bot_id="aib-test",
+        secret="sec-test",
+        data_dir=tmp_path,
+        ws_url=gateway.url,
+        msg_mcp_url="http://127.0.0.1:1",
+    )
+    proj = adapter.chat_project("group", "wr-replay")
+    dm_proj = adapter.chat_project("single", "bob")
+    try:
+        with running_bridge(adapter, tmp_path, lambda *_: None) as (core, router):
+            checked: list[tuple[str, bool]] = []
+            real_has_ext = core.has_ext_id
+
+            def spy_has_ext(project: str, tid: str, ext_id: str) -> bool:
+                res = real_has_ext(project, tid, ext_id)
+                checked.append((ext_id, res))
+                return res
+
+            monkeypatch.setattr(core, "has_ext_id", spy_has_ext)
+            router.ingest_message(
+                proj, "wr-replay", "same", title="team", ext_id="orig-1", addressed=True
+            )
+            gateway.push_frame(
+                msg_frame(
+                    "cb-replay",
+                    {
+                        "msgid": "orig-1",
+                        "chatid": "wr-replay",
+                        "chattype": "group",
+                        "from": {"userid": "bob"},
+                        "msgtype": "text",
+                        "text": {"content": "same"},
+                        "create_time": 1797984000,
+                    },
+                )
+            )
+            gateway.push_frame(text_frame("sentinel", "done", user="bob"))
+            wait_until(lambda: bool(core.list_messages(dm_proj, "bob")))
+            assert checked == [("orig-1", True)]
+            assert queries == []
+            assert [m.text for m in core.list_messages(proj, "wr-replay")] == ["same"]
+    finally:
+        gateway.stop()

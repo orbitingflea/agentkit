@@ -488,6 +488,10 @@ def test_has_exact_live_ext_id_ignores_deleted_and_comma_chunks(
 
     store.append_delete("p1", "t1", m_single.id)
     assert store.has_exact_live_ext_id("p1", "t1", "200") is False
+    assert store.has_exact_ext_id("p1", "t1", "200") is True
+    assert store.has_exact_ext_id("p1", "t1", "100") is False
+    assert store.has_exact_ext_id("p1", "t1", "") is False
+    assert store.has_exact_ext_id("p1", "missing", "200") is False
     assert store.find_by_ext_id_any("p1", "t1", "200") is not None
 
     # A later live entry with the same ext_id restores exact live match.

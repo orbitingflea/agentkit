@@ -225,6 +225,15 @@ class FakeZulipServer:
                 )
             return mid
 
+    def push_message_event(
+        self, message: dict[str, Any], flags: Sequence[str] = ()
+    ) -> None:
+        """Push a raw message event directly onto active event queues."""
+        with self._cond:
+            self._push_event_locked(
+                {"type": "message", "message": dict(message), "flags": list(flags)}
+            )
+
     def mention(
         self,
         stream_id: int,
