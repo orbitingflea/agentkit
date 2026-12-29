@@ -296,16 +296,75 @@ def _resolve_folder(root: Path, folder: str) -> str:
     return target.relative_to(root).as_posix()
 
 
+def _to_fnmatch(token: str) -> str | None:
+    out: list[str] = []
+    i = 0
+    n = len(token)
+    while i < n:
+        ch = token[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                return None
+            nxt = token[i + 1]
+            out.append(f"[{nxt}]" if nxt in "*?[" else nxt)
+            i += 2
+        elif ch == "[":
+            i += 1
+            neg = i < n and token[i] in ("^", "!")
+            if neg:
+                i += 1
+            body: list[str] = []
+            trailing_dash = False
+            while i < n and (not (body or trailing_dash) or token[i] != "]"):
+                if token[i] == "\\" and i + 1 < n:
+                    nxt = token[i + 1]
+                    if nxt == "-":
+                        trailing_dash = True
+                    else:
+                        body.append(nxt)
+                    i += 2
+                else:
+                    body.append(token[i])
+                    i += 1
+            if i >= n:
+                return None
+            i += 1
+            if "]" in body[1:]:
+                body = ["]", *(c for c in body if c != "]")]
+            if not neg and body and body[0] == "!":
+                if len(body) >= 3 and body[1] == "-":
+                    body = [body[2], *body]
+                elif len(body) > 1:
+                    body = [*body[1:], "!"]
+                elif trailing_dash:
+                    body = ["-", "!"]
+                    trailing_dash = False
+            if trailing_dash:
+                body.append("-")
+            if not neg and body == ["!"]:
+                out.append("!")
+            else:
+                prefix = "!" if neg else ""
+                out.append(f"[{prefix}{''.join(body)}]")
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def _glob_parts_match(path: tuple[str, ...], pat: tuple[str, ...]) -> bool:
     states = {0}
     for token in pat:
         if token == "**":
             states = set(range(min(states), len(path) + 1))
         else:
+            translated = _to_fnmatch(token)
+            if translated is None:
+                return False
             states = {
                 i + 1
                 for i in states
-                if i < len(path) and fnmatch.fnmatchcase(path[i], token)
+                if i < len(path) and fnmatch.fnmatchcase(path[i], translated)
             }
         if not states:
             return False

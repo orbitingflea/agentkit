@@ -117,3 +117,62 @@ def test_resolve_repo_folder_matches_all_markdown_globs(tmp_path: Path) -> None:
     ):
         repo = RepoConfig(name="app", path=repo_dir, subdir="docs", ignore=(pattern,))
         assert resolve_repo_folder(repo, "docs/gen") == "docs/gen"
+
+
+def test_resolve_repo_folder_git_glob_negation_and_escapes(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "app"
+    _init_repo(repo_dir)
+    _commit(repo_dir, "docs/index.md", "docs\n", "init")
+    for rel in (
+        "docs/apple",
+        "docs/gen",
+        "docs/aen",
+        "docs/^a",
+        "docs/ba",
+        "docs/!",
+        "docs/5",
+        "docs/a",
+        "docs/b",
+        "docs/-",
+        "docs/[a]",
+        "docs/a b",
+        "docs/ab",
+        "docs/a[b",
+        "docs/draft2025",
+        "docs/draft-2025",
+    ):
+        (repo_dir / rel).mkdir(parents=True)
+
+    cases: list[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = [
+        (("docs/[^a]*/**",), ("docs/gen",), ("docs/apple",)),
+        (("docs/[^a]en/**",), ("docs/gen",), ("docs/aen",)),
+        ((r"docs/[\^]a/**",), ("docs/^a",), ("docs/ba",)),
+        ((r"docs/[\!a]/**",), ("docs/!", "docs/a"), ("docs/b",)),
+        ((r"docs/[\!-9]/**",), ("docs/!", "docs/5"), ("docs/a",)),
+        ((r"docs/draft[ \-_]*/**",), ("docs/draft-2025",), ("docs/draft2025",)),
+        ((r"docs/[a\-z]/**",), ("docs/a", "docs/-"), ("docs/b",)),
+        ((r"docs/\[a\]/**",), ("docs/[a]",), ("docs/a",)),
+        ((r"docs/a\ b/**",), ("docs/a b",), ("docs/ab",)),
+        (("docs/a[b/**",), (), ("docs/a[b",)),
+        (("docs/[^]/**",), (), ("docs/a",)),
+    ]
+    for rel in ("docs/star*dir", "docs/starXdir", "docs/q?dir", "docs/qXdir"):
+        try:
+            (repo_dir / rel).mkdir(parents=True)
+        except OSError:
+            break
+    else:
+        cases.extend(
+            [
+                ((r"docs/star\*dir/**",), ("docs/star*dir",), ("docs/starXdir",)),
+                ((r"docs/q\?dir/**",), ("docs/q?dir",), ("docs/qXdir",)),
+            ]
+        )
+
+    for patterns, rejected, accepted in cases:
+        repo = RepoConfig(name="app", path=repo_dir, subdir="docs", ignore=patterns)
+        for folder in rejected:
+            with pytest.raises(DocError, match="is ignored"):
+                resolve_repo_folder(repo, folder)
+        for folder in accepted:
+            assert resolve_repo_folder(repo, folder) == folder
