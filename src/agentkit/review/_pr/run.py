@@ -157,6 +157,7 @@ def execute_pr_review(
         )
     can_file_later = (
         review_res.findings
+        and review_res.status == "ok"
         and initial_pr.state == "open"
         and host.runs_database is not None
         and review_res.archive_error is None

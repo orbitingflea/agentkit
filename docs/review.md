@@ -201,7 +201,7 @@ If the pull request was merged before the review started and the review is compl
 agentkit review file-issues 81fa6c7cd06942dc95b53d13109a44de I01 I03
 ```
 
-Run it on the machine that ran the review, with `runs_database` on. It does not review again, files the same finding only once, and refuses a pull request that is not merged. The output for an open pull request shows this command as `issue_hint`.
+Run it on the machine that ran the review, with `runs_database` on. It does not review again, files the same finding only once, and refuses an incomplete review and a pull request that is not merged. The output for an open pull request shows this command as `issue_hint`.
 
 A second run uses the saved review if the commits, the rules, and the pull request's title and description are the same, unless you turned `runs_database` off. A saved review files no issue twice. If the tracker cannot be reached, the findings are still in the output, `issue_error` holds the reason and the exit code is `3`. Run the command again to file the rest.
 

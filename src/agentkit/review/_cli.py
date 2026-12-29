@@ -152,7 +152,7 @@ def _parser() -> argparse.ArgumentParser:
         help="file findings of a saved review of a merged pull request in the issue tracker",
         allow_abbrev=False,
     )
-    file_p.add_argument("run_id", help="run_id in the output of `agentkit review pr`")
+    file_p.add_argument("run_id", help="run_id in the output of a pull request review")
     file_p.add_argument(
         "finding_ids",
         nargs="+",

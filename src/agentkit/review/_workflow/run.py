@@ -53,7 +53,7 @@ from agentkit.review._store import (
     RunRecord,
     now_utc_iso,
     read_latest_ok_review,
-    read_run,
+    read_run_outcome,
     save_run,
 )
 from agentkit.review._workflow.flows import _run_classify, _run_find_vote
@@ -240,12 +240,11 @@ def _deserialize_finding(raw: Mapping[str, Any]) -> JudgedFinding:
     )
 
 
-def _deserialize_review(rec: RunRecord) -> ReviewResult:
-    out: Mapping[str, Any] = rec.outcome
+def _deserialize_review(out: Mapping[str, Any]) -> ReviewResult:
     return ReviewResult(
-        run_id=rec.run_id,
-        command=rec.command,
-        input_id=rec.input_id,
+        run_id=out["run_id"],
+        command=out["command"],
+        input_id=out["input_id"],
         status="ok",
         findings=tuple(_deserialize_finding(f) for f in out["findings"]),
         dropped=tuple(_deserialize_finding(f) for f in out["dropped"]),
@@ -260,14 +259,14 @@ def _deserialize_review(rec: RunRecord) -> ReviewResult:
 
 
 def read_pr_review(db_path: Path, run_id: str) -> ReviewResult | None:
-    """Return the saved pull request review with this run ID, or None if there is none."""
+    """Return the complete saved pull request review with this run ID, if any."""
     try:
-        record = read_run(db_path, run_id)
+        outcome = read_run_outcome(db_path, run_id)
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
         raise ConfigError(f"runs_database: {type(exc).__name__}: {exc}") from exc
-    if record is None or "pull_request" not in record.outcome:
+    if outcome is None or "pull_request" not in outcome or outcome["status"] != "ok":
         return None
-    return _deserialize_review(record)
+    return _deserialize_review(outcome)
 
 
 def _archive_run(
@@ -525,7 +524,7 @@ def execute_review(
             )
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             return None
-        return None if cached is None else _deserialize_review(cached)
+        return None if cached is None else _deserialize_review(cached.outcome)
 
     return _execute(
         target,

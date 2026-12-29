@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -240,6 +242,13 @@ def test_file_issues_of_a_saved_review_once_the_pr_is_merged(
     (issue,) = open_tracker().find()
     assert (issue.repo, issue.labels) == ("alice/demo", (kept["verdict"],))
     assert meta.url in issue.body
+
+    with contextlib.closing(sqlite3.connect(tmp_path / "runs.sqlite")) as con, con:
+        con.execute(
+            "UPDATE review_run "
+            "SET outcome_json = json_set(outcome_json, '$.status', 'partial')"
+        )
+    assert "no complete saved" in _file(run_id, kept["id"])[2]
 
 
 def test_retry_files_the_rest_of_a_cached_review(

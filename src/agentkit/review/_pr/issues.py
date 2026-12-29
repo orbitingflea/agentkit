@@ -62,7 +62,9 @@ def file_saved_findings(
         else read_pr_review(host.runs_database, run_id)
     )
     if saved is None or saved.pull_request is None:
-        raise InputError(f"no saved pull request review has the run ID {run_id!r}")
+        raise InputError(
+            f"no complete saved pull request review has the run ID {run_id!r}"
+        )
     findings = {judged.finding.id: judged for judged in saved.findings}
     if unknown := [name for name in finding_ids if name not in findings]:
         raise InputError(
