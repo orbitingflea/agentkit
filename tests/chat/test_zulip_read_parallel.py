@@ -185,22 +185,29 @@ def test_readonly_unscoped_read_releases_topic_lists_per_stream(
                 return entries
 
             live_bytes_at_fetch: list[int] = []
+            baseline_bytes = 0
             orig_get_messages = ZulipClient.get_messages
 
             def observe_messages(
                 self: ZulipClient, *args: Any, **kwargs: Any
             ) -> tuple[list[dict[str, Any]], bool]:
-                live_bytes_at_fetch.append(tracemalloc.get_traced_memory()[0])
+                live_bytes_at_fetch.append(
+                    tracemalloc.get_traced_memory()[0] - baseline_bytes
+                )
                 return orig_get_messages(self, *args, **kwargs)
 
             monkeypatch.setattr(ZulipClient, "get_stream_topic_entries", large_topics)
             monkeypatch.setattr(ZulipClient, "get_messages", observe_messages)
 
-            tracemalloc.start()
+            was_tracing = tracemalloc.is_tracing()
+            if not was_tracing:
+                tracemalloc.start()
             try:
+                baseline_bytes = tracemalloc.get_traced_memory()[0]
                 out = ro.read_thread("target-topic")
             finally:
-                tracemalloc.stop()
+                if not was_tracing:
+                    tracemalloc.stop()
 
             assert "found target" in out
             assert len(live_bytes_at_fetch) == 1

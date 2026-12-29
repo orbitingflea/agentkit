@@ -51,31 +51,61 @@ _R = TypeVar("_R")
 __all__ = ["ZulipReadBackend"]
 
 
-def _run_bounded(items: Sequence[_T], fn: Callable[[_T], _R]) -> list[_R]:
+def _run_bounded(
+    items: Sequence[_T],
+    fn: Callable[[_T], _R],
+    *,
+    on_result: Callable[[_T, _R], None] | None = None,
+) -> list[_R]:
     if len(items) <= 1:
-        return [fn(item) for item in items]
+        results = [fn(item) for item in items]
+        if on_result is not None:
+            for item, res in zip(items, results, strict=True):
+                on_result(item, res)
+            return []
+        return results
     pool = ThreadPoolExecutor(max_workers=min(_MAX_READ_WORKERS, len(items)))
-    futures: list[Future[_R]] = []
-    by_idx: dict[int, _R] = {}
+    futures: list[Future[_R] | None] = []
     failed = False
     cancel = True
+    next_idx = 0
     try:
         futures = [pool.submit(fn, item) for item in items]
-        future_to_idx = {fut: idx for idx, fut in enumerate(futures)}
-        for fut in as_completed(future_to_idx):
+        for fut in as_completed(f for f in futures if f is not None):
             if fut.exception() is not None:
                 failed = True
                 break
-            by_idx[future_to_idx[fut]] = fut.result()
+            if on_result is not None:
+                while next_idx < len(futures):
+                    head = futures[next_idx]
+                    if head is None or not head.done() or head.exception() is not None:
+                        break
+                    on_result(items[next_idx], head.result())
+                    futures[next_idx] = None
+                    next_idx += 1
         else:
             cancel = False
     finally:
         pool.shutdown(wait=True, cancel_futures=cancel)
     if failed:
+        if on_result is not None:
+            for idx in range(next_idx, len(futures)):
+                fut = futures[idx]
+                if fut is not None and not fut.cancelled() and fut.exception() is None:
+                    on_result(items[idx], fut.result())
+                    futures[idx] = None
         for fut in futures:
-            if not fut.cancelled() and (exc := fut.exception()) is not None:
+            if (
+                fut is not None
+                and not fut.cancelled()
+                and (exc := fut.exception()) is not None
+            ):
                 raise exc
-    return [by_idx[i] for i in range(len(items))]
+    return (
+        []
+        if on_result is not None
+        else [fut.result() for fut in futures if fut is not None]
+    )
 
 
 def _parse_timestamp(value: object) -> float | None:
@@ -367,16 +397,21 @@ class ZulipReadBackend:
 
         # Fetch stream-narrow windows (never message_ids, which omit pre-subscription history).
         ordered_streams = sorted(wanted_by_stream)
-        windows = _run_bounded(ordered_streams, self._fetch_stream_window)
 
-        still_missing: list[tuple[int, int, str]] = []
-        with self._lock:
-            for sid, pairs in zip(ordered_streams, windows, strict=True):
-                wanted = wanted_by_stream[sid]
+        def _apply_window(sid: int, pairs: list[tuple[int, float]]) -> None:
+            wanted = wanted_by_stream[sid]
+            with self._lock:
                 for mid, ts in pairs:
                     self._msg_ts[mid] = ts
                     if mid in wanted:
                         resolved[(sid, mid)] = ts
+
+        _run_bounded(
+            ordered_streams, self._fetch_stream_window, on_result=_apply_window
+        )
+
+        still_missing: list[tuple[int, int, str]] = []
+        with self._lock:
             for max_id, sid, topic, _ in selected:
                 if max_id <= 0 or (sid, max_id) in resolved:
                     continue
@@ -385,16 +420,23 @@ class ZulipReadBackend:
                 else:
                     still_missing.append((max_id, sid, topic))
 
-        fallback_results = _run_bounded(
-            still_missing[:_MAX_FALLBACK_TS_FETCHES], self._fetch_topic_timestamp
-        )
-        with self._lock:
-            for sid, max_id, ts, pairs in fallback_results:
+        def _apply_fallback(
+            _item: tuple[int, int, str],
+            result: tuple[int, int, float | None, list[tuple[int, float]]],
+        ) -> None:
+            sid, max_id, ts, pairs = result
+            with self._lock:
                 for mid, mts in pairs:
                     self._msg_ts[mid] = mts
                 if ts is not None:
                     self._msg_ts[max_id] = ts
                     resolved[(sid, max_id)] = ts
+
+        _run_bounded(
+            still_missing[:_MAX_FALLBACK_TS_FETCHES],
+            self._fetch_topic_timestamp,
+            on_result=_apply_fallback,
+        )
         return resolved
 
     def _fetch_topic_messages(
