@@ -15,7 +15,7 @@ if sys.platform == "win32":
     PRIVATE_OPEN_FLAGS = os.O_BINARY | os.O_NOINHERIT
 
     def _own_private_dir(path: Path) -> bool:
-        # The user's temporary directory already carries an owner-only access list.
+        # Callers use folders in the user's profile, which carry its access list.
         return path.is_dir() and os.path.realpath(path) == os.path.abspath(path)
 
     def _lock_fd(fd: int) -> None:

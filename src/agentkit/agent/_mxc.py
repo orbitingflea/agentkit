@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform
-import re
 from collections.abc import Mapping, Sequence
 from pathlib import PurePath
-from typing import Any
+from typing import Any, Literal
 
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._platform import find_program
@@ -27,14 +27,22 @@ _ERROR_CODES = (
     "policy_validation",
     "backend_error",
 )
-_ERROR_RE = re.compile(
-    r'^\{"error":\{"code":"(?:' + "|".join(_ERROR_CODES) + r')"', re.MULTILINE
-)
+_TIMEOUT_PREFIX = "script timed out after "
 
 
-def is_mxc_error(text: str) -> bool:
-    """Return whether ``text`` has an error line that MXC itself wrote."""
-    return _ERROR_RE.search(text) is not None
+def read_mxc_error(stderr: bytes) -> Literal["timed_out", "failed"] | None:
+    """Return what MXC reported about its own run, or None when it reported nothing."""
+    for line in reversed(stderr.splitlines()):
+        if not line.startswith(b'{"error":'):
+            continue
+        try:
+            error = json.loads(line)["error"]
+            code, message = error["code"], error["message"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if code in _ERROR_CODES:
+            return "timed_out" if message.startswith(_TIMEOUT_PREFIX) else "failed"
+    return None
 
 
 def find_wxc_exec() -> str:

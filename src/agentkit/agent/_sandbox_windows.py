@@ -7,7 +7,8 @@ import contextlib
 import json
 import os
 import tempfile
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from agentkit.agent._allowlist import (
@@ -31,8 +32,6 @@ from agentkit.agent._types import (
     SandboxWorkspace,
 )
 
-# MXC ends the run at the deadline and cleans up; the outer job is only a backstop.
-_MXC_CLEANUP_SECONDS = 15.0
 _SYSTEM_ENV = (
     "ALLUSERSPROFILE",
     "COMMONPROGRAMFILES",
@@ -57,22 +56,42 @@ _SYSTEM_ENV = (
 _READABLE_ROOTS = ("SYSTEMROOT", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432")
 
 
-def _program_grant(program: Path) -> Path:
-    # The program's own directory, but never one that also holds unrelated user files.
-    home = Path(os.path.realpath(Path.home()))
-    broad = {home, home / "Desktop", home / "Downloads", Path(program.anchor)}
-    return program if program.parent in broad else program.parent
-
-
-def _visible_path(host_entries: str, granted: Sequence[Path]) -> str:
+def _visible_path(host_entries: str, mounts: Iterable[Path]) -> str:
     # Entries that the agent cannot read would hide a usable program behind an error.
     roots = [Path(os.environ[key]) for key in _READABLE_ROOTS if key in os.environ]
-    kept = [str(path) for path in granted if path.is_dir()]
-    for entry in host_entries.split(os.pathsep):
-        path = Path(entry.strip('"'))
-        if any(path.is_relative_to(root) for root in (*roots, *granted)):
-            kept.append(str(path))
-    return os.pathsep.join(dict.fromkeys(kept))
+    roots += mounts
+    entries = [Path(entry.strip('"')) for entry in host_entries.split(os.pathsep)]
+    return os.pathsep.join(
+        str(path) for path in entries if any(map(path.is_relative_to, roots))
+    )
+
+
+def _scratch_root(workspace: SandboxWorkspace) -> Path:
+    scratch = workspace.scratch_dir or Path(tempfile.gettempdir())
+    root = Path(os.path.realpath(scratch.expanduser()))
+    for mount in workspace.mounts.values():
+        if root.is_relative_to(mount):
+            # The mount would show the agent the logins and secrets of every run.
+            raise ConfigError(
+                f"scratch directory {root} is inside the mounted folder {mount};"
+                " choose one outside every mount"
+            )
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _locate_servers(tools: AllowlistTools) -> AllowlistTools:
+    # Servers start by full path: the sandbox PATH leaves out folders it cannot read.
+    servers = dict(tools.mcp_servers)
+    for name in active_server_tools(tools):
+        command = servers[name].command
+        found = find_program(command[0], host_path())
+        if found is None:
+            raise ConfigError(f"MCP server program not found: {command[0]}")
+        servers[name] = replace(
+            servers[name], command=(os.path.realpath(found), *command[1:])
+        )
+    return replace(tools, mcp_servers=servers)
 
 
 def _host_cwd(workspace: SandboxWorkspace, work: Path) -> Path:
@@ -158,37 +177,31 @@ def plan_windows_sandbox(
     """Write the private box and MXC request of one run, and remove them afterwards."""
     if prepared is not None and prepared.mounts:
         raise ConfigError("launch hook mounts are not supported on Windows")
-    search = host_path()
-    programs = [_program_grant(Path(program))]
-    if isinstance(req.tools, AllowlistTools):
-        for name in active_server_tools(req.tools):
-            server = req.tools.mcp_servers[name]
-            found = find_program(server.command[0], search)
-            if found is None:
-                raise ConfigError(f"MCP server program not found: {server.command[0]}")
-            programs.append(_program_grant(Path(os.path.realpath(found))))
+    tools = req.tools
+    programs = [Path(program)]
+    if isinstance(tools, AllowlistTools):
+        tools = _locate_servers(tools)
+        for name in active_server_tools(tools):
+            server = tools.mcp_servers[name]
+            programs.append(Path(server.command[0]))
             secrets += tuple(server.env.values())
-    scratch = workspace.scratch_dir
-    scratch_dir = os.path.abspath(scratch.expanduser()) if scratch else None
-    if scratch_dir is not None:
-        os.makedirs(scratch_dir, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="agentkit-box-", dir=scratch_dir) as td:
-        box = Path(os.path.realpath(td))
+    with tempfile.TemporaryDirectory(
+        prefix="agentkit-box-", dir=_scratch_root(workspace)
+    ) as td:
+        box = Path(td)
         home, tmp, work, config = (box / n for n in ("home", "tmp", "work", "config"))
         for path in (home, tmp, work, config):
             path.mkdir()
         routed, model, effort, _ = prepare_runner_options(req, runner, prepared, home)
         _write_home(home, () if routed else auth)
         allowlist_dir: Path | None = None
-        if isinstance(req.tools, AllowlistTools) and needs_allowlist_dir(
-            runner, req.tools
-        ):
+        if isinstance(tools, AllowlistTools) and needs_allowlist_dir(runner, tools):
             if runner == "agy":
                 allowlist_dir = home
-                write_agy_config(home, req.tools, home)
+                write_agy_config(home, tools, home)
             else:
                 allowlist_dir = config
-                write_allowlist_files(runner, req.tools, config)
+                write_allowlist_files(runner, tools, config)
         prompt_file: Path | None = None
         if req.system_prompt is not None:
             prompt_file = config / "system_prompt.txt"
@@ -198,7 +211,7 @@ def plan_windows_sandbox(
             program,
             model,
             effort,
-            tools=req.tools,
+            tools=tools,
             allowlist_dir=allowlist_dir,
             system_prompt_file=None if prompt_file is None else str(prompt_file),
             extra_args=prepared.extra_args if prepared is not None else (),
@@ -208,7 +221,7 @@ def plan_windows_sandbox(
             workspace,
             home=home,
             tmp=tmp,
-            path=_visible_path(search, programs),
+            path=_visible_path(host_path(), workspace.mounts.values()),
             runner=runner,
             hook_env=prepared.env if prepared is not None else {},
         )
@@ -226,6 +239,6 @@ def plan_windows_sandbox(
         yield SpawnPlan(
             argv=(wxc_exec, "--config", str(request_file)),
             env=os.environ,
-            cleanup_seconds=_MXC_CLEANUP_SECONDS,
+            mxc=True,
             secrets=secrets,
         )

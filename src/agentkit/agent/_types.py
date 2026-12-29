@@ -285,6 +285,7 @@ class SandboxWorkspace:
     Linux uses an empty-root bwrap sandbox that shows each mount at its target path.
     Windows uses a Microsoft MXC process container, which cannot rename paths: the agent
     sees each mount at its host path, and the targets only name the mounts for ``cwd``.
+    A Windows tool server that needs files beside its program needs a mount for them.
     """
 
     mounts: Mapping[PurePosixPath, Path]

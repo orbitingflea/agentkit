@@ -29,10 +29,13 @@ _AGY_PRUNE_INTERVAL_S = 3600
 
 
 def agy_allowlist_base() -> Path:
-    raw = os.environ.get("TMPDIR") or tempfile.gettempdir()
-    # A POSIX temporary directory is shared by all users; a Windows one is per user.
-    owner = "user" if sys.platform == "win32" else str(os.getuid())
-    return Path(os.path.realpath(raw)) / f"agentkit-allowlist-{owner}"
+    if sys.platform == "win32":
+        # Windows keeps the user's profile private; TMPDIR may name a shared folder.
+        profile = Path(os.path.realpath(Path.home()))
+        return profile / "AppData" / "Local" / "agentkit-allowlist"
+    else:
+        raw = os.environ.get("TMPDIR") or tempfile.gettempdir()
+        return Path(os.path.realpath(raw)) / f"agentkit-allowlist-{os.getuid()}"
 
 
 def is_valid_session_token(value: str) -> bool:

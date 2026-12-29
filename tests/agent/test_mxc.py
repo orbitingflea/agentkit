@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import pytest
 
 from agentkit.agent import ConfigError, _mxc
-from agentkit.agent._builtin import classify_error
 
-_ERROR = '{"error":{"code":"backend_unavailable","message":"no backend"}}'
+
+def _error(message: str) -> bytes:
+    error = {"code": "backend_error", "message": message}
+    return json.dumps({"error": error}, separators=(",", ":")).encode()
 
 
 def _request(cwd: str) -> dict[str, Any]:
@@ -55,12 +58,14 @@ def test_find_wxc_exec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "kind"),
+    ("stderr", "kind"),
     [
-        (f"warning\n{_ERROR}", "sandbox_failed"),
-        (f"the reply quoted {_ERROR}", None),
-        ('{"error":{"code":"other"}}', None),
+        (_error("no backend") + b"\r\nwarning", "failed"),
+        (_error("script timed out after 900ms: stopped"), "timed_out"),
+        (b"the reply quoted " + _error("no backend"), None),
+        (b'{"error":{"code":"other","message":"x"}}', None),
+        (b'{"error": broken', None),
     ],
 )
-def test_classify_mxc_error(text: str, kind: str | None) -> None:
-    assert classify_error(text) == kind
+def test_read_mxc_error(stderr: bytes, kind: str | None) -> None:
+    assert _mxc.read_mxc_error(stderr) == kind

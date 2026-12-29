@@ -227,24 +227,22 @@ if sys.platform == "win32":
                 )
             )
 
-        def _memory_limit_hit(self, wait_ms: int) -> bool:
+        def _next_event(self, wait_ms: int) -> int | None:
             message = wintypes.DWORD()
             key = ctypes.c_size_t()
             pid = ctypes.c_void_p()
-            while _next_message(
+            if _next_message(
                 self._port,
                 ctypes.byref(message),
                 ctypes.byref(key),
                 ctypes.byref(pid),
                 wait_ms,
             ):
-                if message.value == _MSG_JOB_MEMORY_LIMIT:
-                    return True
-                wait_ms = 0
+                return message.value
             error = ctypes.get_last_error()
             if error != _WAIT_TIMEOUT:
                 raise ctypes.WinError(error)
-            return False
+            return None
 
         def wait(self, timeout_seconds: float) -> WaitResult:
             """Wait for the first process to exit, the deadline, or the memory limit."""
@@ -252,9 +250,10 @@ if sys.platform == "win32":
             while True:
                 exited = self.popen.poll() is not None
                 left_ms = max(0, int((deadline - time.monotonic()) * 1000))
-                if self._memory_limit_hit(0 if exited else min(_POLL_MS, left_ms)):
+                event = self._next_event(0 if exited else min(_POLL_MS, left_ms))
+                if event == _MSG_JOB_MEMORY_LIMIT:
                     return "memory_exceeded"
-                if exited:
+                if exited and (event is None or left_ms == 0):
                     return "exited"
                 if left_ms == 0:
                     return "timed_out"

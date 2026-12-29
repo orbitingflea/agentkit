@@ -11,7 +11,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Final, TypeAlias
@@ -27,7 +27,7 @@ from agentkit.agent._env_hook import (
 )
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._lease import launch_lease
-from agentkit.agent._mxc import find_wxc_exec, is_mxc_error
+from agentkit.agent._mxc import find_wxc_exec, read_mxc_error
 from agentkit.agent._parse import parse_output
 from agentkit.agent._platform import IS_WINDOWS, find_program
 from agentkit.agent._proc import ProcError, ProcOutcome, run_process
@@ -77,6 +77,10 @@ _SESSION_INVALID_RE = re.compile(
 )
 
 
+# MXC ends the run at the deadline and cleans up; the outer job is only a backstop.
+_MXC_CLEANUP_SECONDS = 15.0
+
+
 @dataclass(frozen=True, slots=True)
 class BwrapWrap:
     """Bubblewrap binary and NUL-delimited --args options wrapping a SpawnPlan."""
@@ -92,8 +96,8 @@ class BwrapWrap:
 class SpawnPlan:
     """Resolved process launch parameters, optional bwrap wrapper, and secrets.
 
-    ``cleanup_seconds`` is set when the program ends the run at the deadline itself; it is
-    the extra time the program then gets to clean up.
+    ``mxc`` marks a wxc-exec command, which ends the run at the deadline and reports its
+    own errors.
     """
 
     argv: tuple[str, ...]
@@ -103,7 +107,7 @@ class SpawnPlan:
     )
     cwd: Path | None = None
     bwrap: BwrapWrap | None = None
-    cleanup_seconds: float = 0.0
+    mxc: bool = False
     secrets: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -182,7 +186,7 @@ def _eligible_alternate_providers(
 
 def classify_error(text: str, *, resuming: bool = False) -> ErrorKind | None:
     lower = text.lower()
-    if "bwrap: " in lower or is_mxc_error(text):
+    if "bwrap: " in lower:
         return "sandbox_failed"
     if resuming and _SESSION_INVALID_RE.search(lower):
         return "session_invalid"
@@ -249,6 +253,7 @@ def finish_builtin(
     home_isolated: bool,
     secrets: Sequence[str] = (),
     resume_id: str | None = None,
+    mxc: bool = False,
 ) -> RunnerResult:
     elapsed = int((time.monotonic() - started) * 1000)
     stderr = outcome.stderr
@@ -261,7 +266,8 @@ def finish_builtin(
         duration_ms=elapsed,
         peak_memory_mb=outcome.peak_memory_mb,
     )
-    if outcome.timed_out:
+    mxc_error = read_mxc_error(stderr) if mxc else None
+    if outcome.timed_out or mxc_error == "timed_out":
         return make_result(
             error_kind="timed_out",
             error_message=f"timed out after {timeout_seconds:g}s",
@@ -298,8 +304,8 @@ def finish_builtin(
     noise = parsed.error_kind == "invalid_output" and stderr_text
     parts = ("" if noise else parsed.error_message, stderr_text)
     detail = "\n".join(dict.fromkeys(p for p in parts if p))
-    kind = parsed.error_kind
-    if kind != "timed_out":
+    kind = "sandbox_failed" if mxc_error is not None else parsed.error_kind
+    if kind not in ("timed_out", "sandbox_failed"):
         reported = kind if kind == "cli_reported_error" else None
         nonzero = "cli_exit_nonzero" if outcome.returncode != 0 else None
         classified = classify_error(detail, resuming=resume_id is not None)
@@ -325,7 +331,7 @@ def _execute_plan(
         env=plan.env,
         child_memrun_overrides=plan.child_memrun_overrides,
         cwd=plan.cwd,
-        timeout_seconds=timeout_seconds + plan.cleanup_seconds,
+        timeout_seconds=timeout_seconds + (_MXC_CLEANUP_SECONDS if plan.mxc else 0),
         memory_limit_mb=memory_limit_mb,
     )
     if plan.bwrap is not None:
@@ -335,12 +341,7 @@ def _execute_plan(
                 [plan.bwrap.binary, "--args", str(fd), "--", *plan.argv],
                 pass_fds=(fd,),
             )
-    started = time.monotonic()
-    outcome = run(plan.argv)
-    late = time.monotonic() - started >= timeout_seconds
-    if plan.cleanup_seconds and late and outcome.returncode != 0:
-        return replace(outcome, timed_out=True)
-    return outcome
+    return run(plan.argv)
 
 
 def run_builtin(
@@ -464,6 +465,7 @@ def run_builtin(
                 home_isolated=home_isolated,
                 secrets=secrets,
                 resume_id=req.resume_id,
+                mxc=plan.mxc,
             )
             return lease.result
     except LaunchHookError as exc:

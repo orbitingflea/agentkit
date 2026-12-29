@@ -43,7 +43,7 @@ try:
         list(words), env=env, cwd=process["cwd"], timeout=process["timeout"] / 1000
     )
 except subprocess.TimeoutExpired:
-    sys.exit(1)
+    sys.exit('{{"error":{{"code":"backend_error","message":"script timed out after 1ms"}}}}')
 sys.exit(done.returncode)
 """
 
@@ -73,7 +73,7 @@ def _launch(
     workspace = SandboxWorkspace(
         {PurePosixPath("/target"): repo},
         cwd=PurePosixPath("/target/src"),
-        scratch_dir=tmp_path / "scratch",
+        scratch_dir=options.pop("scratch_dir", tmp_path / "scratch"),
         auth_files=options.pop("auth_files", ()),
     )
     config = LaunchConfig(
@@ -118,7 +118,7 @@ def test_agent_sees_host_paths_and_a_private_home(
     files = log["request"]["filesystem"]
     assert files["readwritePaths"] == [str(box / n) for n in ("home", "tmp", "work")]
     assert files["readonlyPaths"] == [
-        str(program.parent),
+        str(program),
         str(box / "config"),
         str(tmp_path / "repo"),
     ]
@@ -148,23 +148,25 @@ def test_login_files_are_copied_into_the_private_home(
 
 
 @pytest.mark.parametrize("runner", ["claude", "agy"])
-def test_tool_server_program_becomes_readable(
+def test_tool_server_starts_by_full_path(
     runner: RunnerName,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     wxc_log: Path,
     fake_cli: Callable[..., Path],
     write_exe: Callable[..., Path],
 ) -> None:
     server = write_exe(tmp_path / "server" / "tool", "#!/bin/sh\nexit 0\n")
+    monkeypatch.setenv("PATH", str(server.parent))
     program = fake_cli(tmp_path / "bin" / runner, shebang=f"#!{sys.executable}")
     tools = AllowlistTools(
-        mcp_servers={"files": McpServer((str(server),))},
+        mcp_servers={"files": McpServer(("tool",))},
         allowed_mcp_tools=("files/read",),
     )
     record = _launch(runner, program, tmp_path, tools=tools)
     assert record.ok, record.error_message
     request = json.loads(wxc_log.read_text("utf-8"))["request"]
-    assert str(server.parent) in request["filesystem"]["readonlyPaths"]
+    assert str(server) in request["filesystem"]["readonlyPaths"]
 
 
 def test_mxc_timeout_and_error_are_reported(
@@ -178,8 +180,21 @@ def test_mxc_timeout_and_error_are_reported(
         f"#!{sys.executable}\nimport time\ntime.sleep(60)\n",
     )
     assert _launch("claude", program, tmp_path, timeout=1).error_kind == "timed_out"
-    monkeypatch.setenv("FAKE_WXC_ERROR", '{"error":{"code":"backend_error"}}')
+    monkeypatch.setenv(
+        "FAKE_WXC_ERROR", '{"error":{"code":"backend_error","message":"x"}}'
+    )
     assert _launch("claude", program, tmp_path).error_kind == "sandbox_failed"
+
+
+def test_scratch_directory_inside_a_mount_is_refused(
+    tmp_path: Path, wxc_log: Path, fake_cli: Callable[..., Path]
+) -> None:
+    program = fake_cli(tmp_path / "bin" / "claude")
+    scratch = tmp_path / "repo" / "scratch"
+    record = _launch("claude", program, tmp_path, scratch_dir=scratch)
+    assert record.error_kind == "setup_failed"
+    assert "inside the mounted folder" in record.error_message
+    assert not wxc_log.exists()
 
 
 def test_script_launcher_is_refused_on_windows(
