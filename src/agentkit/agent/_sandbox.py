@@ -7,11 +7,15 @@ import contextlib
 import json
 import os
 import shutil
+import sys
+import sysconfig
 import tempfile
 from collections.abc import Generator, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from agentkit.agent._allowlist import (
+    active_mcp_secrets,
     active_server_tools,
     needs_allowlist_dir,
     write_allowlist_files,
@@ -142,6 +146,70 @@ def _program_binds(program: str, host_path: str) -> tuple[list[Path], str]:
     for hop in _symlink_chain(interp):
         binds += tool_roots_for_binary(hop)
     return list(dict.fromkeys(binds)), host_path
+
+
+def _first_non_standard_hop(path: str) -> list[Path]:
+    for hop in _symlink_chain(path):
+        target = Path(hop)
+        if not any(target.is_relative_to(root) for root in _STANDARD_ROOTS):
+            return [target]
+    return []
+
+
+def _python_runtime_binds(real_program: str) -> list[Path]:
+    base = getattr(sys, "_base_executable", None) or sys.executable
+    if real_program != os.path.realpath(base):
+        return []
+    base_vars = {"base": sys.base_prefix, "platbase": sys.base_exec_prefix}
+    candidates = [
+        Path(os.path.realpath(raw))
+        for raw in (
+            sysconfig.get_config_var("LIBDIR"),
+            sysconfig.get_path("stdlib", vars=base_vars),
+            sysconfig.get_path("platstdlib", vars=base_vars),
+        )
+        if raw
+    ]
+    binds: list[Path] = []
+    for path in sorted(dict.fromkeys(candidates), key=lambda p: len(p.parts)):
+        if any(path.is_relative_to(root) for root in _STANDARD_ROOTS):
+            continue
+        if any(path.is_relative_to(existing) for existing in binds):
+            continue
+        binds.append(path)
+    return binds
+
+
+def _mcp_program_binds(program: str, host_path: str) -> list[Path]:
+    binds = _first_non_standard_hop(program) + _python_runtime_binds(
+        os.path.realpath(program)
+    )
+    interp = shebang_interpreter(program, host_path)
+    if interp is not None:
+        binds += _first_non_standard_hop(interp) + _python_runtime_binds(
+            os.path.realpath(interp)
+        )
+    return list(dict.fromkeys(binds))
+
+
+def _prepare_mcp_servers(
+    tools: AllowlistTools, host_path: str
+) -> tuple[AllowlistTools, list[Path]]:
+    servers = dict(tools.mcp_servers)
+    binds: list[Path] = []
+    changed = False
+    for name in active_server_tools(tools):
+        server = servers[name]
+        found = shutil.which(server.command[0], path=host_path)
+        if found is None:
+            continue
+        resolved = os.path.abspath(found)
+        if resolved != server.command[0]:
+            servers[name] = replace(server, command=(resolved, *server.command[1:]))
+            changed = True
+        binds += _mcp_program_binds(resolved, host_path)
+    updated = replace(tools, mcp_servers=servers) if changed else tools
+    return updated, list(dict.fromkeys(binds))
 
 
 def auth_file_secrets(data: bytes) -> list[str]:
@@ -345,14 +413,10 @@ def _plan_sandbox(
 ) -> Generator[SpawnPlan, None, None]:
     host_path = os.environ.get("PATH", "/usr/bin:/bin")
     binds, sandbox_path = _program_binds(program, host_path)
-    if isinstance(req.tools, AllowlistTools):
-        # MCP servers start inside the sandbox, so their programs must exist there too.
-        for name in active_server_tools(req.tools):
-            server = req.tools.mcp_servers[name]
-            found = shutil.which(server.command[0], path=host_path)
-            for hop in _symlink_chain(os.path.abspath(found)) if found else ():
-                binds += _program_binds(hop, host_path)[0]
-            secrets += tuple(server.env.values())
+    tools = req.tools
+    if isinstance(tools, AllowlistTools):
+        tools, mcp_binds = _prepare_mcp_servers(tools, host_path)
+        binds = list(dict.fromkeys((*binds, *mcp_binds)))
     system_prompt_target = (
         _sandbox_system_prompt_path(req.call_id)
         if req.system_prompt is not None
@@ -361,15 +425,15 @@ def _plan_sandbox(
     routed, model, effort, gemini_mount = prepare_runner_options(
         req, runner, prepared, Path(_SANDBOX_HOME)
     )
-    agy_allowlist = runner == "agy" and isinstance(req.tools, AllowlistTools)
-    has_allowlist_dir = needs_allowlist_dir(runner, req.tools)
+    agy_allowlist = runner == "agy" and isinstance(tools, AllowlistTools)
+    has_allowlist_dir = needs_allowlist_dir(runner, tools)
     allowlist_dir = Path(_SANDBOX_ALLOWLIST_HOME) if has_allowlist_dir else None
     argv = builtin_argv(
         runner,
         program,
         model,
         effort,
-        tools=req.tools,
+        tools=tools,
         allowlist_dir=allowlist_dir,
         system_prompt_file=system_prompt_target,
         extra_args=prepared.extra_args if prepared is not None else (),
@@ -385,7 +449,7 @@ def _plan_sandbox(
             () if routed else auth,
             system_prompt=req.system_prompt,
             runner=runner,
-            tools=req.tools,
+            tools=tools,
             gemini_source=Path(gemini_mount.src) if gemini_mount is not None else None,
         )
         env = _sandbox_env(
@@ -424,7 +488,14 @@ def run_sandboxed(req: OneShotRequest) -> RunnerResult:
     runner = config.runner
     assert isinstance(runner, str)
     auth = read_auth_files(workspace.auth_files)
-    secrets = tuple(s for _, data in auth for s in auth_file_secrets(data))
+    secrets = tuple(
+        dict.fromkeys(
+            (
+                *(s for _, data in auth for s in auth_file_secrets(data)),
+                *active_mcp_secrets(req.tools),
+            )
+        )
+    )
 
     def plan(
         active_runner: str,

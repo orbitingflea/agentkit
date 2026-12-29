@@ -10,7 +10,11 @@ from collections.abc import Generator
 from pathlib import Path
 
 from agentkit.agent._agy_home import record_agy_session_token, resolve_agy_session_token
-from agentkit.agent._allowlist import prepare_allowlist, write_private_text
+from agentkit.agent._allowlist import (
+    active_mcp_secrets,
+    prepare_allowlist,
+    write_private_text,
+)
 from agentkit.agent._argv import _build_argv
 from agentkit.agent._builtin import (
     BwrapWrap,
@@ -215,6 +219,7 @@ def run_host(req: OneShotRequest) -> RunnerResult:
             agy_session_used=agy_session_used,
         ),
         binary_search_path=search_path,
+        early_secrets=active_mcp_secrets(req.tools) if runner == "codex" else (),
     )
     if (
         agy_session_used
