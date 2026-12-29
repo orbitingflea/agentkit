@@ -58,6 +58,73 @@ fn agy_compact_command_detection() {
 }
 
 #[test]
+fn codex_audio_eviction_fires_no_postcompact() {
+    let root = temp_dir("agentkit-codex-audio");
+    let home = root.join("home");
+    let transcript = root.join("rollout.jsonl");
+    write_rule(
+        &home.join(".agentkit").join("hooks"),
+        "restore",
+        &json!({
+            "events": ["PostCompact"],
+            "command": ["/bin/sh", "-c", r#"printf '%s' '{"context":"restored"}'"#]
+        }),
+    );
+    let record = |kind: &str, payload: Value| {
+        json!({"timestamp": "2026-12-29T22:44:26.745Z", "type": kind, "payload": payload})
+    };
+    let compacted = |response_id: Value, history: &[&Value]| {
+        record(
+            "compacted",
+            json!({"message": "", "replacement_history": history, "compaction_response_id": response_id}),
+        )
+    };
+    // The run is empty when no PostCompact hook fired.
+    let restores = |lines: &[Value]| {
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(&transcript, text).unwrap();
+        let mut start = recorded_payloads()["codex"]["sessionStartAfterCompaction"].clone();
+        start["transcript_path"] = json!(transcript);
+        start["cwd"] = json!(root);
+        let out = run_hooks(
+            Agent::Codex,
+            "SessionStart",
+            &start.to_string(),
+            home.to_str(),
+        );
+        assert!(out.is_empty() || out.contains("restored"), "{out}");
+        !out.is_empty()
+    };
+
+    // Longer than one read of the backward scan, as real base64 clips are.
+    let clip = json!({"type": "message", "role": "user", "content": [
+        {"type": "input_audio", "audio_url": "A".repeat(200_000)}
+    ]});
+    let summary = json!({"type": "compaction", "encrypted_content": "summary"});
+    let call = json!({"type": "function_call", "name": "shell", "call_id": "c1", "arguments": "{}"});
+    let output = json!({"type": "function_call_output", "call_id": "c1", "output": "ok"});
+    let answer = json!({"type": "message", "role": "assistant", "content": []});
+    let after = record("world_state", json!({"full": true}));
+
+    let real = compacted(json!("resp_1"), &[&clip, &clip, &summary]);
+    let eviction = compacted(Value::Null, &[&clip, &summary, &call, &output, &clip]);
+    let answered = compacted(Value::Null, &[&clip, &answer, &clip]);
+    // No model output follows the summary, so the restore of that compaction can still be due.
+    let eviction_before_reply = compacted(Value::Null, &[&clip, &summary, &clip]);
+    // A new context window drops the old conversation without a model request.
+    let new_window = compacted(Value::Null, &[&clip]);
+
+    assert!(restores(&[real.clone(), after.clone()]));
+    assert!(!restores(&[real.clone(), after.clone(), eviction.clone(), after.clone()]));
+    assert!(!restores(&[answered, after.clone()]));
+    assert!(restores(&[eviction.clone(), after.clone(), real.clone(), after.clone()]));
+    assert!(restores(&[real, after.clone(), eviction_before_reply, after.clone()]));
+    assert!(restores(&[eviction, new_window, after.clone()]));
+    assert!(restores(&[after]));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn agy_preinvocation_postcompact_before_promptsubmit_and_pending_context() {
     let root = temp_dir("agentkit-agy");
     let home = root.join("home");
