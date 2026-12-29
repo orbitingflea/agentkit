@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -25,6 +26,7 @@ from agentkit._issue_tracker import (
     default_root,
     open_tracker,
 )
+from agentkit._issue_tracker._client import RemoteTracker
 from agentkit._store_access._tokens import issue_token, write_client_config
 
 
@@ -143,6 +145,8 @@ def test_one_document_per_issue() -> None:
     [
         ('state: "open"', "state: open"),
         ('state: "open"', 'state: "done"'),
+        ('state: "open"', 'state: "open"\nstate: "closed"'),
+        ('state: "open"', 'state: "open"\nbody: "override"'),
         ('state: "open"\n', ""),
         ('id: "i-1"', 'id: "i-2"'),
         ("---\n", ""),
@@ -200,10 +204,38 @@ def test_only_the_owner_serves(capsys: pytest.CaptureFixture[str]) -> None:
     assert "http://owner.invalid" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("url", ["", "issue-host:8767"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "issue-host:8767",
+        "http://",
+        "http://user:s3cr3t@owner.invalid:8767",
+        "https://token@owner.invalid:8767",
+        "http://@owner.invalid:8767",
+        "http://user:s3cr3t@[::1",
+        "http://owner.invalid:8767?",
+        "http://owner.invalid:8767#",
+        "http://owner.invalid:8767?token=s3cr3t",
+        "http://owner.invalid:8767#frag",
+        "http://owner.invalid:notaport",
+    ],
+)
 def test_config_mistakes_are_errors(url: str) -> None:
     _use_owner(url)
-    with pytest.raises(IssueError, match=r"config\.toml: expected only `url`"):
+    with pytest.raises(IssueError, match=r"config\.toml: expected only `url`") as info:
+        open_tracker()
+    assert "s3cr3t" not in str(info.value)
+    with pytest.raises(IssueError) as client_info:
+        RemoteTracker(url)
+    assert "s3cr3t" not in str(client_info.value)
+
+
+def test_invalid_utf8_config_is_an_issue_error() -> None:
+    config = Path.home() / "config/agentkit-issue/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_bytes(b"\xff\xfe")
+    with pytest.raises(IssueError, match=r"config\.toml: "):
         open_tracker()
 
 
@@ -213,6 +245,21 @@ def test_a_config_link_to_nothing_does_not_make_an_owner() -> None:
     config.symlink_to("missing.toml")
     with pytest.raises(IssueError, match=r"config\.toml: "):
         open_tracker()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX non-root chmod test",
+)
+def test_inaccessible_config_dir_does_not_make_an_owner() -> None:
+    _use_owner("http://owner.invalid:8767")
+    config_dir = Path.home() / "config/agentkit-issue"
+    config_dir.chmod(0o000)
+    try:
+        with pytest.raises(IssueError, match=r"config\.toml: "):
+            open_tracker()
+    finally:
+        config_dir.chmod(0o700)
 
 
 def test_windows_can_load_the_tracker() -> None:

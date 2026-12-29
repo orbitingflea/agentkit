@@ -26,6 +26,11 @@ from tests.review.conftest import ScriptedRunner
 _KEY = "sk-ant-api03-FAKE-test"
 
 
+@pytest.fixture(autouse=True)
+def _isolate_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+
+
 @dataclass
 class FakeGitHubClient:
     """In-memory fake GitHubClient for deterministic offline PR review tests."""
@@ -249,6 +254,47 @@ def test_file_issues_of_a_saved_review_once_the_pr_is_merged(
             "SET outcome_json = json_set(outcome_json, '$.status', 'partial')"
         )
     assert "no complete saved" in _file(run_id, kept["id"])[2]
+
+
+def test_disabled_issue_module_skips_filing(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    config = tmp_path / ".agentkit" / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"modules": {"issue": false}}\n', encoding="utf-8")
+
+    meta = _make_pr(*_seed_pr_repo(git_repo))
+    result = pr_review(
+        meta.url,
+        host_config=_host(host_config_writer, tmp_path),
+        runner_override={"fake": _Seats()},
+        github_client=FakeGitHubClient(repo_path=git_repo.path, pr=meta),
+    )
+    assert (result.status, len(result.findings), result.issues) == ("ok", 2, {})
+    assert result.issue_error is None
+    assert open_tracker().find() == []
+
+
+def test_malformed_module_config_preserves_findings_as_partial(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    config = tmp_path / ".agentkit" / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{not json\n", encoding="utf-8")
+
+    meta = _make_pr(*_seed_pr_repo(git_repo))
+    result = pr_review(
+        meta.url,
+        host_config=_host(host_config_writer, tmp_path),
+        runner_override={"fake": _Seats()},
+        github_client=FakeGitHubClient(repo_path=git_repo.path, pr=meta),
+    )
+    assert result.status == "partial"
+    assert len(result.findings) == 2
+    assert result.issues == {}
+    assert result.issue_error is not None
+    assert "config.json" in result.issue_error
+    assert open_tracker().find() == []
 
 
 def test_retry_files_the_rest_of_a_cached_review(

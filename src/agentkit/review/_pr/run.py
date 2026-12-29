@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
 from agentkit._issue_tracker import IssueTracker
+from agentkit.modules import enabled as enabled_modules
 from agentkit.review import (
     DEFAULT_PROJECT_FILE,
     AttachmentInput,
@@ -152,9 +153,17 @@ def execute_pr_review(
         and review_res.status == "ok"
         and initial_pr.state == "merged"
     ):
-        issues, issue_error = file_findings(
-            initial_pr, review_res.findings, scrubber, issue_tracker
-        )
+        try:
+            filing_enabled = issue_tracker is not None or "issue" in enabled_modules(
+                Path.home()
+            )
+        except (OSError, TypeError, ValueError) as exc:
+            issue_error = str(exc)
+        else:
+            if filing_enabled:
+                issues, issue_error = file_findings(
+                    initial_pr, review_res.findings, scrubber, issue_tracker
+                )
     can_file_later = (
         review_res.findings
         and review_res.status == "ok"

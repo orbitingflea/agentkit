@@ -167,6 +167,7 @@ def test_windows_help_lists_only_supported_commands(
         cli.main(["--help"])
     out = capsys.readouterr().out
     assert "Review changes." in out
+    assert "Track issues." in out
     assert "Apply agent settings." in out
     assert "Manage tasks." not in out
     assert "Manage hooks" not in out

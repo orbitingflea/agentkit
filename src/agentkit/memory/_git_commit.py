@@ -186,6 +186,7 @@ def has_v3_git_changes(pool_root: Path) -> bool:
                 "status",
                 "--porcelain",
                 "--untracked-files=normal",
+                "--ignored=matching",
                 "--",
                 V3_DIRNAME,
             ],
@@ -193,7 +194,13 @@ def has_v3_git_changes(pool_root: Path) -> bool:
         )
     except (OSError, subprocess.TimeoutExpired):
         return True
-    return proc.returncode != 0 or bool(proc.stdout)
+    if proc.returncode != 0:
+        return True
+    ignored_v3 = (f"!! {V3_DIRNAME}/", f"!! {V3_DIRNAME}")
+    return any(
+        not line.startswith("!! ") or line in ignored_v3
+        for line in proc.stdout.splitlines()
+    )
 
 
 def ensure_local_pool_git_repo(pool_root: Path) -> bool:
