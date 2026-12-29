@@ -364,7 +364,7 @@ def test_shutdown_stops_inbound_during_drain_and_avoids_double_timeout(
 
 
 def test_thread_index_and_ingest_enforce_i11_caps(tmp_path: Path) -> None:
-    async def noop_adopt(_k: str, _b: str, _ks: Any) -> None:
+    async def noop_adopt(_k: str, _b: str) -> None:
         return
 
     index = ThreadIndex(
