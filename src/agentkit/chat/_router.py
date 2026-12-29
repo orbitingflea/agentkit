@@ -136,8 +136,8 @@ class Router:
     def subscribers_of(self, thread_id: str) -> list[T.Subscription]:
         return self._project_rows("thread", thread_id)
 
-    def snapshot(self) -> RouterSnapshot:
-        pairs = groups(self._engine.status(), 2)
+    def _snapshot_from(self, raw_status: list[str]) -> RouterSnapshot:
+        pairs = groups(raw_status, 2)
         names = lambda kind: frozenset(name for key, name in pairs if key == kind)
         return RouterSnapshot(
             bool(names("closed")),
@@ -149,9 +149,13 @@ class Router:
             names("telling"),
         )
 
+    def snapshot(self) -> RouterSnapshot:
+        return self._snapshot_from(self._engine.status())
+
     @gated
     def thread_busy(self, thread_id: str) -> bool:
-        state = self.snapshot()
+        raw_status, rows = self._engine.status_and_rows("thread", thread_id)
+        state = self._snapshot_from(raw_status)
         return (
             thread_id in state.spawning_threads
             or thread_id in state.emitted_busy_threads
@@ -159,7 +163,7 @@ class Router:
             or any(
                 row.session_id in state.busy_sessions
                 or row.session_id in state.active_sessions
-                for row in self._membership_rows("thread", thread_id)
+                for row in rows
             )
         )
 
