@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from agentkit.agent import list_calls
+from agentkit.agent import _cli, list_calls
 from agentkit.agent._cli import main
 
 FAKE = """#!/bin/sh
@@ -61,6 +61,22 @@ def test_run_reports_failure_and_reads_stdin(
     args = ["run", "--runner", "claude", "--model", "m", "--no-ledger", "-"]
     assert main(args) == 1
     assert "setup_failed: Error: Not logged in" in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("require_bwrap")
+def test_run_pipes_utf8_on_windows(
+    fake_claude: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output = io.BytesIO()
+    prompt = io.BytesIO("检查".encode())
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(prompt, encoding="cp1252"))
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(output, encoding="cp1252"))
+    monkeypatch.setattr(_cli, "IS_WINDOWS", True)
+    mount = f"/data={fake_claude}"
+    args = ["run", "--runner", "claude", "--model", "m", "--mount", mount]
+    assert main([*args, "--no-ledger", "--json", "-"]) == 0
+    sys.stdout.flush()
+    assert json.loads(output.getvalue().decode())["reply"] == "检查 file /work"
 
 
 @pytest.mark.parametrize(
