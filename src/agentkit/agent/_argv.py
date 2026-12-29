@@ -13,9 +13,17 @@ from agentkit.agent._allowlist import (
 )
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._parse import sanitize_session_id
+from agentkit.agent._platform import IS_WINDOWS
 from agentkit.agent._types import FULL_TOOLS, AllowlistTools, Tools
 from agentkit.agent._view_archive_config import UUID_RE
 
+# Windows runs use PowerShell only, so Claude's Bash tool stays off there.
+_CLAUDE_FULL_ARGS = ("--disallowedTools=Bash",) if IS_WINDOWS else ()
+_CLAUDE_READONLY_DENIED = "Edit,Write,NotebookEdit,Bash" + (
+    ",PowerShell" if IS_WINDOWS else ""
+)
+# Codex refuses every restricted command on Windows until a sandbox is selected.
+_CODEX_HOST_ARGS = ("-c", 'windows.sandbox="unelevated"') if IS_WINDOWS else ()
 _AGY_READONLY_SETTINGS = '{"permissions":{"deny":["write_file(*)","command(*)"]}}'
 
 
@@ -67,16 +75,17 @@ def _build_argv(
                     argv.append("--safe-mode")
             else:
                 argv += ["--permission-mode", "bypassPermissions", "--safe-mode"]
+                argv += _CLAUDE_FULL_ARGS
         elif isinstance(tools, AllowlistTools):
             argv += claude_allowlist_args(tools, allowlist_dir)
         elif writable:
             # acceptEdits denies unapproved Bash in -p mode; match codex and agy.
-            argv += ["--permission-mode", "bypassPermissions"]
+            argv += ["--permission-mode", "bypassPermissions", *_CLAUDE_FULL_ARGS]
         else:
             argv += [
                 "--permission-mode",
                 "dontAsk",
-                "--disallowedTools=Edit,Write,NotebookEdit,Bash",
+                f"--disallowedTools={_CLAUDE_READONLY_DENIED}",
             ]
         if system_prompt_file is not None:
             argv += ["--system-prompt-file", str(system_prompt_file)]
@@ -118,7 +127,7 @@ def _build_argv(
                 if isinstance(tools, AllowlistTools) or not writable
                 else "workspace-write"
             )
-            argv += ["--sandbox", sandbox_mode]
+            argv += ["--sandbox", sandbox_mode, *_CODEX_HOST_ARGS]
             if isinstance(tools, AllowlistTools):
                 allow_argv, secrets = codex_allowlist_args(tools)
                 argv += allow_argv

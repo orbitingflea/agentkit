@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import agentkit.agent
+from agentkit.agent._platform import IS_WINDOWS
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -31,7 +32,10 @@ _COMMAND_HELP: tuple[tuple[str, str], ...] = (
     ("calls", "List recorded calls newest-first."),
     ("show", "Show one call record and its transcript."),
     ("prune", "Clear prompt, reply, and transcript blobs older than a cutoff."),
-    ("run", "Run one stateless turn inside a read-only bwrap sandbox."),
+    (
+        "run",
+        "Run one stateless turn inside a sandbox (bwrap, or Microsoft MXC on Windows).",
+    ),
     (
         "view",
         "Read a local 3-CLI transcript or a T3 thread at messages, trace, or activity granularity.",
@@ -308,12 +312,13 @@ def _configure_run(run: argparse.ArgumentParser) -> None:
         type=_mount,
         action="append",
         default=[],
-        help="Read-only mount as /target=/host/path (repeatable).",
+        help="Read-only mount as /target=/host/path (repeatable). On Windows the agent"
+        " sees the host path, and /target only names the mount for --cwd.",
     )
     run.add_argument(
         "--cwd",
         default=str(agentkit.agent.DEFAULT_SANDBOX_CWD),
-        help="Working directory inside the sandbox (default: /work).",
+        help="Working directory as a sandbox path (default: /work, an empty directory).",
     )
     run.add_argument(
         "--scratch-dir",
@@ -343,7 +348,8 @@ def _configure_run(run: argparse.ArgumentParser) -> None:
         "--memory-limit-mb",
         type=_memory_limit_mb,
         default=0,
-        help="Memory limit in MB enforced via memrun/cgroup (0 disables; minimum 16).",
+        help="Hard memory limit in MB for the whole process tree, enforced by memrun or"
+        " a Windows Job Object (0 disables; minimum 16).",
     )
     run.add_argument(
         "--timeout", type=float, default=300.0, help="Turn timeout in seconds."
@@ -428,6 +434,9 @@ def main(
 ) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     cmd = args_list[0] if args_list else ""
+    if IS_WINDOWS and cmd in _KNOWN_COMMANDS and cmd not in _LOCAL_CONFIGURERS:
+        print(f"agentkit: {cmd} is not supported on Windows", file=sys.stderr)
+        return 1
     if cmd in _KNOWN_COMMANDS:
         args = _build_command_parser(cmd).parse_args(args_list[1:])
     elif (

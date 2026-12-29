@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import IO, Any, Literal
 
+from agentkit.agent._platform import env_name, split_command
 from agentkit.agent._proc import ManagedProcess, ProcError, run_process, spawn_process
 from agentkit.agent._types import ErrorKind, LaunchLane
 
@@ -66,8 +66,8 @@ def resolve_launch_hook(env: Mapping[str, str]) -> tuple[str, ...] | None:
     if raw is None or not raw.strip():
         return None
     try:
-        tokens = tuple(shlex.split(raw))
-    except ValueError as exc:
+        tokens = tuple(split_command(raw))
+    except (OSError, ValueError) as exc:
         raise LaunchHookError(
             "setup_failed", f"invalid launch hook command: {exc}"
         ) from exc
@@ -137,7 +137,7 @@ def _parse_env(raw: object) -> Mapping[str, str]:
         k = _check_str(key, "env key")
         if "=" in k:
             raise LaunchHookError("setup_failed", f"launch hook env key has '=': {k!r}")
-        parsed[k] = _check_str(value, f"env[{k!r}]", empty_ok=True)
+        parsed[env_name(k)] = _check_str(value, f"env[{k!r}]", empty_ok=True)
     return MappingProxyType(parsed)
 
 

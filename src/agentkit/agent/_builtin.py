@@ -11,7 +11,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Final, TypeAlias
@@ -27,7 +27,9 @@ from agentkit.agent._env_hook import (
 )
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._lease import launch_lease
+from agentkit.agent._mxc import find_wxc_exec, is_mxc_error
 from agentkit.agent._parse import parse_output
+from agentkit.agent._platform import IS_WINDOWS, find_program
 from agentkit.agent._proc import ProcError, ProcOutcome, run_process
 from agentkit.agent._types import (
     AllowlistTools,
@@ -88,7 +90,11 @@ class BwrapWrap:
 
 @dataclass(frozen=True, slots=True)
 class SpawnPlan:
-    """Resolved process launch parameters, optional bwrap wrapper, and secrets."""
+    """Resolved process launch parameters, optional bwrap wrapper, and secrets.
+
+    ``cleanup_seconds`` is set when the program ends the run at the deadline itself; it is
+    the extra time the program then gets to clean up.
+    """
 
     argv: tuple[str, ...]
     env: Mapping[str, str]
@@ -97,6 +103,7 @@ class SpawnPlan:
     )
     cwd: Path | None = None
     bwrap: BwrapWrap | None = None
+    cleanup_seconds: float = 0.0
     secrets: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -175,7 +182,7 @@ def _eligible_alternate_providers(
 
 def classify_error(text: str, *, resuming: bool = False) -> ErrorKind | None:
     lower = text.lower()
-    if "bwrap: " in lower:
+    if "bwrap: " in lower or is_mxc_error(text):
         return "sandbox_failed"
     if resuming and _SESSION_INVALID_RE.search(lower):
         return "session_invalid"
@@ -187,6 +194,15 @@ def classify_error(text: str, *, resuming: bool = False) -> ErrorKind | None:
     return None
 
 
+def _find_sandbox_program() -> str:
+    if IS_WINDOWS:
+        return find_wxc_exec()
+    found = shutil.which("bwrap")
+    if found is None:
+        raise ConfigError("bwrap not found")
+    return os.path.abspath(found)
+
+
 def resolve_binary(
     runner: str,
     binary_path: Path | None,
@@ -194,15 +210,21 @@ def resolve_binary(
     path: str | None = None,
     sandboxed: bool = False,
 ) -> str:
-    named = os.environ.get(f"AGENTKIT_{runner.upper()}_BIN") if sandboxed else None
+    variable = f"AGENTKIT_{runner.upper()}_BIN"
+    named = os.environ.get(variable) if sandboxed or IS_WINDOWS else None
     try:
         found = (
             str(binary_path.expanduser())
             if binary_path is not None
-            else named or shutil.which(runner, path=path)
+            else named or find_program(runner, path)
         )
     except RuntimeError as exc:
         raise ConfigError(str(exc)) from exc
+    if IS_WINDOWS and (found is None or not found.lower().endswith(".exe")):
+        raise ConfigError(
+            f"{runner}.exe not found: a script launcher ({found or runner + '.cmd'}) cannot"
+            f" be used; set {variable} to the {runner}.exe file"
+        )
     if found is None:
         raise ConfigError(f"{runner} not found")
     program = os.path.abspath(found)
@@ -303,7 +325,7 @@ def _execute_plan(
         env=plan.env,
         child_memrun_overrides=plan.child_memrun_overrides,
         cwd=plan.cwd,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=timeout_seconds + plan.cleanup_seconds,
         memory_limit_mb=memory_limit_mb,
     )
     if plan.bwrap is not None:
@@ -313,7 +335,12 @@ def _execute_plan(
                 [plan.bwrap.binary, "--args", str(fd), "--", *plan.argv],
                 pass_fds=(fd,),
             )
-    return run(plan.argv)
+    started = time.monotonic()
+    outcome = run(plan.argv)
+    late = time.monotonic() - started >= timeout_seconds
+    if plan.cleanup_seconds and late and outcome.returncode != 0:
+        return replace(outcome, timed_out=True)
+    return outcome
 
 
 def run_builtin(
@@ -352,15 +379,9 @@ def run_builtin(
             path=binary_search_path,
             sandboxed=sandboxed,
         )
+        sandbox_program = _find_sandbox_program() if sandboxed else None
     except ConfigError as exc:
         return fail("setup_failed", str(exc))
-
-    bwrap: str | None = None
-    if sandboxed:
-        found_bwrap = shutil.which("bwrap")
-        if found_bwrap is None:
-            return fail("setup_failed", "bwrap not found")
-        bwrap = os.path.abspath(found_bwrap)
 
     alternate_programs: dict[str, str] = {}
     for candidate in _eligible_alternate_providers(
@@ -410,7 +431,10 @@ def run_builtin(
             start_label = "sandbox" if home_isolated else effective_runner
             try:
                 with plan_spawn(
-                    effective_runner, effective_program, bwrap, lease.prepared
+                    effective_runner,
+                    effective_program,
+                    sandbox_program,
+                    lease.prepared,
                 ) as plan:
                     if plan.secrets:
                         secrets = tuple(dict.fromkeys((*secrets, *plan.secrets)))
