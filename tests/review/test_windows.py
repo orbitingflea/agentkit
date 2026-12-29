@@ -21,7 +21,7 @@ from agentkit.review._egress.git_push_args import classify_git_remote
 from agentkit.review._git import GIT_WRAPPER_NOTE
 from agentkit.review._inspect import Inspector, call_tool
 from agentkit.review._workflow import privacy
-from agentkit.review._workspace.stage import StageBusy
+from agentkit.review._workspace.stage import _SENTINEL, _STAGE_PREFIX, StageBusy
 from agentkit.review._workspace.stage_windows import open_stage
 
 _WINDOWS = SimpleNamespace(platform="win32")
@@ -217,11 +217,10 @@ def test_windows_stage_is_deleted_or_left_for_the_next_run(tmp_path: Path) -> No
 def test_stale_stage_cleanup_never_follows_a_link(tmp_path: Path) -> None:
     staging, other = tmp_path / "staging", tmp_path / "other"
     staging.mkdir()
-    with pytest.raises(StageBusy), open_stage(staging) as stage:
-        (stage / "a.txt").touch()
-        raise StageBusy
-    stage.rename(other)
-    link_directory(other, stage)
+    other.mkdir()
+    for name in (_SENTINEL, "a.txt"):
+        (other / name).touch()
+    link_directory(other, staging / f"{_STAGE_PREFIX}old")
     with open_stage(staging):
         assert (other / "a.txt").exists()
 
