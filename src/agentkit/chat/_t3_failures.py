@@ -31,6 +31,8 @@ class ItemEffect(NamedTuple):
     reconcile_typing: bool = False
     resubscribe: bool = False
     authoritative_snapshot: bool = False
+    snapshot_seq: int | None = None
+    thread_seq: tuple[str, int] | None = None
 
 
 class FailureTracker:
@@ -103,10 +105,16 @@ class FailureTracker:
             for s, th in threads.items():
                 if (st := self.sync_busy(s, is_busy(th))) is not None:
                     up.append((s, st))
-            if is_int_seq(seq := snap.get("snapshotSequence")):
-                self.last_seq = seq
-            return ItemEffect(tuple(up), authoritative_snapshot=True)
+            snap_seq = seq if is_int_seq(seq := snap.get("snapshotSequence")) else None
+            if snap_seq is not None:
+                self.last_seq = snap_seq
+            return ItemEffect(
+                tuple(up), authoritative_snapshot=True, snapshot_seq=snap_seq
+            )
         up2: tuple[tuple[str, bool], ...] = ()
+        raw_seq = item.get("sequence")
+        valid_seq = raw_seq if is_int_seq(raw_seq) else None
+        t_seq: tuple[str, int] | None = None
         if kind == "synchronized":
             self.synced = True
         elif kind == "thread.updated" and isinstance(th := item.get("thread"), dict):
@@ -119,15 +127,21 @@ class FailureTracker:
                 )
                 if (st := self.sync_busy(sid, act and is_busy(th))) is not None:
                     up2 = ((sid, st),)
+                if valid_seq is not None:
+                    t_seq = (sid, valid_seq)
         elif kind == "thread.removed" and isinstance(sid := item.get("threadId"), str):
             self.clear_state(sid)
             if (st := self.sync_busy(sid, False)) is not None:
                 up2 = ((sid, st),)
-        if is_int_seq(seq := item.get("sequence")) and (
-            self.last_seq is None or seq > self.last_seq
+            if valid_seq is not None:
+                t_seq = (sid, valid_seq)
+        if valid_seq is not None and (
+            self.last_seq is None or valid_seq > self.last_seq
         ):
-            self.last_seq = seq
-        return ItemEffect(up2, reconcile_typing=kind == "synchronized")
+            self.last_seq = valid_seq
+        return ItemEffect(
+            up2, reconcile_typing=kind == "synchronized", thread_seq=t_seq
+        )
 
     def apply_snapshot(
         self, threads: dict[str, dict[str, Any]], now: float, lookup_subs: SubLookup

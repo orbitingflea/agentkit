@@ -12,6 +12,7 @@ from typing import Any
 from agentkit.chat._attachments import Attachment
 from agentkit.chat._bounded import BoundedDict
 from agentkit.chat._t3_client import T3Client, live_thread, rpc
+from agentkit.chat._t3_failures import is_int_seq
 from agentkit.chat._types import SessionInvalidError
 from agentkit.chat._validate import check_str, positive_int, require_str
 
@@ -88,6 +89,10 @@ class T3Runtime:
         self._lock = threading.Lock()
         self._pending_prompts: BoundedDict[str, str] = BoundedDict(cap)
         self._sent_prompts: BoundedDict[str, str] = BoundedDict(cap)
+        self._watchers: set[object] = set()
+        self._observed_snapshot_seq: int | None = None
+        self._observed_thread_seq: BoundedDict[str, int] = BoundedDict(cap)
+        self._pending_dispatches: BoundedDict[str, int] = BoundedDict(cap)
 
     @property
     def client(self) -> T3Client:
@@ -205,10 +210,14 @@ class T3Runtime:
                     "createdBy": "user",
                     "creationSource": "web",
                 }
-                rpc(ws, "orchestration.dispatchCommand", command, deadline)
+                result = rpc(ws, "orchestration.dispatchCommand", command, deadline)
                 if sent_system_prompt:
                     with self._lock:
                         self._sent_prompts[session_id] = sent_system_prompt
+                if isinstance(result, dict) and is_int_seq(
+                    seq := result.get("sequence")
+                ):
+                    self._record_dispatch(session_id, seq)
 
         try:
             self._client.with_retries(attempt)
@@ -216,8 +225,50 @@ class T3Runtime:
             self._drop_pending(session_id)
             with self._lock:
                 self._sent_prompts.pop(session_id, None)
+                self._pending_dispatches.pop(session_id, None)
             raise
         self._drop_pending(session_id)
+
+    def attach_watcher(
+        self, watcher: object, *, observed_seq: int | None = None
+    ) -> None:
+        """Register a live shell watcher and optionally advance the observed floor."""
+        with self._lock:
+            self._watchers.add(watcher)
+            if observed_seq is not None:
+                self._advance_snapshot_locked(observed_seq)
+
+    def detach_watcher(self, watcher: object) -> None:
+        """Unregister a watcher and clear pending handoff state when none remain."""
+        with self._lock:
+            self._watchers.discard(watcher)
+            if not self._watchers:
+                self._pending_dispatches.clear()
+                self._observed_thread_seq.clear()
+                self._observed_snapshot_seq = None
+
+    def note_shell_snapshot(self, sequence: int) -> None:
+        """Record that a shell snapshot through `sequence` has been applied."""
+        with self._lock:
+            if self._watchers:
+                self._advance_snapshot_locked(sequence)
+
+    def note_shell_thread(self, session_id: str, sequence: int) -> None:
+        """Record that a shell update for `session_id` at `sequence` has been applied."""
+        with self._lock:
+            if not self._watchers:
+                return
+            obs = self._observed_seq_locked(session_id)
+            if obs is None or sequence > obs:
+                self._observed_thread_seq[session_id] = sequence
+            pending = self._pending_dispatches.get(session_id)
+            if pending is not None and pending <= sequence:
+                self._pending_dispatches.pop(session_id, None)
+
+    def has_pending_turn(self, session_id: str) -> bool:
+        """Return whether a dispatched turn awaits its matching shell watcher event."""
+        with self._lock:
+            return bool(self._watchers) and session_id in self._pending_dispatches
 
     def validate_session(self, session_id: str) -> None:
         """Raise unless `session_id` is a live T3 thread allowed by this runtime's mode."""
@@ -251,3 +302,34 @@ class T3Runtime:
     def _drop_pending(self, session_id: str) -> None:
         with self._lock:
             self._pending_prompts.pop(session_id, None)
+
+    def _observed_seq_locked(self, session_id: str) -> int | None:
+        thread_seq = self._observed_thread_seq.get(session_id)
+        if self._observed_snapshot_seq is None:
+            return thread_seq
+        if thread_seq is None:
+            return self._observed_snapshot_seq
+        return max(self._observed_snapshot_seq, thread_seq)
+
+    def _advance_snapshot_locked(self, sequence: int) -> None:
+        if (
+            self._observed_snapshot_seq is None
+            or sequence > self._observed_snapshot_seq
+        ):
+            self._observed_snapshot_seq = sequence
+        floor = self._observed_snapshot_seq
+        for sid in [s for s, seq in self._pending_dispatches.items() if seq <= floor]:
+            del self._pending_dispatches[sid]
+        for sid in [s for s, seq in self._observed_thread_seq.items() if seq <= floor]:
+            del self._observed_thread_seq[sid]
+
+    def _record_dispatch(self, session_id: str, sequence: int) -> None:
+        with self._lock:
+            if not self._watchers:
+                return
+            obs = self._observed_seq_locked(session_id)
+            if obs is not None and sequence <= obs:
+                return
+            prev = self._pending_dispatches.get(session_id)
+            if prev is None or sequence > prev:
+                self._pending_dispatches[session_id] = sequence

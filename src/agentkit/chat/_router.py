@@ -152,9 +152,9 @@ class Router:
     def snapshot(self) -> RouterSnapshot:
         return self._snapshot_from(self._engine.status())
 
-    @gated
-    def thread_busy(self, thread_id: str) -> bool:
-        raw_status, rows = self._engine.status_and_rows("thread", thread_id)
+    def _is_busy_state(
+        self, thread_id: str, raw_status: list[str], rows: Sequence[Row]
+    ) -> bool:
         state = self._snapshot_from(raw_status)
         return (
             thread_id in state.spawning_threads
@@ -166,6 +166,19 @@ class Router:
                 for row in rows
             )
         )
+
+    @gated
+    def thread_busy(self, thread_id: str) -> bool:
+        raw_status, rows = self._engine.status_and_rows("thread", thread_id)
+        if self._is_busy_state(thread_id, raw_status, rows):
+            return True
+        sids = [row.session_id for row in rows if row.session_id is not None]
+        if not sids or not self._engine.runtime.tracks_pending_turns:
+            return False
+        if any(self._engine.runtime.has_pending_turn(sid) for sid in sids):
+            return True
+        raw_status, rows = self._engine.status_and_rows("thread", thread_id)
+        return self._is_busy_state(thread_id, raw_status, rows)
 
     @gated
     def session(self, session_id: str) -> SessionActions | None:
