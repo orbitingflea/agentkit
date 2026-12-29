@@ -4,12 +4,18 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
+import secrets
+import shutil
+import stat
+import sys
 import tempfile
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from agentkit.agent._allowlist import (
     active_server_tools,
@@ -126,8 +132,6 @@ def _box_env(
             "CLAUDE_CODE_SILENT_TURN_REMINDER": "0",
             "CLAUDE_CODE_USE_POWERSHELL_TOOL": "1",
         }
-        if not config.prompt_caching:
-            env["DISABLE_PROMPT_CACHING"] = "1"
     elif runner == "agy":
         env |= {
             "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
@@ -137,6 +141,8 @@ def _box_env(
     for key in (*workspace.pass_env, *config.secret_env):
         if key in host:
             env[key] = host[key]
+    if runner == "claude" and not config.prompt_caching:
+        env["DISABLE_PROMPT_CACHING"] = "1"
     env |= config.extra_env
     if runner == "codex":
         # Codex asks Windows for the profile directory and ignores USERPROFILE.
@@ -152,6 +158,48 @@ def _box_env(
         "PATH": path,
         "AGENTKIT_AUTOMATED": "1",
     }
+
+
+def _make_private_dir(path: Path) -> None:
+    if sys.platform == "win32":
+        from agentkit.agent._win32 import create_private_dir
+
+        create_private_dir(path)
+        return
+    os.mkdir(path, 0o700)
+
+
+def _remove_tree(root: Path) -> None:
+    def retry(func: Any, path: str, exc: BaseException) -> None:
+        if isinstance(exc, FileNotFoundError):
+            return
+        if isinstance(exc, PermissionError):
+            os.chmod(path, stat.S_IRWXU)
+            func(path)
+            return
+        raise exc
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(root, onexc=retry)
+    else:
+        shutil.rmtree(root, onerror=lambda f, p, info: retry(f, p, info[1]))
+
+
+@contextlib.contextmanager
+def _private_box_dir(root: Path) -> Generator[Path, None, None]:
+    for _ in range(tempfile.TMP_MAX):
+        box = root / f"agentkit-box-{secrets.token_hex(8)}"
+        try:
+            _make_private_dir(box)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise FileExistsError(errno.EEXIST, "no usable temporary directory name")
+    try:
+        yield box
+    finally:
+        _remove_tree(box)
 
 
 def _write_home(home: Path, auth: Sequence[tuple[Path, bytes]]) -> None:
@@ -185,10 +233,7 @@ def plan_windows_sandbox(
             server = tools.mcp_servers[name]
             programs.append(Path(server.command[0]))
             secrets += tuple(server.env.values())
-    with tempfile.TemporaryDirectory(
-        prefix="agentkit-box-", dir=_scratch_root(workspace)
-    ) as td:
-        box = Path(td)
+    with _private_box_dir(_scratch_root(workspace)) as box:
         home, tmp, work, config = (box / n for n in ("home", "tmp", "work", "config"))
         for path in (home, tmp, work, config):
             path.mkdir()

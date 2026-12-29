@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
@@ -19,7 +21,10 @@ from agentkit.agent import (
     McpServer,
     SandboxWorkspace,
     _builtin,
+    _mxc,
+    _platform,
     _sandbox,
+    _sandbox_windows,
     run,
 )
 
@@ -75,6 +80,7 @@ def _launch(
         cwd=PurePosixPath("/target/src"),
         scratch_dir=options.pop("scratch_dir", tmp_path / "scratch"),
         auth_files=options.pop("auth_files", ()),
+        pass_env=options.pop("pass_env", ()),
     )
     config = LaunchConfig(
         runner=runner,
@@ -82,6 +88,8 @@ def _launch(
         binary_path=program,
         timeout_seconds=timeout,
         secret_env=("API_TOKEN",),
+        prompt_caching=options.pop("prompt_caching", True),
+        extra_env=options.pop("extra_env", {}),
     )
     return run(
         "hello",
@@ -205,3 +213,144 @@ def test_script_launcher_is_refused_on_windows(
     monkeypatch.setattr(_builtin, "IS_WINDOWS", True)
     with pytest.raises(ConfigError, match="AGENTKIT_CODEX_BIN"):
         _builtin.resolve_binary("codex", launcher)
+
+
+def test_find_program_resolves_relative_paths_without_searching_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "work"
+    cwd_exe = work / "tools" / "server.exe"
+    cwd_exe.parent.mkdir(parents=True)
+    cwd_exe.write_bytes(b"cwd")
+    path_dir = tmp_path / "pathdir"
+    path_exe = path_dir / "tools" / "server.exe"
+    path_exe.parent.mkdir(parents=True)
+    path_exe.write_bytes(b"path")
+    bare_exe = path_dir / "bare.exe"
+    bare_exe.write_bytes(b"bare")
+    cmd_script = work / "tools" / "server.cmd"
+    cmd_script.write_bytes(b"cmd")
+
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(_platform, "IS_WINDOWS", True)
+
+    assert (
+        _platform.find_program("./tools/server.exe", path=str(path_dir))
+        == "./tools/server.exe"
+    )
+    assert _platform.find_program("./tools/server", path="") == "./tools/server.exe"
+    assert _platform.find_program("./tools/server.cmd", path=str(path_dir)) is None
+    assert _platform.find_program("", path=str(path_dir)) is None
+    assert _platform.find_program("bare", path=str(path_dir)) == str(bare_exe)
+
+    cwd_exe.unlink()
+    assert _platform.find_program("./tools/server.exe", path=str(path_dir)) is None
+
+
+def test_relative_mcp_server_resolves_from_cwd_not_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wxc_log: Path,
+    fake_cli: Callable[..., Path],
+    write_exe: Callable[..., Path],
+) -> None:
+    work = tmp_path / "caller"
+    cwd_server = write_exe(work / "tools" / "server.exe", "#!/bin/sh\nexit 0\n")
+    path_dir = tmp_path / "other_path"
+    write_exe(path_dir / "tools" / "server.exe", "#!/bin/sh\nexit 0\n")
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("PATH", str(path_dir))
+    monkeypatch.setattr(_platform, "IS_WINDOWS", True)
+    program = fake_cli(tmp_path / "bin" / "claude", shebang=f"#!{sys.executable}")
+    tools = AllowlistTools(
+        mcp_servers={"files": McpServer(("./tools/server.exe",))},
+        allowed_mcp_tools=("files/read",),
+    )
+    record = _launch("claude", program, tmp_path, tools=tools)
+    assert record.ok, record.error_message
+    request = json.loads(wxc_log.read_text("utf-8"))["request"]
+    assert os.path.realpath(cwd_server) in request["filesystem"]["readonlyPaths"]
+
+
+def test_prompt_caching_false_beats_pass_env_on_windows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wxc_log: Path,
+    fake_cli: Callable[..., Path],
+) -> None:
+    monkeypatch.setenv("DISABLE_PROMPT_CACHING", "0")
+    program = fake_cli(
+        tmp_path / "bin" / "claude",
+        shebang=f"#!{sys.executable}",
+        env_fields={"disable_cache": "DISABLE_PROMPT_CACHING"},
+    )
+    record = _launch(
+        "claude",
+        program,
+        tmp_path,
+        pass_env=("DISABLE_PROMPT_CACHING",),
+        prompt_caching=False,
+    )
+    assert record.ok, record.error_message
+    assert json.loads(record.reply or "")["disable_cache"] == "1"
+
+    override = _launch(
+        "claude",
+        program,
+        tmp_path,
+        pass_env=("DISABLE_PROMPT_CACHING",),
+        prompt_caching=False,
+        extra_env={"DISABLE_PROMPT_CACHING": "0"},
+    )
+    assert override.ok, override.error_message
+    assert json.loads(override.reply or "")["disable_cache"] == "0"
+
+
+def test_private_box_dir_retries_collisions_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scratch = tmp_path / "shared"
+    scratch.mkdir(mode=0o755)
+    before_mode = stat.S_IMODE(scratch.stat().st_mode)
+    calls: list[Path] = []
+    real_make = _sandbox_windows._make_private_dir
+
+    def flaky_make(path: Path) -> None:
+        calls.append(path)
+        if len(calls) == 1:
+            raise FileExistsError(path)
+        real_make(path)
+
+    monkeypatch.setattr(_sandbox_windows, "_make_private_dir", flaky_make)
+    with _sandbox_windows._private_box_dir(scratch) as box:
+        assert len(calls) == 2
+        assert box == calls[1]
+        assert stat.S_IMODE(box.stat().st_mode) == 0o700
+        locked = box / "locked.txt"
+        locked.write_text("secret", encoding="utf-8")
+        locked.chmod(0o400)
+    assert not box.exists()
+    assert stat.S_IMODE(scratch.stat().st_mode) == before_mode
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'{"error":{"code":"backend_error","message":null}}',
+        b'{"error":{"code":"backend_error","message":123}}',
+        b'{"error":{"code":"backend_error","message":{}}}',
+        b'{"error":{"code":"backend_error"}}',
+    ],
+)
+def test_mxc_non_string_error_message_does_not_crash(
+    payload: bytes,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wxc_log: Path,
+    write_exe: Callable[..., Path],
+) -> None:
+    assert _mxc.read_mxc_error(payload) == "failed"
+    program = write_exe(tmp_path / "bin" / "claude", f"#!{sys.executable}\n")
+    monkeypatch.setenv("FAKE_WXC_ERROR", payload.decode("ascii"))
+    record = _launch("claude", program, tmp_path)
+    assert record.error_kind == "sandbox_failed"

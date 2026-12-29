@@ -36,11 +36,13 @@ def env_name(name: str) -> str:
 
 
 def find_program(name: str, path: str | None = None) -> str | None:
-    """Find ``name`` on ``path``; on Windows only a real ``.exe`` in an absolute entry."""
+    """Find ``name`` by path or on ``path``; on Windows only a real ``.exe``."""
     if not IS_WINDOWS:
         return shutil.which(name, path=path)
+    if not name:
+        return None
     filename = name if name.lower().endswith(".exe") else f"{name}.exe"
-    if os.path.isabs(filename):
+    if os.path.dirname(filename):
         return filename if os.path.isfile(filename) else None
     for entry in (host_path() if path is None else path).split(os.pathsep):
         candidate = os.path.join(entry.strip('"'), filename)
