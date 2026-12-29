@@ -271,7 +271,8 @@ def test_replay_session_clears_read_prunes_deleted_and_returns_live_catalog(
     _write(local, L1, "Local v1.", "Local body 1.")
 
     record_injected(state, "s-compact", [L1, S2, S1])
-    read_item(synced, local, S1, session="s-compact", state_dir=state)
+    for item_id in (L1, S2, S1):
+        read_item(synced, local, item_id, session="s-compact", state_dir=state)
 
     _write(synced, S1, "Synced v2.", "Body 1 updated.")
     p_s2.unlink()
@@ -328,7 +329,8 @@ def test_replay_session_rejects_unavailable_referenced_pool_and_allows_unreferen
     assert set(preserved.injected) == {S1, L1}
 
     local_only_session = "s-local-only"
-    record_injected(state, local_only_session, [L1])
+    record_injected(state, local_only_session, [S1, L1])
+    read_item(None, local, L1, session=local_only_session, state_dir=state)
     local_plan = replay_session(
         synced, local, session=local_only_session, state_dir=state
     )

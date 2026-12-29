@@ -26,6 +26,7 @@ from agentkit.memory import (
     load_session_context,
     mint_repo_source,
     read_item,
+    replay_session,
 )
 from agentkit.memory._extract_io import (
     _load_delivered_catalog_lines,
@@ -160,6 +161,15 @@ def test_proactively_read_items_visible_to_extractor_and_valid_for_revises(
     )
     assert ids_both == frozenset({injected_only_id, read_only_id})
     assert len(lines_both) == 2
+
+    # The forced extraction after a compaction still covers the cards that the replay drops.
+    replay_session(synced, local, session="sess-both", state_dir=state)
+    assert load_session_context("sess-both", state_dir=state).injected == (
+        read_only_id,
+    )
+    assert (lines_both, ids_both) == _load_delivered_catalog_lines(
+        StoreLayout(synced=synced, local=local), session="sess-both", state_dir=state
+    )
 
 
 def test_delivered_catalog_dedups_orders_and_prioritizes_read_items_under_cap(

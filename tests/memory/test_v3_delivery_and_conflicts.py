@@ -341,7 +341,7 @@ def test_12_round_resurfacing_and_read_suppression(
     snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
     lh1 = snap.items[s1].line_hash
 
-    injected = {s1: {"round": 1, "line_hash": lh1, "grade": 2}, s2: {}}
+    injected = {s1: {"round": 1, "line_hash": lh1}, s2: {}}
     read_map = {s2: {"sha256": r2, "read_seq": 1}}
 
     p11 = plan_delivery(

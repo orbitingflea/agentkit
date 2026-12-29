@@ -1,4 +1,4 @@
-"""v3 session lifecycle: `PromptSubmit` freshness and 3-tier `PostCompact` replay."""
+"""v3 session lifecycle: `PromptSubmit` freshness and `PostCompact` replay."""
 
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def check_read_freshness(
             entry = _load_entry(path, pool, warnings)
             if entry is None:
                 continue
-            if entry.revision.sha256 != state.read[item_id]["sha256"]:
+            if state.read[item_id]["sha256"] not in ("", entry.revision.sha256):
                 updated_read.append(entry)
 
         freshness = ReadFreshness(
@@ -115,8 +115,9 @@ def check_read_freshness(
                 ],
             )
 
+        # An empty hash stops a second notice but keeps the card in the next replay.
         for entry in freshness.updated_read:
-            state.read.pop(entry.id, None)
+            state.read[entry.id]["sha256"] = ""
         for old_id, _ in freshness.redirected_read:
             state.read.pop(old_id, None)
             state.injected.pop(old_id, None)
@@ -164,9 +165,11 @@ def replay_session(
     target: SessionTarget | None = None,
     host_config: Path | None = None,
 ) -> ReplayPlan:
-    """Run 3-tier conflict-aware `PostCompact` replay and update session state.
+    """Replay the cards that the session read since the last replay, and update its state.
 
-    The replay shows the cards of all unsent posts and removes these posts from the plan.
+    A card that was shown but not read leaves the injected list, so the selector can pick
+    it again. The replay also shows the cards of all unsent posts, because the session has
+    not seen them, and removes these posts from the plan.
     Cards that do not fit in one hook reply become the new unsent posts. Raises
     `ValidationError` without mutating session state if a configured pool referenced by
     the session is unavailable.
@@ -187,11 +190,10 @@ def replay_session(
         if resolved_target is not None:
             state.target = resolved_target
         unsent = state.delivery.posts if state.delivery is not None else []
-        raw_ids: list[str] = [
-            *state.read,
-            *state.injected,
-            *(item["id"] for post in unsent for item in post.items),
-        ]
+        unsent_grades = {
+            item["id"]: item["grade"] for post in unsent for item in post.items
+        }
+        raw_ids = [*state.read, *unsent_grades]
         if not raw_ids:
             if unsent:
                 settle_posts(state, state_dir, unsent)
@@ -222,8 +224,8 @@ def replay_session(
         plan = plan_replay(
             snapshot,
             session_id=session,
-            injected=state.injected,
             read_map=state.read,
+            unsent=unsent_grades,
             host_config=host_config,
         )
         state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)

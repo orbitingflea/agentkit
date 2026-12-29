@@ -150,8 +150,6 @@ def _chunk_units(
 def _extract_delivered(
     fitted: Sequence[_RankedUnit],
     items: Mapping[str, SnapshotItem],
-    *,
-    grade_override: Mapping[str, tuple[int, int]] | None = None,
 ) -> tuple[tuple[DeliveredItemMeta, ...], dict[str, str]]:
     out: list[DeliveredItemMeta] = []
     seen: set[str] = set()
@@ -163,14 +161,9 @@ def _extract_delivered(
             for mid in u.conflict_group.member_ids:
                 if mid in items and mid not in seen:
                     seen.add(mid)
-                    g = (
-                        grade_override[mid][0]
-                        if grade_override and mid in grade_override
-                        else u.grade
-                    )
                     out.append(
                         DeliveredItemMeta(
-                            id=mid, line_hash=items[mid].line_hash, grade=g
+                            id=mid, line_hash=items[mid].line_hash, grade=u.grade
                         )
                     )
         elif u.item is not None and u.item.id not in seen:

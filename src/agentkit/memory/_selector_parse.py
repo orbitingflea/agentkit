@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
-
-from agentkit.memory._session_state import _clamp_grade
 
 _MAX_MATCHED_CHANNELS = 2
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
@@ -20,6 +19,16 @@ class RootReply:
 
     channels: dict[str, int]
     picks: dict[str, int]
+
+
+def _clamp_grade(value: object) -> int:
+    if isinstance(value, bool):
+        return 2
+    if isinstance(value, int):
+        return max(1, min(3, value))
+    if isinstance(value, float) and math.isfinite(value):
+        return max(1, min(3, round(value)))
+    return 2
 
 
 def _graded_names(

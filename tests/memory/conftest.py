@@ -149,7 +149,6 @@ def record_injected(
                 state.injected[item_id] = {
                     "round": state.round,
                     "line_hash": "",
-                    "grade": 2,
                     "seq": _next_injected_seq(state.injected),
                 }
                 newly_added.append(item_id)
