@@ -312,6 +312,97 @@ def test_cas_and_crash_replay_at_every_step_plus_external_mutation_guard(
         recover_pending_tx(state, Pool.SYNCED)
 
 
+def test_journal_recovery_fsyncs_parent_dirs_for_skipped_ops_before_unlink(
+    tmp_path: Path,
+) -> None:
+    synced = tmp_path / "synced"
+    state = tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    src = "session:s1@a1b2c3d4#L1-L2#sha:0123456789ab"
+    s1 = "s-03k9ma10001"
+    s2 = "s-03k9ma10002"
+    raw1 = format_item(
+        s1, "k1", "S1.", [src], "Body 1.", as_of="2026-12-13", recorded_at=TS
+    ).encode("utf-8")
+    raw2 = format_item(
+        s2, "k2", "S2.", [src], "Body 2.", as_of="2026-12-13", recorded_at=TS
+    ).encode("utf-8")
+    put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(rel_path=f"v3/items/{s1}.md", content=raw1, create_only=True),
+    )
+
+    class _SimulatedCrash(RuntimeError):
+        pass
+
+    real_fsync_dir = _journal.fsync_dir
+    items_dir = (synced / "v3" / "items").resolve()
+    cpath = committed_tx_path(state, Pool.SYNCED)
+    tx_dir = cpath.parent.resolve()
+    state_root = tx_dir.parent.resolve()
+
+    # 1. Crash after target.unlink() and before fsync_dir(target.parent).
+    def _crash_on_items_fsync(directory: str | Path) -> None:
+        if Path(directory).resolve() == items_dir:
+            raise _SimulatedCrash("crash before parent dir fsync")
+        real_fsync_dir(directory)
+
+    with pytest.raises(_SimulatedCrash), pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_journal, "fsync_dir", _crash_on_items_fsync)
+        put(
+            Pool.SYNCED,
+            synced,
+            state,
+            FileOp(rel_path=f"v3/items/{s1}.md", content=None),
+        )
+    assert not (synced / "v3" / "items" / f"{s1}.md").exists()
+    assert cpath.is_file()
+
+    # Recovery sees s1 already absent (skipped) yet still fsyncs v3/items before journal unlink.
+    events: list[tuple[Path, bool]] = []
+
+    def _spy_fsync_dir(directory: str | Path) -> None:
+        events.append((Path(directory).resolve(), cpath.exists()))
+        real_fsync_dir(directory)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_journal, "fsync_dir", _spy_fsync_dir)
+        assert recover_pending_tx(state, Pool.SYNCED) is True
+    assert not cpath.exists()
+    assert events == [
+        (state_root, True),
+        (tx_dir, True),
+        (items_dir, True),
+        (tx_dir, False),
+    ]
+
+    # 2. Crash after os.link makes the write visible and before fsync_dir(target.parent).
+    with pytest.raises(_SimulatedCrash), pytest.MonkeyPatch.context() as mp:
+        mp.setattr("agentkit._slots.fsync_dir", _crash_on_items_fsync)
+        put(
+            Pool.SYNCED,
+            synced,
+            state,
+            FileOp(rel_path=f"v3/items/{s2}.md", content=raw2, create_only=True),
+        )
+    assert (synced / "v3" / "items" / f"{s2}.md").read_bytes() == raw2
+    assert cpath.is_file()
+
+    events.clear()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_journal, "fsync_dir", _spy_fsync_dir)
+        assert recover_pending_tx(state, Pool.SYNCED) is True
+    assert not cpath.exists()
+    assert events == [
+        (state_root, True),
+        (tx_dir, True),
+        (items_dir, True),
+        (tx_dir, False),
+    ]
+
+
 def test_r1_durable_trailers_across_concurrent_publishes_and_r7_push_pause(
     tmp_path: Path,
 ) -> None:
