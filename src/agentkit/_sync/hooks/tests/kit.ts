@@ -54,9 +54,10 @@ const makeTempDir = (prefix: string): string => {
     ...(process.env.ProgramData ? [process.env.ProgramData] : []),
   ];
   for (const dir of candidates) {
-    if (/\s/.test(dir)) continue;
     try {
-      return NodeFS.mkdtempSync(NodePath.join(dir, prefix));
+      const resolved = NodeFS.realpathSync.native(dir);
+      if (/\s/.test(resolved)) continue;
+      return NodeFS.mkdtempSync(NodePath.join(resolved, prefix));
     } catch {
     }
   }
@@ -79,7 +80,7 @@ export const useTempFolder = (
     }
   });
   return (prefix) => {
-    const folder = NodeFS.realpathSync(makeTempDir(prefix));
+    const folder = NodeFS.realpathSync.native(makeTempDir(prefix));
     folders.push(folder);
     return folder;
   };

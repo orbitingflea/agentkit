@@ -1,5 +1,5 @@
 import type { InspectReport } from "../hooks/inspect.ts";
-import { errorText, isObject, onWindows, realPath, realPathOrNull } from "../hooks/shapes.ts";
+import { errorText, isNoEntry, isObject, onWindows, realPath, realPathOrNull } from "../hooks/shapes.ts";
 import { findingAt, lstatOrNull, type Planned } from "./findings.ts";
 
 const NodeFS = process.getBuiltinModule("node:fs");
@@ -42,50 +42,108 @@ export const expandSourcePath = (
   return expanded;
 };
 
-const isManagedAlias = (resolved: string, real: string, home: string): boolean => {
+interface ManagedTargets {
+  readonly agentsDir: string | null;
+  readonly agentkitDir: string | null;
+  readonly agentsSkills: string | null;
+  readonly agentsFile: string | null;
+  readonly agentkitHooks: string | null;
+}
+
+const managedTargets = (home: string): ManagedTargets => ({
+  agentsDir: realPathOrNull(NodePath.join(home, ".agents")),
+  agentkitDir: realPathOrNull(NodePath.join(home, ".agentkit")),
+  agentsSkills: realPathOrNull(NodePath.join(home, ".agents", "skills")),
+  agentsFile: realPathOrNull(NodePath.join(home, ".agents", "AGENTS.md")),
+  agentkitHooks: realPathOrNull(NodePath.join(home, ".agentkit", "hooks")),
+});
+
+const isManagedAlias = (resolved: string, real: string, managed: ManagedTargets): boolean => {
   const pairs: ReadonlyArray<readonly [string | null, string | null]> = [
-    [real, realPathOrNull(NodePath.join(home, ".agents"))],
-    [real, realPathOrNull(NodePath.join(home, ".agentkit"))],
-    [realPathOrNull(NodePath.join(resolved, "skills")), realPathOrNull(NodePath.join(home, ".agents", "skills"))],
-    [realPathOrNull(NodePath.join(resolved, "AGENTS.md")), realPathOrNull(NodePath.join(home, ".agents", "AGENTS.md"))],
-    [realPathOrNull(NodePath.join(resolved, "hooks")), realPathOrNull(NodePath.join(home, ".agentkit", "hooks"))],
+    [real, managed.agentsDir],
+    [real, managed.agentkitDir],
+    [realPathOrNull(NodePath.join(resolved, "skills")), managed.agentsSkills],
+    [realPathOrNull(NodePath.join(resolved, "AGENTS.md")), managed.agentsFile],
+    [realPathOrNull(NodePath.join(resolved, "hooks")), managed.agentkitHooks],
   ];
   return pairs.some(([candidate, target]) => target !== null && candidate === target);
 };
 
-const sourceFolder = (source: unknown, home: string): string => {
-  const path = expandSourcePath(source, home);
-  const real = realPath(path);
-  if (!NodeFS.statSync(real).isDirectory()) throw new Error(`source ${path} is not a folder`);
-  if (isManagedAlias(path, real, home)) {
-    throw new Error("source must not be or point into ~/.agents or ~/.agentkit");
-  }
-  return real;
-};
-
 /** Reads the sources of a host without the hook runner, which Windows does not have. */
-export const readHostSources = (home: string, path: string): HostSources => {
-  const sources = new Set<string>();
+export const readHostSources = (home: string, file: string): HostSources => {
+  const sources: Array<string> = [];
+  const seen = new Map<string, string>();
   const problems: Array<{ readonly path: string; readonly text: string }> = [];
-  const attempt = (step: () => void): void => {
-    try {
-      step();
-    } catch (cause) {
-      problems.push({ path, text: errorText(cause) });
+  let rawSources: ReadonlyArray<unknown> = [];
+  try {
+    rawSources = configuredSources(file);
+  } catch (cause) {
+    problems.push({ path: file, text: errorText(cause) });
+  }
+  if (rawSources.length > 0) {
+    const managed = managedTargets(home);
+    for (const source of rawSources) {
+      if (typeof source !== "string" || source === "") {
+        problems.push({
+          path: file,
+          text: 'each entry of "sources" must be an absolute path or ~/...',
+        });
+        continue;
+      }
+      let resolved: string;
+      try {
+        resolved = expandSourcePath(source, home);
+      } catch (cause) {
+        problems.push({ path: file, text: errorText(cause) });
+        continue;
+      }
+      let real: string;
+      try {
+        real = realPath(resolved);
+        if (!NodeFS.statSync(real).isDirectory()) {
+          problems.push({ path: resolved, text: "source is not a folder" });
+          continue;
+        }
+      } catch (cause) {
+        const text = isNoEntry(cause)
+          ? "source folder does not exist"
+          : `cannot read it: ${errorText(cause)}`;
+        problems.push({ path: resolved, text });
+        continue;
+      }
+      if (isManagedAlias(resolved, real, managed)) {
+        problems.push({
+          path: resolved,
+          text: "source must not be or point into ~/.agents or ~/.agentkit",
+        });
+        continue;
+      }
+      const first = seen.get(real);
+      if (first !== undefined) {
+        problems.push({
+          path: resolved,
+          text: `duplicate source (same folder as ${first})`,
+        });
+        continue;
+      }
+      seen.set(real, resolved);
+      sources.push(real);
     }
-  };
-  attempt(() => {
-    for (const source of configuredSources(path)) {
-      attempt(() => {
-        const folder = sourceFolder(source, home);
-        if (sources.has(folder)) throw new Error(`duplicate source ${folder}`);
-        sources.add(folder);
-      });
-    }
-  });
+  }
   const assets = process.env.AGENTKIT_ASSETS_DIR;
-  if (assets) attempt(() => sources.add(realPath(NodePath.join(assets, "agent"))));
-  return { sources: [...sources], problems };
+  if (assets) {
+    const agentAssets = NodePath.join(assets, "agent");
+    try {
+      const real = realPath(agentAssets);
+      if (!seen.has(real)) {
+        seen.set(real, agentAssets);
+        sources.push(real);
+      }
+    } catch (cause) {
+      problems.push({ path: agentAssets, text: errorText(cause) });
+    }
+  }
+  return { sources, problems };
 };
 
 /** A conflict when the plan makes links and Windows refuses a trial link in the temporary folder. */
@@ -102,18 +160,20 @@ export const symlinkConflicts = (planned: ReadonlyArray<Planned>): ReadonlyArray
     const text = `cannot check symbolic link support in the temporary folder: ${errorText(cause)}`;
     return [findingAt("conflict", { kind: null, agent: null, path: tempDir }, text)];
   }
+  const conflicts: Array<Planned> = [];
   try {
     NodeFS.symlinkSync("target", NodePath.join(folder, "link"), "file");
-    return [];
   } catch (cause) {
     const text =
       "Windows refuses to create symbolic links; turn on Developer Mode " +
       `(run: start ms-settings:developers) and try again: ${errorText(cause)}`;
-    return [findingAt("conflict", { kind: null, agent: null, path: null }, text)];
-  } finally {
-    try {
-      NodeFS.rmSync(folder, { recursive: true, force: true });
-    } catch {
-    }
+    conflicts.push(findingAt("conflict", { kind: null, agent: null, path: null }, text));
   }
+  try {
+    NodeFS.rmSync(folder, { recursive: true, force: true });
+  } catch (cause) {
+    const text = `cannot remove temporary link-check folder: ${errorText(cause)}`;
+    conflicts.push(findingAt("conflict", { kind: null, agent: null, path: folder }, text));
+  }
+  return conflicts;
 };
