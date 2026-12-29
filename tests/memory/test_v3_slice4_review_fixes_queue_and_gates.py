@@ -264,9 +264,22 @@ def test_i05_i25_i34_redirect_gate_partial_split_and_malformed_row(
         )
 
     (synced / "v3" / "items" / f"{id_s3}.md").unlink()
-    rlog2 = tmp_path / "receipts2.jsonl"
+    rlog_surviving = tmp_path / "receipts_surviving.jsonl"
     show_source(
-        synced, local, id_l1, repo_root=code, receipt_log=rlog2, state_dir=state
+        synced,
+        local,
+        id_l1,
+        repo_root=code,
+        receipt_log=rlog_surviving,
+        state_dir=state,
+    )
+    show_source(
+        synced,
+        local,
+        id_s2,
+        repo_root=code,
+        receipt_log=rlog_surviving,
+        state_dir=state,
     )
     with pytest.raises(GateError, match=id_s1):
         put(
@@ -275,10 +288,12 @@ def test_i05_i25_i34_redirect_gate_partial_split_and_malformed_row(
             state,
             FileOp(rel_path="v3/conflicts.json", content=b"[]\n"),
             synced_root=synced,
-            receipt_log=rlog2,
+            receipt_log=rlog_surviving,
         )
+
+    rlog2 = tmp_path / "receipts2.jsonl"
     show_source(
-        synced, local, id_s2, repo_root=code, receipt_log=rlog2, state_dir=state
+        synced, local, id_l1, repo_root=code, receipt_log=rlog2, state_dir=state
     )
     with pytest.raises(GateError, match=id_s1):
         put(

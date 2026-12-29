@@ -341,6 +341,7 @@ def test_journal_recovery_fsyncs_parent_dirs_for_skipped_ops_before_unlink(
     items_dir = (synced / "v3" / "items").resolve()
     cpath = committed_tx_path(state, Pool.SYNCED)
     tx_dir = cpath.parent.resolve()
+    state_root = tx_dir.parent.resolve()
 
     # 1. Crash after target.unlink() and before fsync_dir(target.parent).
     def _crash_on_items_fsync(directory: str | Path) -> None:
@@ -371,30 +372,15 @@ def test_journal_recovery_fsyncs_parent_dirs_for_skipped_ops_before_unlink(
         assert recover_pending_tx(state, Pool.SYNCED) is True
     assert not cpath.exists()
     assert events == [
+        (state_root, True),
         (tx_dir, True),
         (items_dir, True),
         (tx_dir, False),
     ]
 
-    # 2. Crash after write becomes visible and before fsync_dir(target.parent).
-    real_atomic_write = _journal.atomic_write_bytes
-
-    def _write_then_crash_before_dir_sync(
-        path: Path,
-        data: bytes,
-        *,
-        tmp_dir: Path | None = None,
-        mode: int = 0o600,
-        create_only: bool = False,
-    ) -> None:
-        real_atomic_write(
-            path, data, tmp_dir=tmp_dir, mode=mode, create_only=create_only
-        )
-        if path.parent.resolve() == items_dir:
-            raise _SimulatedCrash("crash after replace before parent dir fsync")
-
+    # 2. Crash after os.link makes the write visible and before fsync_dir(target.parent).
     with pytest.raises(_SimulatedCrash), pytest.MonkeyPatch.context() as mp:
-        mp.setattr(_journal, "atomic_write_bytes", _write_then_crash_before_dir_sync)
+        mp.setattr("agentkit._slots.fsync_dir", _crash_on_items_fsync)
         put(
             Pool.SYNCED,
             synced,
@@ -410,6 +396,7 @@ def test_journal_recovery_fsyncs_parent_dirs_for_skipped_ops_before_unlink(
         assert recover_pending_tx(state, Pool.SYNCED) is True
     assert not cpath.exists()
     assert events == [
+        (state_root, True),
         (tx_dir, True),
         (items_dir, True),
         (tx_dir, False),
