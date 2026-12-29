@@ -314,9 +314,14 @@ def _to_fnmatch(token: str) -> str | None:
             if neg:
                 i += 1
             body: list[str] = []
-            while i < n and (not body or token[i] != "]"):
+            trailing_dash = False
+            while i < n and (not (body or trailing_dash) or token[i] != "]"):
                 if token[i] == "\\" and i + 1 < n:
-                    body.append(token[i + 1])
+                    nxt = token[i + 1]
+                    if nxt == "-":
+                        trailing_dash = True
+                    else:
+                        body.append(nxt)
                     i += 2
                 else:
                     body.append(token[i])
@@ -326,8 +331,16 @@ def _to_fnmatch(token: str) -> str | None:
             i += 1
             if "]" in body[1:]:
                 body = ["]", *(c for c in body if c != "]")]
-            if not neg and body[0] == "!":
-                body = [*body[1:], "!"]
+            if not neg and body and body[0] == "!":
+                if len(body) >= 3 and body[1] == "-":
+                    body = [body[2], *body]
+                elif len(body) > 1:
+                    body = [*body[1:], "!"]
+                elif trailing_dash:
+                    body = ["-", "!"]
+                    trailing_dash = False
+            if trailing_dash:
+                body.append("-")
             if not neg and body == ["!"]:
                 out.append("!")
             else:

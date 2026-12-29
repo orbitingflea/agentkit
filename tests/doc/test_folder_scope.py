@@ -130,12 +130,16 @@ def test_resolve_repo_folder_git_glob_negation_and_escapes(tmp_path: Path) -> No
         "docs/^a",
         "docs/ba",
         "docs/!",
+        "docs/5",
         "docs/a",
         "docs/b",
+        "docs/-",
         "docs/[a]",
         "docs/a b",
         "docs/ab",
         "docs/a[b",
+        "docs/draft2025",
+        "docs/draft-2025",
     ):
         (repo_dir / rel).mkdir(parents=True)
 
@@ -144,6 +148,9 @@ def test_resolve_repo_folder_git_glob_negation_and_escapes(tmp_path: Path) -> No
         (("docs/[^a]en/**",), ("docs/gen",), ("docs/aen",)),
         ((r"docs/[\^]a/**",), ("docs/^a",), ("docs/ba",)),
         ((r"docs/[\!a]/**",), ("docs/!", "docs/a"), ("docs/b",)),
+        ((r"docs/[\!-9]/**",), ("docs/!", "docs/5"), ("docs/a",)),
+        ((r"docs/draft[ \-_]*/**",), ("docs/draft-2025",), ("docs/draft2025",)),
+        ((r"docs/[a\-z]/**",), ("docs/a", "docs/-"), ("docs/b",)),
         ((r"docs/\[a\]/**",), ("docs/[a]",), ("docs/a",)),
         ((r"docs/a\ b/**",), ("docs/a b",), ("docs/ab",)),
         (("docs/a[b/**",), (), ("docs/a[b",)),
