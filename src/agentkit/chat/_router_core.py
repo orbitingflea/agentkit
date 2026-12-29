@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import logging
 import os
 import shutil
@@ -63,9 +64,11 @@ class DeliveryCore:
         if not program:
             raise RuntimeError(f"{PROGRAM} is not installed")
         self._read_log, self._save, self._lock = read_log, save, threading.Lock()
-        self._log_wire: BoundedDict[str, tuple[weakref.ref[ThreadLog], bytes]] = (
+        self._wire_by_tid: BoundedDict[str, tuple[weakref.ref[ThreadLog], int]] = (
             BoundedDict(128)
         )
+        self._wire_bytes: dict[int, bytes] = {}
+        self._wire_seq = itertools.count()
         # An own process group keeps Ctrl-C from ending the program before `close`.
         self._proc = subprocess.Popen(
             [program], stdin=subprocess.PIPE, stdout=subprocess.PIPE, process_group=0
@@ -101,7 +104,9 @@ class DeliveryCore:
                         logger.warning("Skipping unreadable log %s: %s", reply[1], exc)
                         found, error = None, exc if strict else error
                     if found is None:
-                        self._log_wire.pop(reply[1], None)
+                        old = self._wire_by_tid.pop(reply[1], None)
+                        if old is not None:
+                            self._wire_bytes.pop(old[1], None)
                         self._say(("gone",))
                         continue
                     if logs is not None:
@@ -127,11 +132,20 @@ class DeliveryCore:
         return reply[1:]
 
     def _encode_log(self, tid: str, log: ThreadLog) -> bytes:
-        hit = self._log_wire.get(tid)
-        if hit is not None and hit[0]() is log:
-            return hit[1]
+        hit = self._wire_by_tid.get(tid)
+        if (
+            hit is not None
+            and hit[0]() is log
+            and (wire := self._wire_bytes.get(hit[1])) is not None
+        ):
+            return wire
         wire = ("\t".join(map(_text, _log_fields(log))) + "\n").encode()
-        self._log_wire[tid] = (weakref.ref(log), wire)
+        if (old := self._wire_by_tid.get(tid)) is not None:
+            self._wire_bytes.pop(old[1], None)
+        token = next(self._wire_seq)
+        self._wire_bytes[token] = wire
+        weakref.finalize(log, self._wire_bytes.pop, token, None)
+        self._wire_by_tid[tid] = (weakref.ref(log), token)
         return wire
 
     def _say(self, fields: Iterable[Field]) -> None:
@@ -153,5 +167,8 @@ class DeliveryCore:
         return [unquote(field, errors="surrogatepass") for field in fields]
 
     def close(self) -> None:
-        with self._lock, contextlib.suppress(OSError), self._proc:
-            pass
+        with self._lock:
+            self._wire_by_tid.clear()
+            self._wire_bytes.clear()
+            with contextlib.suppress(OSError), self._proc:
+                pass

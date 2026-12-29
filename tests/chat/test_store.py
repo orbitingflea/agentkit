@@ -177,14 +177,14 @@ def test_find_by_id_keeps_surviving_cache_after_dir_touch(
     assert len(store.list_all("a")) == 5
 
     opened: list[str] = []
-    real_open = open
+    real_open = Path.open
 
-    def counting_open(file: Any, *args: Any, **kwargs: Any) -> Any:
-        if str(file).endswith(".json"):
-            opened.append(Path(file).name)
-        return real_open(file, *args, **kwargs)
+    def counting_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.suffix == ".json":
+            opened.append(path.name)
+        return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr("builtins.open", counting_open)
+    monkeypatch.setattr(Path, "open", counting_open)
     touch = tmp_path / "a" / "threads" / ".touch"
     touch.write_text("x")
     touch.unlink()
