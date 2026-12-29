@@ -98,25 +98,41 @@ describe("sync and check with the platform set to Windows", () => {
   });
 
   it("refuse every invalid source in the config file", () => {
-    const { home } = makeSourcedHome(tempFolder);
+    const { home, srcA } = makeSourcedHome(tempFolder);
     const config = NodePath.join(home, ".agentkit", "config.json");
-    const texts = (value: string): ReadonlyArray<string> => {
+    const regularFile = NodePath.join(home, "not-a-dir.txt");
+    writeFile(regularFile, "x\n");
+    const aliasSrc = NodePath.join(home, "alias-src");
+    NodeFS.symlinkSync(srcA, aliasSrc, "dir");
+    const conflictsOf = (value: string) => {
       writeFile(config, value);
       const result = SyncConfig(GLOBAL, home);
-      return "conflicts" in result ? result.conflicts.map((conflict) => conflict.text) : [];
+      return "conflicts" in result
+        ? result.conflicts.map(({ path, text }) => ({ path, text }))
+        : [];
     };
 
-    expect(texts("{")).toEqual([expect.stringContaining("JSON")]);
-    expect(texts('{"sources": "~/a"}')).toEqual(['"sources" must be a list of folder paths']);
-    expect(texts('{"sources": ["relative", 3, "~/missing"]}')).toEqual([
-      'source "relative" must be an absolute path or ~/...',
-      "source 3 must be an absolute path or ~/...",
-      expect.stringContaining(NodePath.join(home, "missing")),
+    expect(conflictsOf("{")).toEqual([{ path: config, text: expect.stringContaining("JSON") }]);
+    expect(conflictsOf('{"sources": "~/a"}')).toEqual([
+      { path: config, text: '"sources" must be a list of folder paths' },
     ]);
-    expect(texts('{"sources": null}')).toEqual(['"sources" must be a list of folder paths']);
-    expect(texts('{"sources": ["~", "~/", "~/.agentkit"]}')).toEqual([
-      `duplicate source ${home}`,
-      "source must not be or point into ~/.agents or ~/.agentkit",
+    expect(conflictsOf(JSON.stringify({ sources: ["", "relative", 3, "~/missing", regularFile] }))).toEqual([
+      { path: config, text: 'each entry of "sources" must be an absolute path or ~/...' },
+      { path: config, text: 'source "relative" must be an absolute path or ~/...' },
+      { path: config, text: 'each entry of "sources" must be an absolute path or ~/...' },
+      { path: NodePath.join(home, "missing"), text: "source folder does not exist" },
+      { path: regularFile, text: "source is not a folder" },
+    ]);
+    expect(conflictsOf('{"sources": null}')).toEqual([
+      { path: config, text: '"sources" must be a list of folder paths' },
+    ]);
+    expect(conflictsOf(JSON.stringify({ sources: ["~", "~/", "~/.agentkit", srcA, aliasSrc] }))).toEqual([
+      { path: home, text: `duplicate source (same folder as ${home})` },
+      {
+        path: NodePath.join(home, ".agentkit"),
+        text: "source must not be or point into ~/.agents or ~/.agentkit",
+      },
+      { path: aliasSrc, text: `duplicate source (same folder as ${srcA})` },
     ]);
     NodeFS.rmSync(config);
     NodeFS.symlinkSync("missing.json", config);
@@ -230,10 +246,12 @@ describe("sync and check with the platform set to Windows", () => {
     writeFile(config, JSON.stringify({ sources: [aliasSkills, aliasAgents, aliasHooks] }));
 
     const result = SyncConfig(GLOBAL, home);
-    expect("conflicts" in result ? result.conflicts.map((conflict) => conflict.text) : []).toEqual([
-      "source must not be or point into ~/.agents or ~/.agentkit",
-      "source must not be or point into ~/.agents or ~/.agentkit",
-      "source must not be or point into ~/.agents or ~/.agentkit",
+    expect(
+      "conflicts" in result ? result.conflicts.map(({ path, text }) => ({ path, text })) : [],
+    ).toEqual([
+      { path: aliasSkills, text: "source must not be or point into ~/.agents or ~/.agentkit" },
+      { path: aliasAgents, text: "source must not be or point into ~/.agents or ~/.agentkit" },
+      { path: aliasHooks, text: "source must not be or point into ~/.agents or ~/.agentkit" },
     ]);
   });
 
@@ -259,6 +277,79 @@ describe("sync and check with the platform set to Windows", () => {
     const created = tempFolder("agentkit-inside-tmpdir-");
 
     expect(NodePath.dirname(created)).toBe(customTemp);
+  });
+
+  it("report a conflict when removing the link-check temporary folder fails", () => {
+    const { sync, check, tree } = makeHome(tempFolder);
+    const before = tree(true);
+    const realRmSync = NodeFS.rmSync;
+    const leftover: Array<string> = [];
+    vi.spyOn(NodeFS, "rmSync").mockImplementation((target, options) => {
+      const targetPath = String(target);
+      if (NodePath.basename(targetPath).startsWith("agentkit-link-")) {
+        leftover.push(targetPath);
+        throw Object.assign(new Error("EBUSY: resource busy or locked, rm"), { code: "EBUSY" });
+      }
+      realRmSync(target, options);
+    });
+
+    try {
+      const checked = check().findings.filter((finding) => finding.level === "conflict");
+      const synced = sync();
+      expect(checked).toEqual([
+        expect.objectContaining({
+          path: leftover[0],
+          text: expect.stringContaining("EBUSY"),
+        }),
+      ]);
+      expect(synced).toEqual({
+        conflicts: [
+          expect.objectContaining({
+            path: leftover[1],
+            text: expect.stringContaining("EBUSY"),
+          }),
+        ],
+      });
+      expect(tree(true)).toEqual(before);
+
+      refuseLinks();
+      const both = sync();
+      expect("conflicts" in both ? both.conflicts : []).toEqual([
+        expect.objectContaining({ path: null, text: expect.stringContaining("Developer Mode") }),
+        expect.objectContaining({ path: leftover[2], text: expect.stringContaining("EBUSY") }),
+      ]);
+    } finally {
+      for (const dir of leftover) realRmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("avoid spaces when Windows os.tmpdir() is a link or short path resolving to a spaced folder", () => {
+    const root = tempFolder("agentkit-win-link-space-");
+    const spacedTmp = NodePath.join(root, "John Doe", "Temp");
+    const linkTmp = NodePath.join(root, "tmp-link");
+    const shortTmp = NodePath.join(root, "JOHNDO~1", "Temp");
+    const sysRoot = NodePath.join(root, "Windows");
+    const sysTemp = NodePath.join(sysRoot, "Temp");
+    NodeFS.mkdirSync(spacedTmp, { recursive: true });
+    NodeFS.mkdirSync(shortTmp, { recursive: true });
+    NodeFS.mkdirSync(sysTemp, { recursive: true });
+    NodeFS.symlinkSync(spacedTmp, linkTmp, "dir");
+    vi.stubEnv("SystemRoot", sysRoot);
+
+    vi.spyOn(NodeOS, "tmpdir").mockReturnValue(linkTmp);
+    const fromLink = tempFolder("agentkit-nospace-link-");
+    expect(NodePath.dirname(fromLink)).toBe(sysTemp);
+    expect(/\s/.test(fromLink)).toBe(false);
+
+    vi.spyOn(NodeOS, "tmpdir").mockReturnValue(shortTmp);
+    const realNative = NodeFS.realpathSync.native;
+    vi.spyOn(NodeFS.realpathSync, "native").mockImplementation(((p: Parameters<typeof realNative>[0], o?: Parameters<typeof realNative>[1]) => {
+      if (String(p) === shortTmp) return spacedTmp;
+      return realNative(p, o as never);
+    }) as typeof realNative);
+    const fromShort = tempFolder("agentkit-nospace-short-");
+    expect(NodePath.dirname(fromShort)).toBe(sysTemp);
+    expect(/\s/.test(fromShort)).toBe(false);
   });
 
   it("avoid spaces in Windows test temp folders when os.tmpdir() contains white space", () => {
