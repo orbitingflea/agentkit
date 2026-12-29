@@ -43,12 +43,6 @@ def has_status_prefix(name: str) -> bool:
     return strip_status_prefix(name) != name
 
 
-def is_thread_in(channel: Any, place: Place) -> bool:
-    ok_t = type_value(getattr(channel, "type", None)) in THREAD_CHANNEL_TYPES
-    gid = getattr(getattr(channel, "guild", None), "id", None)
-    return ok_t and gid == place[0] and getattr(channel, "parent_id", None) == place[1]
-
-
 class DiscordCodec:
     """Discord `NameCodec`: 100-char limit, idempotent prefixes, exact base match."""
 
@@ -254,7 +248,11 @@ class DiscordPort:
         except Exception as exc:
             logger.debug("Discord read failed for thread %s", key, exc_info=True)
             return self._exc(key, exc, False)
-        ok_p = place is None or is_thread_in(ch, place)
+        ok_p = place is None or (
+            type_value(getattr(ch, "type", None)) in THREAD_CHANNEL_TYPES
+            and getattr(getattr(ch, "guild", None), "id", None) == place[0]
+            and getattr(ch, "parent_id", None) == place[1]
+        )
         arch = bool(getattr(ch, "archived", False))
         return self._finish(key, ok_p, getattr(ch, "name", ""), arch, ch)
 

@@ -95,6 +95,10 @@ class NameSync:
         with self._lock:
             return set(self._entries)
 
+    def has_entry(self, key: str) -> bool:
+        with self._lock:
+            return key in self._entries
+
     def wants(self, key: str) -> bool:
         with self._lock:
             return (e := self._entries.get(key)) is not None and e.st.badge is not None

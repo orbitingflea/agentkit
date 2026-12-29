@@ -18,6 +18,7 @@ from agentkit.chat._app import (
     install_signals,
     open_t3_stack,
     start_autotitle,
+    start_logging,
 )
 from agentkit.chat._app_config import (
     load_object,
@@ -93,6 +94,7 @@ def load_config(path: str | Path) -> WebConfig:
 
 def run(argv: Sequence[str] | None = None) -> int:
     """Run the `agentkit chat web` server until SIGINT or SIGTERM."""
+    start_logging()
     parser = argparse.ArgumentParser(
         prog="agentkit chat web",
         description="Serve agentkit chat threads over local HTTP/SSE for T3 Code sessions.",

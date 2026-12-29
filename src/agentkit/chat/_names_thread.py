@@ -45,10 +45,6 @@ class NameState:
     sleep_until: float = 0.0
     patch_backoff: int = 0
 
-    @classmethod
-    def initial(cls, reconcile: bool = False, now: float = -math.inf) -> NameState:
-        return cls(badge="", badge_since=now) if reconcile else cls()
-
     def _wake(self) -> tuple[NameState, bool]:
         p, g = None if self.park == "forbidden" else self.park, self.write_gen + 1
         s = replace(self, need_write=True, write_gen=g, park=p, sleep_until=0.0)

@@ -111,10 +111,8 @@ class DiscordAdapter:
         self._ready = ReadySync(s, self._index, self._names, self._bridge, self._ingest)
         self._drained = False
 
-    async def _adopt_rename(
-        self, key: str, base: str, keep_shown: Sequence[str] = ()
-    ) -> None:
-        await self._ingest.adopt_rename(key, base, keep_shown)
+    async def _adopt_rename(self, key: str, base: str) -> None:
+        await self._ingest.adopt_rename(key, base)
 
     def _submit(
         self,

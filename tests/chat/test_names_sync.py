@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -225,15 +225,13 @@ def test_adoption_failure_never_clobbers_human(tmp_path: Path) -> None:
         fail_once = [True]
 
         class _FlakySource(FakeSource):
-            async def adopt(
-                self, key: str, base: str, *, keep_shown: Sequence[str] = ()
-            ) -> None:
+            async def adopt(self, key: str, base: str) -> None:
                 adopt_started.set()
                 await adopt_gate.wait()
                 if fail_once[0]:
                     fail_once[0] = False
                     raise OSError("transient store error")
-                await super().adopt(key, base, keep_shown=keep_shown)
+                await super().adopt(key, base)
 
         source = _FlakySource({"1": "old"})
         async with running_sync(source, port, clock, data_dir=tmp_path) as sync:

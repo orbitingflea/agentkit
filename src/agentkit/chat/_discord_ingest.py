@@ -8,7 +8,6 @@ import functools
 import logging
 import time
 from collections import deque
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -241,10 +240,9 @@ class ThreadIngest:
             ev.thread_id
         )
         creating = self._creator is not None and self._creator.is_creating(ev.parent_id)
-        eligible = (
-            self.index.is_cached_hint_eligible(proj, key)
-            or key in self._names.entry_keys()
-        )
+        eligible = self.index.is_cached_hint_eligible(
+            proj, key
+        ) or self._names.has_entry(key)
         hinted = ev.name is not None and not creating and eligible
         if hinted:
             self.index.remember_place(key, (ev.guild_id, ev.parent_id))
@@ -257,9 +255,7 @@ class ThreadIngest:
             with contextlib.suppress(BaseException):
                 fut.exception()
 
-    async def adopt_rename(
-        self, key: str, base: str, keep_shown: Sequence[str] = ()
-    ) -> None:
+    async def adopt_rename(self, key: str, base: str) -> None:
         """Apply human rename directly via `Core.adopt_title` off-queue (Spec B2)."""
         if self.stopping or not self._bridge.is_running:
             raise asyncio.CancelledError
@@ -271,7 +267,6 @@ class ThreadIngest:
             self.index.channel_project(*place),
             key,
             base,
-            shown=tuple(keep_shown),
             thread_id=self.index.thread_id_of(key),
         )
         fut = asyncio.get_running_loop().run_in_executor(None, fn)
