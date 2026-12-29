@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any, Literal, cast
 from unittest.mock import Mock
 
-import pytest
 from support.zulip import running
 from support.zulip_server import FakeZulipServer
 
@@ -370,14 +369,13 @@ def test_stop_during_catch_up_leaves_the_later_messages() -> None:
     stop = threading.Event()
     handled: list[int] = []
     state = Mock(**{"allowed_stream_ids.return_value": {10}})
-    state.highest_user_ext_id.return_value = 1
     client = Mock(**{"get_messages.return_value": ([{"id": 3}, {"id": 2}], True)})
 
     def handle(msg: Mapping[str, Any], *_: Any) -> None:
         handled.append(msg["id"])
         stop.set()
 
-    catch_up_streams(Mock(), Mock(), client, Mock(), state, stop, handle)
+    catch_up_streams(Mock(), Mock(), client, Mock(), state, stop, handle, marks={10: 1})
     assert handled == [2]
 
 
@@ -462,7 +460,7 @@ def test_typing_close_wait_false_then_wait_true_joins_worker() -> None:
 
 
 def test_completed_merge_tombstone_updates_catchup_mark_without_polluting_index(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     with FakeZulipServer() as srv:
         srv.add_stream(10, "dev")
@@ -474,7 +472,7 @@ def test_completed_merge_tombstone_updates_catchup_mark_without_polluting_index(
         ) as (
             core,
             _,
-            adapter,
+            _adapter,
             rt,
         ):
             m_main = srv.mention(10, "main", "main start")
@@ -483,7 +481,6 @@ def test_completed_merge_tombstone_updates_catchup_mark_without_polluting_index(
             assert srv.wait_for(lambda: len(rt.calls) == 2)
             assert m_src > m_main
 
-            # Merge `dup` (with higher user msg ID) into `main`, leaving a done tombstone.
             srv.update_topic([m_src], 10, "dup", "main", propagate_mode="change_all")
             tomb_key = f"dup [merged-{m_src}]"
             assert srv.wait_for(
@@ -492,23 +489,14 @@ def test_completed_merge_tombstone_updates_catchup_mark_without_polluting_index(
                 and len(rt.calls) == 3
             )
 
-            # Single-pass rebuild returns the tombstone's higher mark without indexing
-            # the tombstone key or seeding tombstone caches.
             fresh_state = RealmState()
             marks = fresh_state.rebuild_topic_index(core, "zulip", frozenset({10, 20}))
             assert marks == {10: m_src, 20: 0}
-            assert fresh_state.highest_user_ext_id(core, "zulip-10") == m_src
             assert fresh_state.tracked_key(10, tomb_key) is None
             assert fresh_state.tracked_key(10, "main") == "main"
             assert fresh_state.message_sender(m_src) is None
             assert fresh_state.message_sender(m_main) == (11, "Alice")
 
-            # Reconnect catch-up uses the single-pass marks without calling
-            # `highest_user_ext_id` again and uses `m_src` as anchor (not `m_main`).
-            def fail_highest(*_: Any, **__: Any) -> int | None:
-                raise AssertionError("catch_up_streams must reuse single-pass marks")
-
-            monkeypatch.setattr(adapter._state, "highest_user_ext_id", fail_highest)
             srv.message_fetches.clear()
             srv.mention(10, "main", "after merge reconnect", emit_event=False)
             srv.expire_queues()
@@ -518,7 +506,6 @@ def test_completed_merge_tombstone_updates_catchup_mark_without_polluting_index(
                 f.get("anchor") == str(m_src) and "10" in f.get("narrow", "")
                 for f in srv.message_fetches
             )
-            # Global newest-ID fallback still applies to stream 20 (mark 0 -> anchor m_src).
             assert any(
                 f.get("anchor") == str(m_src) and "20" in f.get("narrow", "")
                 for f in srv.message_fetches

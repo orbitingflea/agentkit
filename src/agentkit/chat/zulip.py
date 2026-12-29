@@ -13,7 +13,7 @@ from agentkit.chat._bounded import KeyedLocks
 from agentkit.chat._outbound_text import require_text, split_message
 from agentkit.chat._router import Router
 from agentkit.chat._types import Channel, DeliveryUnknown
-from agentkit.chat._validate import require_str
+from agentkit.chat._validate import check_positive_int, require_str
 from agentkit.chat._zulip_events import RealmState
 from agentkit.chat._zulip_http import ZulipApiError, ZulipClient, ZulipTransportError
 from agentkit.chat._zulip_ingest import ZulipIngest
@@ -41,9 +41,8 @@ from agentkit.chat._zulip_settings import (
     StreamConfig,
     ZulipCredentials,
     ZulipSettings,
-    check_positive_int,
     load_zuliprc,
-    parse_stream_project,
+    parse_stream_project_id,
     stream_project,
 )
 from agentkit.chat._zulip_typing import TypingManager
@@ -190,11 +189,13 @@ class ZulipAdapter:
         ]
 
     def _require_stream(self, project: str) -> int:
-        return parse_stream_project(
-            self._settings.project,
-            self._state.allowed_stream_ids(self._settings),
-            project,
-        )
+        sid = parse_stream_project_id(self._settings.project, project)
+        if (
+            sid is not None
+            and self._state.stream_policy(self._settings, sid) is not None
+        ):
+            return sid
+        raise ValueError(f"Zulip project is not in an allowed stream: {project!r}")
 
     def resolve_channel_project(self, channel_id: int | str | None = None) -> str:
         """Resolve a stream ID or project name to an allowed Zulip project."""

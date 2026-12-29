@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import configparser
-import re
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -41,19 +40,14 @@ __all__ = [
     "StreamConfig",
     "ZulipCredentials",
     "ZulipSettings",
-    "check_positive_int",
     "load_zuliprc",
     "parse_stream_configs",
     "parse_stream_project",
+    "parse_stream_project_id",
     "resolve_read_stream_policy",
     "resolve_stream_policy",
     "stream_project",
 ]
-
-
-def validate_site_url(value: object, field: str = "site") -> str:
-    """Validate a Zulip `http(s)` site URL without query or fragment."""
-    return validate_http_url(value, field)[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,10 +59,11 @@ class ZulipCredentials:
     api_key: str = ""
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "site", validate_site_url(self.site, "site"))
-        object.__setattr__(
-            self, "email", require_str(self.email, "email", non_empty=True).strip()
-        )
+        object.__setattr__(self, "site", validate_http_url(self.site, "site")[0])
+        email = require_str(self.email, "email", non_empty=True).strip()
+        if not email:
+            raise ValueError("email must be non-empty")
+        object.__setattr__(self, "email", email)
         key = require_str(self.api_key, "api_key", non_empty=True).strip()
         if not key:
             raise ValueError("api_key must be non-empty")
@@ -264,14 +259,25 @@ def stream_project(project_prefix: str, stream_id: int) -> str:
     return f"{project_prefix}-{stream_id}"
 
 
+def parse_stream_project_id(project_prefix: str, project: str) -> int | None:
+    """Return the parsed numeric stream ID for `project`, or `None` if malformed."""
+    prefix = f"{project_prefix}-"
+    if not project.startswith(prefix):
+        return None
+    suffix = project[len(prefix) :]
+    if not (suffix and suffix.isascii() and suffix.isdigit()):
+        return None
+    return int(suffix)
+
+
 def parse_stream_project(
     project_prefix: str, allowed_stream_ids: frozenset[int], project: str
 ) -> int:
     """Return the `stream_id` for `project`, or raise `ValueError` if outside scope."""
-    match = re.fullmatch(rf"{re.escape(project_prefix)}-([0-9]+)", project)
-    if match is None or int(match.group(1)) not in allowed_stream_ids:
+    sid = parse_stream_project_id(project_prefix, project)
+    if sid is None or sid not in allowed_stream_ids:
         raise ValueError(f"Zulip project is not in an allowed stream: {project!r}")
-    return int(match.group(1))
+    return sid
 
 
 @dataclass(frozen=True, slots=True)
