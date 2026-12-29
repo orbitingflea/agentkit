@@ -418,7 +418,11 @@ class Core:
         O._opt_str(channel, "channel")
         if status is not None:
             check_status(status)
-        projs = self._select_projects(self._allowed_projects(), channel)
+        projs = (
+            self._allowed_projects()
+            if channel is None
+            else ([channel] if self._allowed(channel) else [])
+        )
         if not projs:
             return []
         with self._store.locked():

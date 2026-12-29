@@ -15,7 +15,6 @@ from agentkit.chat._discord_ingest import QueueItem, ThreadIngest
 from agentkit.chat._discord_loop import LoopBridge
 from agentkit.chat._discord_names import (
     THREAD_CHANNEL_TYPES,
-    Place,
     has_status_prefix,
     type_value,
 )
@@ -24,7 +23,6 @@ from agentkit.chat._names import NameSync
 
 if TYPE_CHECKING:
     from agentkit.chat._core import Core
-    from agentkit.chat._types import Thread
 
 logger = logging.getLogger("agentkit.chat.discord")
 
@@ -242,14 +240,12 @@ class ReadySync:
                 self._retry_task = None
 
     async def _snapshot_guild(self, core: Core, guild: Any) -> _Snap:
-        snaps: list[tuple[str, Place, list[Thread]]] = []
-        for ch in guild.channels:
-            place = (guild.id, ch.id)
-            proj = self._index.channel_project(*place)
-            ts = await asyncio.to_thread(
-                self._index.load_project_threads, core, proj, place
-            )
-            snaps.append((proj, place, ts))
+        snaps = await asyncio.to_thread(
+            self._index.load_guild_threads,
+            core,
+            guild.id,
+            [ch.id for ch in guild.channels],
+        )
         active = await guild.active_threads()
         active_ids = {str(t.id) for t in active}
         known_map = {t.key: p for p, _, ts in snaps for t in ts}

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple, Protocol
 
@@ -12,7 +12,6 @@ from agentkit.chat._validate import check_seconds, positive_int
 ParkReason = Literal["archived", "forbidden", "moved", "gone"]
 RefuseKind = Literal["archived", "forbidden", "moved", "gone", "error"]
 _Stale = Callable[[], bool] | None
-_Strs = Sequence[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,7 +182,7 @@ class TitleSource(Protocol):
     def record_title_shown(self, k: str, t: str, /) -> bool: ...
     def unrecord_title_shown(self, k: str, t: str, /) -> None: ...
     def confirm_title_shown(self, k: str, t: str, /) -> None: ...
-    async def adopt(self, k: str, b: str, /, *, keep_shown: _Strs = ()) -> None: ...
+    async def adopt(self, k: str, b: str, /) -> None: ...
 
 
 def plan(

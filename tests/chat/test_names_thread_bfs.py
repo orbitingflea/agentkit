@@ -468,7 +468,7 @@ def check_names_v2_prod(
                 visited,
                 replace(
                     st,
-                    ns=NameState.initial(reconcile=False),
+                    ns=NameState(),
                     unclear_wait=uw_after,
                     settling_unclear=su_after,
                     late_apply=la_after,

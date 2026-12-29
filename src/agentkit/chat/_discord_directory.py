@@ -43,7 +43,7 @@ class ThreadIndex:
         *,
         project: str,
         guild_ids: Collection[int],
-        adopt_fn: Callable[[str, str, Sequence[str]], Awaitable[None]],
+        adopt_fn: Callable[[str, str], Awaitable[None]],
         max_entries: int = THREAD_INDEX_MAX,
     ) -> None:
         self._project = project
@@ -134,17 +134,24 @@ class ThreadIndex:
         with self._lock:
             return key in self._places or (project, key) in self._known_keys
 
-    def load_project_threads(
-        self, core: Core, project: str, place: Place
-    ) -> list[Thread]:
-        threads = [thread for _, thread in core.list_all_threads(channel=project)]
+    def load_guild_threads(
+        self, core: Core, guild_id: int, channel_ids: Sequence[int]
+    ) -> list[tuple[str, Place, list[Thread]]]:
+        by_project: dict[str, tuple[Place, list[Thread]]] = {}
+        for ch_id in channel_ids:
+            place = (guild_id, ch_id)
+            proj = self.channel_project(*place)
+            if proj not in by_project:
+                threads = [t for _, t in core.list_all_threads(channel=proj)]
+                by_project[proj] = (place, threads)
         with self._lock:
-            self._loaded_projects[project] = None
-            for thread in threads:
-                self._record_known_locked(project, thread.key)
-                self._places[thread.key] = place
-                self._thread_ids[thread.key] = thread.id
-        return threads
+            for proj, (place, threads) in by_project.items():
+                self._loaded_projects[proj] = None
+                for thread in threads:
+                    self._record_known_locked(proj, thread.key)
+                    self._places[thread.key] = place
+                    self._thread_ids[thread.key] = thread.id
+        return [(proj, place, threads) for proj, (place, threads) in by_project.items()]
 
     async def ensure_project_loaded(self, core: Core, project: str) -> None:
         with self._lock:
@@ -263,7 +270,5 @@ class ThreadIndex:
         core, project, tid = resolved
         core.confirm_title_shown(project, key, title, thread_id=tid)
 
-    async def adopt(
-        self, key: str, base: str, *, keep_shown: Sequence[str] = ()
-    ) -> None:
-        await self._adopt_fn(key, base, keep_shown)
+    async def adopt(self, key: str, base: str) -> None:
+        await self._adopt_fn(key, base)

@@ -94,12 +94,10 @@ class FakeSource:
         if title in cur:
             self.shown[key] = (title,)
 
-    async def adopt(
-        self, key: str, base: str, *, keep_shown: Sequence[str] = ()
-    ) -> None:
+    async def adopt(self, key: str, base: str) -> None:
         self.titles[key] = base
         self.autos[key] = None
-        self.shown[key] = tuple(dict.fromkeys((*keep_shown, base)))
+        self.shown[key] = (base,)
         self.adopted.append((key, base))
 
 

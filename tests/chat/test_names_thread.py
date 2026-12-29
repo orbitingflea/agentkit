@@ -56,7 +56,7 @@ def test_names_thread_module_is_pure_zero_io_zero_threads() -> None:
 
 
 def test_initial_state_status_reconciliation_modes() -> None:
-    s_off = NameState.initial(reconcile=False, now=500.0)
+    s_off = NameState()
     assert s_off == NameState(
         badge=None,
         badge_since=-math.inf,
@@ -68,7 +68,7 @@ def test_initial_state_status_reconciliation_modes() -> None:
         sleep_until=0.0,
         patch_backoff=0,
     )
-    s_on = NameState.initial(reconcile=True, now=500.0)
+    s_on = NameState(badge="", badge_since=500.0)
     assert s_on.badge == ""
     assert s_on.badge_since == 500.0
     assert s_on.need_read and s_on.need_write
@@ -342,7 +342,7 @@ def test_rate_limit_cap_invariant_across_ok_unclear_and_restart() -> None:
     s, _ = auto.on_write(s, inf2, WriteUnclear(), slots, 1015.0)
 
     # Restart: must wait until unclear_retry_at (1070.0), then 3rd PATCH waits until 1st slot expires.
-    s = NameState.initial(reconcile=False)
+    s = NameState()
     assert s.next_read_at(read_at=unclear_retry_at) == 1070.0
     now = 1070.0
     s, gw = s.begin_read()
@@ -361,7 +361,7 @@ def test_names_c1_c2_r3() -> None:
     )
     auto = NameAutomaton(lim, DiscordCodec())
 
-    ns1 = NameState.initial(reconcile=True, now=0.0)
+    ns1 = NameState(badge="", badge_since=0.0)
     ns1, _ = ns1.on_desire(RUN, now=0.0)
     ns1, _ = ns1.on_title(now=0.0)
     ns1, _ = ns1.begin_read()
