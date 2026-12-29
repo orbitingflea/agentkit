@@ -482,7 +482,7 @@ def test_readonly_multistream_parallel_order_and_cancel_on_error(
             with pytest.raises(ValueError, match=expected_chans):
                 ro.read_thread("shared")
 
-            # Early 429 cancels queued futures instead of draining all 20 streams.
+            # Early 429 on a later stream cancels queued futures even when stream 20 is slow.
             lock = threading.Lock()
             topic_calls = 0
 
@@ -498,9 +498,9 @@ def test_readonly_multistream_parallel_order_and_cancel_on_error(
                 if path.endswith("/topics"):
                     with lock:
                         topic_calls += 1
-                    if path.endswith("/20/topics"):
+                    if path.endswith("/21/topics"):
                         return 429, {"result": "error", "msg": "rate limited"}
-                    time.sleep(0.08)
+                    time.sleep(0.12 if path.endswith("/20/topics") else 0.08)
                 return orig_dispatch(method, path, query, form, auth, **kwargs)
 
             monkeypatch.setattr(srv, "dispatch_http", rate_limit_dispatch)
