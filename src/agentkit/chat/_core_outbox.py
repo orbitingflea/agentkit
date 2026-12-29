@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from typing import Any, Literal, TypedDict, TypeVar, Unpack
 
 from agentkit.chat import _types as T
-from agentkit.chat import _validate as V
 from agentkit.chat._adapter_port import AdapterPort
 from agentkit.chat._attachments import FileInput, StagedFiles, resolve_attachments
 from agentkit.chat._bounded import KeyedLocks
@@ -20,7 +19,7 @@ from agentkit.chat._prompts import format_reply_tag, format_user_message
 from agentkit.chat._repost_guard import check_repost_records, resolve_edit_record
 from agentkit.chat._store import ThreadStore, check_opt_uint
 from agentkit.chat._types import DeliveryUnknown, Message, PartialDelivery, Thread
-from agentkit.chat._validate import check_str, require_str, segment
+from agentkit.chat._validate import check_str, positive_int, require_str, segment
 
 logger = logging.getLogger("agentkit.chat._core")
 OutboxKind = Literal["post", "edit", "delete"]
@@ -238,30 +237,26 @@ class Outbox:
             made: tuple[Thread, Message, str] | None = None
             with st.locked():
                 if (ex := st.find_by_key(p, key)) is None:
-                    thread_id = uuid.uuid4().hex[:12]
+                    tid = uuid.uuid4().hex[:12]
                     init = key if title is None else title
                     auto = None if t_fix else 0
-                    t = Thread(
-                        thread_id, key, init, "", "open", auto, None, (init,), floor
-                    )
-                    m, body = add(thread_id, staged)
+                    t = Thread(tid, key, init, "", "open", auto, None, (init,), floor)
+                    m, body = add(tid, staged)
                     st.save(p, t)
                     made = (t, m, body)
                 else:
-                    thread_id = ex.id
+                    tid = ex.id
             if made is not None:
-                self._notify(p, thread_id)
+                self._notify(p, tid)
                 return (*made, True)
-            with self._locks.acquire(thread_id), st.locked():
-                t = st.require(p, thread_id)
-                if ext_id and (dup := st.find_by_ext_id_any(p, thread_id, ext_id)):
+            with self._locks.acquire(tid), st.locked():
+                t = st.require(p, tid)
+                if ext_id and (dup := st.find_by_ext_id_any(p, tid, ext_id)):
                     if opts.get("require_new"):
                         raise DuplicateMessage(ext_id)
                     rid = dup.message.reply_to
                     got = (
-                        st.get_message_with_ext_id(p, thread_id, rid)
-                        if rep and rid
-                        else None
+                        st.get_message_with_ext_id(p, tid, rid) if rep and rid else None
                     )
                     return (
                         t,
@@ -272,9 +267,9 @@ class Outbox:
                 if t.status == "done" and addr:
                     t.status = "open"
                     st.save(p, t)
-                first = not st.has_user_messages(p, thread_id)
-                m, body = add(thread_id, staged)
-            self._notify(p, thread_id)
+                first = not st.has_user_messages(p, tid)
+                m, body = add(tid, staged)
+            self._notify(p, tid)
             return t, m, body, first
 
     def open_thread(
@@ -335,7 +330,6 @@ class Outbox:
         notify: bool = True,
         **opts: Unpack[PostOpts],
     ) -> str:
-        check_opts(opts, PostOpts, "post")
         rep, files = opts.get("reply_to"), opts.get("files", ())
         aid, exp = opts.get("author_id"), opts.get("expected_last_msg_id")
         self_from = (
@@ -410,7 +404,6 @@ class Outbox:
         msg_id: str | None = None,
         **opts: Unpack[EditLastOpts],
     ) -> str:
-        check_opts(opts, EditLastOpts, "edit")
         st, port = self._store, self._port
         aid, fb = opts.get("author_id"), opts.get("fallback_any_agent", False)
         check_str(text, "text")
@@ -506,7 +499,7 @@ class Outbox:
         )
         _bool(keep, "keep")
         if stage is not None:
-            V.positive_int(stage, "auto_stage")
+            positive_int(stage, "auto_stage")
         _opt_str(exp, "expected_title")
         if keep:
             if title is not None:

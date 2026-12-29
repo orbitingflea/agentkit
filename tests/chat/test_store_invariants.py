@@ -55,7 +55,7 @@ def test_i8_store_recovers_torn_tail_and_subscriptions_fsync_dir_and_thread_log(
     rstore.save((row,), 2)
     assert tmp_path / "router" in fsynced
     assert rstore.load_v2() == ((row,), 2)
-    assert store.log("p1", "t1").ids[row.cur] == m3.id
+    assert store.log("p1", "t1").entries[row.cur].message.id == m3.id
 
 
 def test_i8_autotitle_reads_exclusively_through_gated_core(tmp_path: Path) -> None:

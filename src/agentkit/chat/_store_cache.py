@@ -79,6 +79,11 @@ class ProjectMetaCache:
             if not bucket:
                 del self.by_key[old.thread.key]
 
+    def _add_tid(self, tid: str) -> None:
+        if tid not in self.tid_set:
+            self.tid_set.add(tid)
+            bisect.insort(self.tids, tid)
+
     def put_valid(self, tid: str, entry: MetaEntry) -> None:
         old = self.entries.get(tid)
         if old is not None and old.thread.key != entry.thread.key:
@@ -91,16 +96,12 @@ class ProjectMetaCache:
             if idx == len(bucket) or bucket[idx] != tid:
                 bucket.insert(idx, tid)
         self.corrupt.discard(tid)
-        if tid not in self.tid_set:
-            self.tid_set.add(tid)
-            bisect.insort(self.tids, tid)
+        self._add_tid(tid)
 
     def mark_corrupt(self, tid: str) -> None:
         self._drop_valid(tid)
         self.corrupt.add(tid)
-        if tid not in self.tid_set:
-            self.tid_set.add(tid)
-            bisect.insort(self.tids, tid)
+        self._add_tid(tid)
 
     def remove(self, tid: str) -> None:
         self._drop_valid(tid)
@@ -110,6 +111,17 @@ class ProjectMetaCache:
             idx = bisect.bisect_left(self.tids, tid)
             if idx < len(self.tids) and self.tids[idx] == tid:
                 del self.tids[idx]
+
+    def prune_missing(self, names: set[str]) -> None:
+        kept: list[str] = []
+        for tid in self.tids:
+            if f"{tid}.json" in names:
+                kept.append(tid)
+            else:
+                self._drop_valid(tid)
+                self.corrupt.discard(tid)
+                self.tid_set.remove(tid)
+        self.tids = kept
 
 
 class MetaCache:
@@ -196,17 +208,12 @@ class MetaCache:
                 proj.mark_corrupt(tid)
                 errors[tid] = exc
                 continue
-            if entry is not None and entry.sig == (
-                st.st_dev,
-                st.st_ino,
-                st.st_size,
-                st.st_mtime_ns,
-                st.st_ctime_ns,
-            ):
+            if entry is not None and entry.sig == stat_sig(st):
                 continue
             stale.append(tid)
         for tid in missing:
             proj.remove(tid)
+        if missing:
             proj.dir_sig = None
         for tid in stale:
             fpath = f"{d_str}/{tid}.json"
@@ -226,16 +233,10 @@ class MetaCache:
         proj = self._projects.get(p)
         try:
             fsig = stat_sig(os.stat(path))
-        except FileNotFoundError:
-            if proj is not None and tid in proj.tid_set:
-                proj.remove(tid)
-                proj.dir_sig = None
-            return None
-        if proj is not None:
-            prev = proj.entries.get(tid)
-            if prev is not None and prev.sig == fsig:
-                return clone_thread(prev.thread)
-        try:
+            if proj is not None:
+                prev = proj.entries.get(tid)
+                if prev is not None and prev.sig == fsig:
+                    return clone_thread(prev.thread)
             rsig, thread = self._read(path)
         except FileNotFoundError:
             if proj is not None and tid in proj.tid_set:
@@ -261,8 +262,13 @@ class MetaCache:
             proj = self._projects.get(p)
             if proj is not None and proj.dir_sig == sig:
                 return tid in proj.tid_set
-            self._projects.pop(p, None)
-            return f"{tid}.json" in os.listdir(d)
+            names = set(os.listdir(d))
+            if proj is not None:
+                proj.dir_sig = None
+                proj.prune_missing(names)
+                if not proj.tids:
+                    self._projects.pop(p, None)
+            return f"{tid}.json" in names
         except OSError as exc:
             self._projects.pop(p, None)
             if exc.errno in _MISSING_DIR_ERRNOS:
@@ -270,38 +276,30 @@ class MetaCache:
             raise
 
     def is_dir_synced(self, p: str, d: Path) -> bool:
-        proj = self._projects.get(p)
+        pr = self._projects.get(p)
         return (
-            proj is not None
-            and proj.dir_sig is not None
-            and stat_sig_or_none(d) == proj.dir_sig
+            pr is not None
+            and pr.dir_sig is not None
+            and stat_sig_or_none(d) == pr.dir_sig
         )
 
     def refresh_dir_sig(self, p: str, d: Path) -> None:
-        proj = self._projects.get(p)
-        if proj is not None:
-            proj.dir_sig = stat_sig_or_none(d)
+        if (pr := self._projects.get(p)) is not None:
+            pr.dir_sig = stat_sig_or_none(d)
 
     def record_save(
-        self,
-        p: str,
-        tid: str,
-        path: Path,
-        snap: Thread | None,
-        *,
-        pre_synced: bool,
+        self, p: str, tid: str, path: Path, snap: Thread | None, *, pre_synced: bool
     ) -> None:
-        proj = self._projects.get(p)
-        post_fsig = stat_sig_or_none(path) if snap is not None else None
-        if post_fsig is not None and snap is not None:
-            if proj is None:
-                proj = ProjectMetaCache()
-                self._projects[p] = proj
-            proj.put_valid(tid, MetaEntry(post_fsig, snap, str(path)))
-            proj.dir_sig = stat_sig_or_none(path.parent) if pre_synced else None
-        elif proj is not None:
-            proj.remove(tid)
-            proj.dir_sig = None
+        pr = self._projects.get(p)
+        sig = stat_sig_or_none(path) if snap is not None else None
+        if sig is not None and snap is not None:
+            if pr is None:
+                pr = self._projects[p] = ProjectMetaCache()
+            pr.put_valid(tid, MetaEntry(sig, snap, str(path)))
+            pr.dir_sig = stat_sig_or_none(path.parent) if pre_synced else None
+        elif pr is not None:
+            pr.remove(tid)
+            pr.dir_sig = None
 
     def _validated(self, p: str, d: Path) -> ProjectMetaCache | None:
         pr, scanned, errs = self.sync_dir(p, d)
@@ -407,10 +405,8 @@ class CachedLog:
     ext_chunk_live: dict[str, int] | None = None
 
     def clear_ext_index(self) -> None:
-        self.ext_exact_any = None
-        self.ext_chunk_any = None
-        self.ext_exact_live = None
-        self.ext_chunk_live = None
+        self.ext_exact_any = self.ext_chunk_any = None
+        self.ext_exact_live = self.ext_chunk_live = None
 
     def ensure_ext_index(self) -> None:
         if self.ext_exact_any is not None:
@@ -432,10 +428,8 @@ class CachedLog:
                         ch_any.setdefault(chunk, idx)
                         if not entry.deleted:
                             ch_live.setdefault(chunk, idx)
-        self.ext_exact_any = ex_any
-        self.ext_chunk_any = ch_any
-        self.ext_exact_live = ex_live
-        self.ext_chunk_live = ch_live
+        self.ext_exact_any, self.ext_chunk_any = ex_any, ch_any
+        self.ext_exact_live, self.ext_chunk_live = ex_live, ch_live
 
     def index_appended_ext(self, idx: int, ext: str) -> None:
         if not ext or self.ext_exact_any is None:
@@ -566,16 +560,12 @@ class LogCache:
         text: str,
         ext_id: str | None,
     ) -> None:
-        sig = stat_sig_or_none(path)
-        if sig is None:
+        if (sig := stat_sig_or_none(path)) is None:
             self.evict(key)
             return
         new_ext = prev.ext_id if ext_id is None else ext_id
-        cached.entries[idx] = LogEntry(
-            message=dataclasses.replace(prev.message, text=text),
-            deleted=False,
-            ext_id=new_ext,
-        )
+        msg = dataclasses.replace(prev.message, text=text)
+        cached.entries[idx] = LogEntry(message=msg, deleted=False, ext_id=new_ext)
         cached.snapshot = None
         if new_ext != prev.ext_id:
             cached.clear_ext_index()
@@ -589,8 +579,7 @@ class LogCache:
         idx: int,
         prev: LogEntry,
     ) -> None:
-        sig = stat_sig_or_none(path)
-        if sig is None:
+        if (sig := stat_sig_or_none(path)) is None:
             self.evict(key)
             return
         cached.entries[idx] = dataclasses.replace(prev, deleted=True)
