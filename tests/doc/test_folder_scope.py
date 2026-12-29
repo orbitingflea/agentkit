@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -133,7 +135,7 @@ def test_resolve_repo_folder_git_glob_negation_and_escapes(tmp_path: Path) -> No
         "docs/5",
         "docs/a",
         "docs/b",
-        "docs/B",
+        "docs/C",
         "docs/-",
         "docs/]",
         "docs/é",
@@ -155,7 +157,7 @@ def test_resolve_repo_folder_git_glob_negation_and_escapes(tmp_path: Path) -> No
         ((r"docs/[\!a-]/**",), ("docs/!", "docs/a", "docs/-"), ("docs/b",)),
         ((r"docs/[\!-9]/**",), ("docs/!", "docs/5"), ("docs/a",)),
         ((r"docs/[\--9]/**",), ("docs/-", "docs/5"), ("docs/a", "docs/!")),
-        ((r"docs/[A-\]]/**",), ("docs/B", "docs/]"), ("docs/a",)),
+        ((r"docs/[A-\]]/**",), ("docs/C", "docs/]"), ("docs/a",)),
         ((r"docs/draft[ \-_]*/**",), ("docs/draft-2025",), ("docs/draft2025",)),
         ((r"docs/[a\-z]/**",), ("docs/a", "docs/-"), ("docs/b",)),
         ((r"docs/\[a\]/**",), ("docs/[a]",), ("docs/a",)),
@@ -192,6 +194,11 @@ def test_resolve_repo_folder_ignore_on_unborn_split_index_repo(tmp_path: Path) -
     repo_dir = tmp_path / "unborn"
     _init_repo(repo_dir)
     _git(repo_dir, "config", "core.splitIndex", "true")
+    marker = tmp_path / "hook-ran"
+    if os.name != "nt":
+        hook = repo_dir / ".git/hooks/post-index-change"
+        hook.write_text(f"#!/bin/sh\necho ran > '{marker}'\n", encoding="utf-8")
+        hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
     (repo_dir / "docs/drafts").mkdir(parents=True)
     (repo_dir / "docs/guides").mkdir(parents=True)
     before = {p.relative_to(repo_dir / ".git") for p in (repo_dir / ".git").rglob("*")}
@@ -205,3 +212,4 @@ def test_resolve_repo_folder_ignore_on_unborn_split_index_repo(tmp_path: Path) -
 
     after = {p.relative_to(repo_dir / ".git") for p in (repo_dir / ".git").rglob("*")}
     assert after == before
+    assert not marker.exists()

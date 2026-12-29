@@ -308,15 +308,23 @@ def _matches_ignore(
     index_info = "".join(f"100644 {empty_blob}\t{path}\0" for path in probes)
     with tempfile.TemporaryDirectory(prefix="agentkit-doc-index-") as tmp_dir:
         extra_env = {"GIT_INDEX_FILE": str(Path(tmp_dir) / "index")}
+        cfg = (
+            "-c",
+            "core.splitIndex=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            f"core.hooksPath={Path(tmp_dir) / 'hooks'}",
+        )
         _run_git(
             root,
-            ["-c", "core.splitIndex=false", "update-index", "-z", "--index-info"],
+            [*cfg, "update-index", "-z", "--index-info"],
             stdin=index_info,
             extra_env=extra_env,
         )
         proc = _run_git(
             root,
-            ["ls-files", "-z", "--cached", *pathspec],
+            [*cfg, "ls-files", "-z", "--cached", *pathspec],
             extra_env=extra_env,
         )
     return not any(proc.stdout.split("\0"))
