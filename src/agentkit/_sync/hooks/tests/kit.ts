@@ -45,6 +45,24 @@ const DEFAULT_INBOX_DEADLINE_MS = 60_000;
 export const MESSAGE_RE =
   /^(\d{15})-(\d{6})-[0-9a-f]{12}(?:-(\d{15}|none)(?:-(\d{15}|none))?)?\.msg$/;
 
+const makeTempDir = (prefix: string): string => {
+  if (process.platform !== "win32") return NodeFS.mkdtempSync(NodePath.join("/tmp", prefix));
+  const tmpdir = NodeOS.tmpdir();
+  const candidates = [
+    tmpdir,
+    ...(process.env.SystemRoot ? [NodePath.join(process.env.SystemRoot, "Temp")] : []),
+    ...(process.env.ProgramData ? [process.env.ProgramData] : []),
+  ];
+  for (const dir of candidates) {
+    if (/\s/.test(dir)) continue;
+    try {
+      return NodeFS.mkdtempSync(NodePath.join(dir, prefix));
+    } catch {
+    }
+  }
+  return NodeFS.mkdtempSync(NodePath.join(tmpdir, prefix));
+};
+
 /** Makes temp folders under /tmp, so walks upward never hit the user home folder, and removes them in a Vitest hook. */
 export const useTempFolder = (
   registerCleanup: (fn: () => void) => void = afterAll,
@@ -61,8 +79,7 @@ export const useTempFolder = (
     }
   });
   return (prefix) => {
-    const base = process.platform === "win32" ? NodeOS.tmpdir() : "/tmp";
-    const folder = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(base, prefix)));
+    const folder = NodeFS.realpathSync(makeTempDir(prefix));
     folders.push(folder);
     return folder;
   };

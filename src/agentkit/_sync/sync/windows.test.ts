@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { importSpec } from "./findings.ts";
 import { CheckConfig, SyncConfig } from "./index.ts";
-import { makeHome, makeProject, makeSkill, makeSourcedHome, syncedSkillsPath, useTempFolder, writeFile } from "./tests/kit.ts";
+import { makeHome, makeProject, makeSkill, makeSourcedHome, useTempFolder, writeFile } from "./tests/kit.ts";
 import { expandSourcePath } from "./windows.ts";
 
 const NodeFS = process.getBuiltinModule("node:fs");
@@ -259,6 +259,21 @@ describe("sync and check with the platform set to Windows", () => {
     const created = tempFolder("agentkit-inside-tmpdir-");
 
     expect(NodePath.dirname(created)).toBe(customTemp);
+  });
+
+  it("avoid spaces in Windows test temp folders when os.tmpdir() contains white space", () => {
+    const root = tempFolder("agentkit-win-space-");
+    const spacedTmp = NodePath.join(root, "John Doe", "Temp");
+    const sysRoot = NodePath.join(root, "Windows");
+    const sysTemp = NodePath.join(sysRoot, "Temp");
+    NodeFS.mkdirSync(spacedTmp, { recursive: true });
+    NodeFS.mkdirSync(sysTemp, { recursive: true });
+    vi.spyOn(NodeOS, "tmpdir").mockReturnValue(spacedTmp);
+    vi.stubEnv("SystemRoot", sysRoot);
+    const created = tempFolder("agentkit-nospace-");
+
+    expect(NodePath.dirname(created)).toBe(sysTemp);
+    expect(/\s/.test(created)).toBe(false);
   });
 });
 
