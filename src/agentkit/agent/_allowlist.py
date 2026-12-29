@@ -38,7 +38,7 @@ def toml_str(value: str) -> str:
     if any(
         ord(ch) < 0x20 or ord(ch) == 0x7F or 0xD800 <= ord(ch) < 0xE000 for ch in value
     ):
-        raise ConfigError(f"value has control or surrogate characters: {value!r}")
+        raise ConfigError("value has control or surrogate characters")
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
@@ -60,6 +60,19 @@ def active_server_tools(tools: AllowlistTools) -> dict[str, tuple[str, ...]]:
         if tool not in bucket:
             bucket.append(tool)
     return {server: tuple(names) for server, names in grouped.items()}
+
+
+def active_mcp_secrets(tools: Tools) -> tuple[str, ...]:
+    """Return unique environment values of active MCP servers in ``tools``."""
+    if not isinstance(tools, AllowlistTools):
+        return ()
+    return tuple(
+        dict.fromkeys(
+            value
+            for name in active_server_tools(tools)
+            for value in tools.mcp_servers[name].env.values()
+        )
+    )
 
 
 def needs_allowlist_dir(runner: str, tools: Tools) -> bool:
