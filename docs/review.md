@@ -195,7 +195,13 @@ When `code-review` or `pr` returns `status == "ok"`, the JSON output includes a 
 
 `agentkit review pr <URL>` reviews a GitHub pull request, which can be open, merged or closed. It only reads from GitHub. Pass `--since REV` to review only the commits after `REV`.
 
-If the pull request was merged before the review started and the review is complete, each finding is filed in the [issue tracker](issue.md) with its verdict as the label, and its output entry names the `issue`. Known secrets are masked first. Nothing is filed when the `issue` module is disabled, or for a pull request that is open or was closed without a merge; in those cases the findings are only in the output. To file what is left after a merge, run the command again once the pull request is merged.[^filing]
+If the pull request was merged before the review started and the review is complete, each finding is filed in the [issue tracker](issue.md) with its verdict as the label, and its output entry names the `issue`. Known secrets are masked first. Nothing is filed when the `issue` module is disabled, or for a pull request that is open or was closed without a merge; in those cases the findings are only in the output. To file what is left once the pull request is merged, name the saved review and its findings by the `run_id` and `id` in that output:[^filing]
+
+```bash
+agentkit review file-issues 81fa6c7cd06942dc95b53d13109a44de I01 I03
+```
+
+Run it on the machine that ran the review, with `runs_database` on. It does not review again, files the same finding only once, and refuses an incomplete review and a pull request that is not merged. The output for an open pull request shows this command as `issue_hint`.
 
 A second run uses the saved review if the commits, rules, attachments (including the pull request's title and description) and host configuration are the same, unless you turned `runs_database` off. A saved review files no issue twice. If the tracker cannot be reached, the findings are still in the output, `issue_error` holds the reason and the exit code is `3`. Run the command again to file the rest.
 

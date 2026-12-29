@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import shlex
 import sqlite3
-import sys
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -37,6 +35,7 @@ from agentkit.review._config import (
 )
 from agentkit.review._git import infer_github_repo_slug, parse_repo_slug
 from agentkit.review._runner import initial_scrubber, preflight_runners
+from agentkit.review._shell import shell_quote
 from agentkit.review._store import (
     PrivacyStage,
     PrivacyVerdict,
@@ -102,18 +101,11 @@ def _policy_for_slug(
     return spec, digest
 
 
-def _shell_quote(text: str) -> str:
-    """Quote ``text`` for the shell of the host: PowerShell on Windows, else POSIX sh."""
-    if sys.platform == "win32":
-        return "'" + text.replace("'", "''") + "'"
-    return shlex.quote(text)
-
-
 def format_recheck_hint(verdict_id: str, *, host_config: Path | None = None) -> str:
     """Return the hidden strong-model recheck command hint for a fast-blocked verdict."""
     cmd = f"agentkit review {BUILTIN_PRIVACY_RECHECK_COMMAND} {verdict_id}"
     if host_config is not None:
-        cmd = f"{cmd} --host {_shell_quote(str(host_config))}"
+        cmd = f"{cmd} --host {shell_quote(str(host_config))}"
     return (
         "If you believe this is a false positive, re-check the exact same input "
         f"with a stronger model by running: {cmd}"

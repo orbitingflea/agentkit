@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
-from dataclasses import dataclass
+import sqlite3
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -204,6 +206,54 @@ def test_closed_pr_files_no_issue(
     )
     assert (result.status, len(result.findings), result.issues) == ("ok", 2, {})
     assert open_tracker().find() == []
+
+
+def test_file_issues_of_a_saved_review_once_the_pr_is_merged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    meta = _make_pr(*_seed_pr_repo(git_repo), state="open")
+    host = _host(host_config_writer, tmp_path)
+    gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
+    out: dict[str, Any] = serialize_pr_outcome(
+        pr_review(
+            meta.url,
+            host_config=host,
+            runner_override={"fake": _Seats()},
+            github_client=gh,
+        )
+    )
+    run_id, kept = out["run_id"], out["findings"][1]
+    assert f"agentkit review file-issues {run_id} " in out["issue_hint"]
+    monkeypatch.setattr("agentkit.review._pr.issues.GhCliGitHubClient", lambda: gh)
+
+    def _file(run: str, *finding_ids: str) -> tuple[int, str, str]:
+        code = main(["file-issues", run, *finding_ids, "--host", str(host)])
+        return code, *capsys.readouterr()
+
+    assert "is open" in _file(run_id, kept["id"])[2]
+    gh.pr = replace(meta, state="merged")
+    for run, name in ((run_id, "I99"), ("no-such-run", kept["id"])):
+        code, _, err = _file(run, name)
+        assert (code, name in err or run in err) == (EXIT_USAGE_OR_ERROR, True)
+    assert open_tracker().find() == []
+
+    for _ in range(2):
+        code, text, _ = _file(run_id, kept["id"])
+        assert (code, json.loads(text)["issues"]) == (EXIT_OK, {kept["id"]: "i-1"})
+    (issue,) = open_tracker().find()
+    assert (issue.repo, issue.labels) == ("alice/demo", (kept["verdict"],))
+    assert meta.url in issue.body
+
+    with contextlib.closing(sqlite3.connect(tmp_path / "runs.sqlite")) as con, con:
+        con.execute(
+            "UPDATE review_run "
+            "SET outcome_json = json_set(outcome_json, '$.status', 'partial')"
+        )
+    assert "no complete saved" in _file(run_id, kept["id"])[2]
 
 
 def test_disabled_issue_module_skips_filing(

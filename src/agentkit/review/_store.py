@@ -238,6 +238,17 @@ def read_latest_ok_review(
     return None if row is None else _row_to_run(row)
 
 
+def read_run_outcome(db_path: Path, run_id: str) -> Mapping[str, Any] | None:
+    """Read the outcome of a review run by its run_id, or None if absent."""
+    row = _query_one(
+        db_path,
+        "review_run",
+        "SELECT outcome_json FROM review_run WHERE run_id = ?",
+        (run_id,),
+    )
+    return None if row is None else json.loads(row[0])
+
+
 def _has_table(con: sqlite3.Connection, table_name: str) -> bool:
     return (
         con.execute(

@@ -33,7 +33,7 @@ from agentkit.review._pr.github import (
     _has_pr_history,
     parse_pr_ref,
 )
-from agentkit.review._pr.issues import file_findings
+from agentkit.review._pr.issues import file_findings, format_issue_hint
 from agentkit.review._pr.models import PrReviewResult, scrub_pr_result
 from agentkit.review._runner import initial_scrubber
 from agentkit.review._workflow.run import execute_review
@@ -142,6 +142,7 @@ def execute_pr_review(
             runner_override=runner_override,
             config_file=config_file,
             reuse_cached_ok=True,
+            pull_request=initial_pr.url,
         )
         scrubber = initial_scrubber(host.harnesses)
 
@@ -163,6 +164,14 @@ def execute_pr_review(
                 issues, issue_error = file_findings(
                     initial_pr, review_res.findings, scrubber, issue_tracker
                 )
+    can_file_later = (
+        review_res.findings
+        and review_res.status == "ok"
+        and initial_pr.state == "open"
+        and host.runs_database is not None
+        and review_res.archive_error is None
+        and review_res.pull_request is not None
+    )
     status = "partial" if issue_error is not None else review_res.status
 
     raw_result = PrReviewResult(
@@ -177,6 +186,11 @@ def execute_pr_review(
         dropped=review_res.dropped,
         issues=issues,
         issue_error=issue_error,
+        issue_hint=(
+            format_issue_hint(review_res.run_id, host_config=host_config)
+            if can_file_later
+            else None
+        ),
         step_failures=review_res.step_failures,
         call_ids=review_res.call_ids,
         archive_error=review_res.archive_error,

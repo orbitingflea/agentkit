@@ -34,7 +34,11 @@ from agentkit.review._egress import (
     serve_privacy_proxy,
 )
 from agentkit.review._git_windows import write_git_wrapper
-from agentkit.review._pr import PrReviewResult, serialize_pr_outcome
+from agentkit.review._pr import (
+    PrReviewResult,
+    file_saved_findings,
+    serialize_pr_outcome,
+)
 from agentkit.review._workflow import (
     BUILTIN_PRIVACY_RECHECK_COMMAND,
     _serialize_outcome,
@@ -142,6 +146,24 @@ def _parser() -> argparse.ArgumentParser:
     )
     _add_project_flags(pr_p)
     _add_attachment_flags(pr_p)
+
+    file_p = sub.add_parser(
+        "file-issues",
+        help="file findings of a saved review of a merged pull request in the issue tracker",
+        allow_abbrev=False,
+    )
+    file_p.add_argument("run_id", help="run_id in the output of a pull request review")
+    file_p.add_argument(
+        "finding_ids",
+        nargs="+",
+        metavar="finding_id",
+        help="id of a finding in the same output",
+    )
+    file_p.add_argument(
+        "--host",
+        metavar="FILE",
+        help=f"path to host.toml (default: {DEFAULT_HOST_CONFIG})",
+    )
 
     rev = sub.add_parser(
         "code-review",
@@ -293,6 +315,16 @@ def exit_code_for(result: RunResult | PrReviewResult) -> int:
     return {"ok": EXIT_OK, "partial": EXIT_PARTIAL}.get(result.status, EXIT_FAILED)
 
 
+def _file_issues(run_id: str, finding_ids: list[str], host_path: Path | None) -> int:
+    try:
+        issues, error = file_saved_findings(run_id, finding_ids, host_config=host_path)
+    except AgentKitReviewError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE_OR_ERROR
+    print(json.dumps({"run_id": run_id, "issues": issues, "issue_error": error}))
+    return EXIT_OK if error is None else EXIT_PARTIAL
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     try:
@@ -312,6 +344,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             except AgentKitReviewError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return EXIT_USAGE_OR_ERROR
+        if args.mode == "file-issues":
+            return _file_issues(args.run_id, args.finding_ids, host_path)
         if args.mode == "git-push-gate":
             if sys.platform == "win32":
                 if args.write_wrapper:

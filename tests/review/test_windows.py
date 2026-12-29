@@ -16,7 +16,7 @@ from fakes import write_exe
 
 from agentkit import cli
 from agentkit.agent._file_lock import link_directory
-from agentkit.review import InputError, _cli, _git, _git_windows, _gitleaks
+from agentkit.review import InputError, _cli, _git, _git_windows, _gitleaks, _shell
 from agentkit.review._egress.git_push_args import classify_git_remote
 from agentkit.review._git import GIT_WRAPPER_NOTE
 from agentkit.review._inspect import Inspector, call_tool
@@ -240,7 +240,7 @@ def test_gitleaks_paths_are_plain_files_on_windows(
 
 
 def test_recheck_hint_quotes_for_powershell(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(privacy, "sys", _WINDOWS)
+    monkeypatch.setattr(_shell, "sys", _WINDOWS)
     host = Path("it's host.toml")
     hint = privacy.format_recheck_hint("ab12", host_config=host)
     assert hint.endswith("--host 'it''s host.toml'")

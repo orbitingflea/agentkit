@@ -179,6 +179,7 @@ class ReviewResult:
     call_ids: tuple[str, ...]
     archive_error: str | None = None
     reminder: str | None = None
+    pull_request: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
