@@ -22,7 +22,6 @@ from agentkit.review import (
     RunnerSpec,
     SeatProfile,
 )
-from agentkit.review._config.pr import PrPublishConfig, _parse_pr_publish
 from agentkit.review._config.privacy import (
     PRIVACY_RECHECK_DIR_NAME,
     PrivacyCheckConfig,
@@ -116,7 +115,6 @@ class HostConfig:
         default_factory=lambda: MappingProxyType({})
     )
     privacy_check: PrivacyCheckConfig = field(default_factory=PrivacyCheckConfig)
-    pr_publish: PrPublishConfig = field(default_factory=PrPublishConfig)
     push_gate: PushGateConfig = field(default_factory=PushGateConfig)
     files_read: tuple[ConfigFileDigest, ...] = ()
     source_paths: frozenset[Path] = field(default_factory=frozenset)
@@ -207,7 +205,6 @@ def load_host_config(path: Path | None = None) -> HostConfig:
             "code_review",
             "classifiers",
             "privacy_check",
-            "pr_publish",
             "push_gate",
         },
         label,
@@ -436,16 +433,6 @@ def load_host_config(path: Path | None = None) -> HostConfig:
         else PrivacyCheckConfig()
     )
 
-    pr_publish_cfg = (
-        _parse_pr_publish(
-            doc["pr_publish"],
-            where=f"{label}.pr_publish",
-            pick_one_or_many=_pick_one_or_many,
-        )
-        if "pr_publish" in doc
-        else PrPublishConfig()
-    )
-
     push_gate_cfg = (
         _parse_push_gate(
             doc["push_gate"],
@@ -477,7 +464,6 @@ def load_host_config(path: Path | None = None) -> HostConfig:
         code_review=host_code_review,
         classifiers=MappingProxyType(host_classifiers),
         privacy_check=privacy_cfg,
-        pr_publish=pr_publish_cfg,
         push_gate=push_gate_cfg,
         files_read=(digest,),
         source_paths=frozenset(source_paths),

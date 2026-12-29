@@ -326,12 +326,6 @@ def test_panel_fallback_chains_load_and_validate(tmp_path: Path) -> None:
     assert tuple(tuple(s.name for s in chain) for chain in cfg.panel.classifiers) == (
         ("a", "b", "c"),
     )
-    assert tuple(
-        s.name
-        for s in cfg.pr_publish.effective_redactors(
-            cfg.panel.dedupers, cfg.panel.finders
-        )
-    ) == ("a", "b")
 
 
 @pytest.mark.parametrize(

@@ -15,8 +15,8 @@ from agentkit._store_access import (
     StoreHttpError,
     StoreValidationError,
     resolve_client_config,
-    upload_session,
 )
+from agentkit._store_access._sessions import upload_session
 from agentkit.agent import AgentKitAgentError, SessionTarget, parse_session_target
 from agentkit.memory import AgentKitMemoryError, HostPaths, Pool, ValidationError
 from agentkit.memory._bookmarks import append_review_needed

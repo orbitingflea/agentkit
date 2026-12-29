@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-pub const MODULES: &[&str] = &["chat", "doc", "helper", "memory", "review", "store", "task"];
+pub const MODULES: &[&str] = &[
+    "chat", "doc", "helper", "issue", "memory", "review", "store", "task",
+];
 
 pub fn read_config_object(file: &Path) -> Result<Option<Map<String, Value>>, String> {
     match fs::metadata(file) {

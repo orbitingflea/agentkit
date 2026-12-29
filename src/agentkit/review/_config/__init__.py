@@ -10,9 +10,6 @@ from agentkit.review._config.host import (
     flatten_seat_chains,
     load_host_config,
 )
-from agentkit.review._config.pr import (
-    PrPublishConfig,
-)
 from agentkit.review._config.privacy import (
     PRIVACY_PASS_CHOICE,
     PRIVACY_RECHECK_DIR_NAME,
@@ -54,7 +51,6 @@ __all__ = [
     "ClassifyChoice",
     "CodeReviewSpec",
     "HostConfig",
-    "PrPublishConfig",
     "PrivacyMode",
     "PrivacyRegexRule",
     "ProjectConfig",

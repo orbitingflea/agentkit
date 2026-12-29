@@ -21,8 +21,6 @@ from agentkit.review._git import (
     run_git,
 )
 from agentkit.review._pr.models import (
-    InlineCommentUnsupportedError,
-    PrivacyGateBlockedError,
     PrMetadata,
     PrRef,
     PrState,
@@ -71,38 +69,10 @@ def parse_pr_ref(raw: str, *, default_repo_slug: str | None = None) -> PrRef:
 
 
 class GitHubClient(Protocol):
-    """Minimal GitHub operations needed for PR review and deterministic publishing."""
-
-    def viewer_login(self) -> str | None:
-        """Return the authenticated GitHub username, or None if unavailable."""
+    """Minimal GitHub operations needed for PR review."""
 
     def get_pr(self, ref: PrRef) -> PrMetadata:
         """Fetch live pull request metadata."""
-
-    def create_review_comment(
-        self,
-        ref: PrRef,
-        *,
-        commit_id: str,
-        path: str,
-        line: int,
-        body: str,
-        start_line: int | None = None,
-    ) -> tuple[str, str]:
-        """Post one inline PR review comment and return (remote_id, remote_url)."""
-
-    def create_issue_comment(self, ref: PrRef, *, body: str) -> tuple[str, str]:
-        """Post one regular PR comment and return (remote_id, remote_url)."""
-
-    def create_issue(
-        self,
-        ref: PrRef,
-        *,
-        title: str,
-        body: str,
-        labels: tuple[str, ...] = (),
-    ) -> tuple[str, str]:
-        """Create one GitHub issue and return (remote_id, remote_url)."""
 
     def ensure_pr_repo(
         self,
@@ -115,54 +85,11 @@ class GitHubClient(Protocol):
         """Return a read-only git repo path containing PR base, head, and extra_revs."""
 
 
-class _GhApiError(InputError):
-    """InputError carrying the raw gh error detail without the endpoint prefix."""
-
-    def __init__(self, method: str, endpoint: str, detail: str) -> None:
-        super().__init__(f"gh api {method} {endpoint} failed: {detail}")
-        self.detail = detail
-
-
-def _is_privacy_block_message(detail: str) -> bool:
-    low = detail.lower()
-    if "(checker " in low or "upstream host " in low or "http 503" in low:
-        return False
-    return (
-        "blocked by privacy" in low
-        or "privacy policy" in low
-        or "privacy-recheck" in low
-        or "privacy gate" in low
-    )
-
-
-def _is_inline_unsupported_message(detail: str) -> bool:
-    low = detail.lower()
-    return (
-        "422" in low
-        or "unprocessable" in low
-        or "validation failed" in low
-        or "pull_request_review_thread" in low
-        or "could not be resolved" in low
-    )
-
-
-def _run_gh_api(
-    endpoint: str,
-    *,
-    method: str = "GET",
-    payload: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    cmd = ["gh", "api", "--hostname", "github.com", "--method", method, endpoint]
-    stdin_bytes = b""
-    if payload is not None:
-        cmd.extend(["--input", "-"])
-        stdin_bytes = json.dumps(payload, ensure_ascii=True).encode("utf-8")
+def _run_gh_api(endpoint: str) -> dict[str, Any]:
+    cmd = ["gh", "api", "--hostname", "github.com", endpoint]
     try:
         proc = subprocess.run(
-            cmd,
-            input=stdin_bytes,
-            capture_output=True,
-            check=False,
+            cmd, stdin=subprocess.DEVNULL, capture_output=True, check=False
         )
     except OSError as exc:
         raise InputError(f"failed to run gh api {endpoint}: {exc}") from exc
@@ -172,9 +99,7 @@ def _run_gh_api(
         detail = (
             "\n".join(p for p in (stderr, stdout) if p) or f"exit {proc.returncode}"
         )
-        if _is_privacy_block_message(detail):
-            raise PrivacyGateBlockedError(detail)
-        raise _GhApiError(method, endpoint, detail)
+        raise InputError(f"gh api {endpoint} failed: {detail}")
     try:
         parsed = json.loads(stdout)
     except json.JSONDecodeError as exc:
@@ -273,11 +198,6 @@ def _is_partial_clone(repo: RepoInfo) -> bool:
 class GhCliGitHubClient:
     """GitHubClient implementation backed by the local `gh` CLI and `git`."""
 
-    def viewer_login(self) -> str | None:
-        data = _run_gh_api("user")
-        login = data.get("login")
-        return login.strip() if isinstance(login, str) and login.strip() else None
-
     def get_pr(self, ref: PrRef) -> PrMetadata:
         data = _run_gh_api(f"repos/{ref.repo_slug}/pulls/{ref.number}")
         base = data.get("base")
@@ -320,76 +240,6 @@ class GhCliGitHubClient:
             base_ref=str(base.get("ref") or ""),
             head_ref=str(head.get("ref") or ""),
             author=author,
-        )
-
-    def create_review_comment(
-        self,
-        ref: PrRef,
-        *,
-        commit_id: str,
-        path: str,
-        line: int,
-        body: str,
-        start_line: int | None = None,
-    ) -> tuple[str, str]:
-        payload: dict[str, Any] = {
-            "body": body,
-            "commit_id": commit_id,
-            "path": path,
-            "line": line,
-            "side": "RIGHT",
-        }
-        if start_line is not None and start_line < line:
-            payload["start_line"] = start_line
-            payload["start_side"] = "RIGHT"
-        try:
-            data = _run_gh_api(
-                f"repos/{ref.repo_slug}/pulls/{ref.number}/comments",
-                method="POST",
-                payload=payload,
-            )
-        except _GhApiError as exc:
-            if _is_inline_unsupported_message(exc.detail):
-                raise InlineCommentUnsupportedError(str(exc)) from exc
-            raise
-        return str(data.get("id") or ""), str(data.get("html_url") or "")
-
-    def create_issue_comment(self, ref: PrRef, *, body: str) -> tuple[str, str]:
-        data = _run_gh_api(
-            f"repos/{ref.repo_slug}/issues/{ref.number}/comments",
-            method="POST",
-            payload={"body": body},
-        )
-        return str(data.get("id") or ""), str(data.get("html_url") or "")
-
-    def create_issue(
-        self,
-        ref: PrRef,
-        *,
-        title: str,
-        body: str,
-        labels: tuple[str, ...] = (),
-    ) -> tuple[str, str]:
-        payload: dict[str, Any] = {"title": title, "body": body}
-        if labels:
-            payload["labels"] = list(labels)
-        try:
-            data = _run_gh_api(
-                f"repos/{ref.repo_slug}/issues",
-                method="POST",
-                payload=payload,
-            )
-        except _GhApiError as exc:
-            if labels and "422" in exc.detail and "label" in exc.detail.lower():
-                data = _run_gh_api(
-                    f"repos/{ref.repo_slug}/issues",
-                    method="POST",
-                    payload={"title": title, "body": body},
-                )
-            else:
-                raise
-        return str(data.get("number") or data.get("id") or ""), str(
-            data.get("html_url") or ""
         )
 
     def ensure_pr_repo(

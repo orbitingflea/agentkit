@@ -1,7 +1,5 @@
 **Severity:** ${severity}
-${location}**Source PR:** #${number}
+**Location:** `${location}`
+**Source PR:** ${url}
 
 ${problem}
-
-<!-- location -->
-**Location:** `${location}`

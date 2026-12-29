@@ -1,0 +1,45 @@
+"""Find the one machine that owns the issues."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from pathlib import Path
+
+from agentkit._issue_tracker._client import RemoteTracker
+from agentkit._issue_tracker._folder import IssueFolder
+from agentkit._issue_tracker._types import IssueError, IssueTracker
+
+
+def _base_dir(variable: str, fallback: str) -> Path:
+    configured = os.environ.get(variable, "")
+    base = Path(configured) if os.path.isabs(configured) else Path.home() / fallback
+    return base / "agentkit-issue"
+
+
+def default_root() -> Path:
+    """Return the folder of issue documents on the machine that owns them."""
+    return _base_dir("XDG_DATA_HOME", ".local/share")
+
+
+def owner_url() -> str | None:
+    """Return the address of the machine that owns the issues, or None on that machine."""
+    path = _base_dir("XDG_CONFIG_HOME", ".config") / "config.toml"
+    if not os.path.lexists(path):
+        return None
+    try:
+        config = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise IssueError(f"{path}: {exc}") from exc
+    url = config.pop("url", "")
+    if config or not str(url).startswith(("http://", "https://")):
+        raise IssueError(f"{path}: expected only `url`, the http address of the owner")
+    return url
+
+
+def open_tracker() -> IssueTracker:
+    """Open the local folder on the owner, or a connection to the owner elsewhere."""
+    url = owner_url()
+    if url is None:
+        return IssueFolder(default_root())
+    return RemoteTracker(url)

@@ -13,8 +13,18 @@ import agentkit
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src/agentkit"
-MODULES = {"agent", "doc", "helper", "chat", "memory", "review", "store", "task"}
-WITHOUT_AGENT = {"chat", "task"}
+MODULES = {
+    "agent",
+    "chat",
+    "doc",
+    "helper",
+    "issue",
+    "memory",
+    "review",
+    "store",
+    "task",
+}
+WITHOUT_AGENT = {"chat", "issue", "task"}
 EXTRA_FILES = {
     "agent": ("src/agentkit/_sync", "docs/agent.md"),
     "helper": (
@@ -30,6 +40,7 @@ NAMED_ELSEWHERE = {
         'ORGANIZER_ENV_VAR = "AGENTKIT_MEMORY_ORGANIZER"',
         "Current-state pages keep only verified sourced claims that add information beyond current code and never contradict it; search available archives before deleting unsourced claims, and reconcile overlapping facts with `agentkit memory` if enabled. Historical `Record` pages stay intact except for factual errors or deprecation. Finish by passing `${check_cmd}`, committing explicit paths, and running `${mark_visited_cmd}`.",
     },
+    "issue": {'help="Token file written by `agentkit store token issue`.",'},
     "memory": {
         f'agentkit_helper_control: str = "{control}"'
         for control in ("more_requests", "send_posts", "retry_batch")

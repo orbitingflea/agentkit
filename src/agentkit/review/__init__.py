@@ -301,7 +301,7 @@ def pr_review(
     config_ref: str | None = None,
     github_client: GitHubClient | None = None,
 ) -> PrReviewResult:
-    """Review a GitHub pull request and deterministically publish findings when eligible."""
+    """Review a GitHub pull request and file the findings in the issue tracker."""
     from agentkit.review._pr import execute_pr_review
 
     return execute_pr_review(

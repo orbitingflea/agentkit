@@ -8,15 +8,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_pr_autopublish import FakeGitHubClient, _make_pr
+from test_pr_issues import FakeGitHubClient, _make_pr
 
 from agentkit.review import InputError
 from agentkit.review._pr.github import GhCliGitHubClient
-from agentkit.review._pr.models import (
-    InlineCommentUnsupportedError,
-    PrivacyGateBlockedError,
-    PrRef,
-)
+from agentkit.review._pr.models import PrRef
 
 
 def _proc(
@@ -30,34 +26,18 @@ def _proc(
     )
 
 
-def test_gh_cli_client_get_pr_viewer_and_write_error_mapping(
+def test_gh_cli_client_get_pr_and_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = GhCliGitHubClient()
     ref = PrRef("alice/demo", 7)
-
-    seen_cmds: list[list[str]] = []
-
-    def _rec_proc(rc: int = 0, stdout: str = "", stderr: str = "") -> Any:
-        def _run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[bytes]:
-            seen_cmds.append(list(cmd))
-            return _proc(rc, stdout, stderr)
-
-        return _run
-
-    monkeypatch.setattr(
-        "agentkit.review._pr.github.subprocess.run",
-        _rec_proc(0, json.dumps({"login": "alice"})),
-    )
-    assert client.viewer_login() == "alice"
-    assert ["--hostname", "github.com"] == seen_cmds[-1][2:4]
 
     monkeypatch.setattr(
         "agentkit.review._pr.github.subprocess.run",
         lambda *_a, **_kw: _proc(1, stderr="not logged in"),
     )
     with pytest.raises(InputError, match="not logged in"):
-        client.viewer_login()
+        client.get_pr(ref)
 
     pr_payload = {
         "html_url": "https://github.com/ExternalOrg/Moved/pull/7",
@@ -82,80 +62,6 @@ def test_gh_cli_client_get_pr_viewer_and_write_error_mapping(
     assert meta.state == "merged"
     assert meta.base_sha == "a" * 40
     assert meta.head_sha == "b" * 40
-
-    # HTTP 422 on inline review comment maps to InlineCommentUnsupportedError.
-    monkeypatch.setattr(
-        "agentkit.review._pr.github.subprocess.run",
-        lambda *_a, **_kw: _proc(1, stderr="HTTP 422: Validation Failed"),
-    )
-    with pytest.raises(InlineCommentUnsupportedError):
-        client.create_review_comment(
-            ref, commit_id="b" * 40, path="a.py", line=3, body="msg"
-        )
-
-    # Unrelated failure on PR #422 must NOT be misclassified as 422 inline unsupported.
-    monkeypatch.setattr(
-        "agentkit.review._pr.github.subprocess.run",
-        lambda *_a, **_kw: _proc(1, stderr="HTTP 500: Internal Server Error"),
-    )
-    with pytest.raises(InputError) as exc_422:
-        client.create_review_comment(
-            PrRef("alice/demo", 422),
-            commit_id="b" * 40,
-            path="a.py",
-            line=3,
-            body="msg",
-        )
-    assert not isinstance(exc_422.value, InlineCommentUnsupportedError)
-
-    # Privacy gate policy block maps to PrivacyGateBlockedError, while proxy 503
-    # checker outages and disallowed-host 403 stay operational InputError.
-    monkeypatch.setattr(
-        "agentkit.review._pr.github.subprocess.run",
-        lambda *_a, **_kw: _proc(1, stderr="blocked by privacy policy: leaked path"),
-    )
-    with pytest.raises(PrivacyGateBlockedError, match="leaked path"):
-        client.create_issue_comment(ref, body="msg")
-
-    for op_err in (
-        "Blocked by privacy gate (checker failed): runner down (HTTP 503)",
-        "Blocked by privacy gate: upstream host 'evil.example' is not allowed",
-    ):
-        monkeypatch.setattr(
-            "agentkit.review._pr.github.subprocess.run",
-            lambda *_a, _e=op_err, **_kw: _proc(1, stderr=_e),
-        )
-        with pytest.raises(InputError) as exc_op:
-            client.create_issue_comment(ref, body="msg")
-        assert not isinstance(exc_op.value, PrivacyGateBlockedError)
-
-    # Label 422 on create_issue retries cleanly even when label detail is in stdout JSON.
-    calls: list[dict[str, Any]] = []
-
-    def _fake_issue_run(
-        cmd: list[str], **kw: Any
-    ) -> subprocess.CompletedProcess[bytes]:
-        body = json.loads(kw["input"].decode("utf-8"))
-        calls.append(body)
-        if "labels" in body:
-            return _proc(
-                1,
-                stdout='{"message":"Validation Failed","errors":[{"field":"labels"}]}',
-                stderr="gh: Validation Failed (HTTP 422)",
-            )
-        return _proc(
-            0,
-            json.dumps(
-                {"number": 44, "html_url": "https://github.com/alice/demo/issues/44"}
-            ),
-        )
-
-    monkeypatch.setattr("agentkit.review._pr.github.subprocess.run", _fake_issue_run)
-    num, url = client.create_issue(ref, title="Bug", body="Details", labels=("nit",))
-    assert (num, url) == ("44", "https://github.com/alice/demo/issues/44")
-    assert len(calls) == 2
-    assert calls[0]["labels"] == ["nit"]
-    assert "labels" not in calls[1]
 
 
 def test_gh_cli_ensure_pr_repo_reuses_local_or_fetches_offline(
@@ -357,7 +263,7 @@ def test_execute_pr_review_uses_host_staging_dir_for_temp_pr_repo(
             seen_dest_dirs.append(dest_dir)
             return super().ensure_pr_repo(pr, dest_dir=dest_dir, **kw)
 
-    fake_client = _RecordingClient(repo_path=git_repo.path, pr_states=[pr], viewer=None)
+    fake_client = _RecordingClient(repo_path=git_repo.path, pr=pr)
     stage_root = tmp_path / "custom_staging"
     host = host_config_writer(
         "pr_stage.toml",
@@ -432,7 +338,7 @@ def test_execute_pr_review_boundary_checks_skip_unrelated_cwd_and_cover_full_rep
             )
             return bare
 
-    bare_client = _BareCloneClient(repo_path=git_repo.path, pr_states=[pr], viewer=None)
+    bare_client = _BareCloneClient(repo_path=git_repo.path, pr=pr)
 
     dotfiles = type(git_repo).init(tmp_path / "dotfiles_home")
     dotfiles.commit("init", files={".bashrc": "export X=1\n"})

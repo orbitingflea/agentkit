@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import secrets
@@ -11,7 +10,6 @@ import urllib.parse
 from collections.abc import Generator
 from pathlib import Path
 
-from agentkit._slots import atomic_write_bytes
 from agentkit._store_access._core import ask, unknown_answer
 from agentkit._store_access._types import (
     ClientConfig,
@@ -26,6 +24,8 @@ def _hash_token(token: str) -> str:
 
 @contextlib.contextmanager
 def private_file_lock(path: Path) -> Generator[None]:
+    import fcntl
+
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_name(f".{path.name}.lock")
     with lock_path.open("a+b") as handle:
@@ -37,6 +37,8 @@ def private_file_lock(path: Path) -> Generator[None]:
 
 
 def write_private_json(path: Path, payload: object) -> None:
+    from agentkit._slots import atomic_write_bytes
+
     path.parent.mkdir(parents=True, exist_ok=True)
     body = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     atomic_write_bytes(path, body, prefix=".tmp-")
