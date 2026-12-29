@@ -76,7 +76,7 @@ def execute_pr_review(
     github_client: GitHubClient | None = None,
     issue_tracker: IssueTracker | None = None,
 ) -> PrReviewResult:
-    """Fetch PR metadata, run code-review over the PR range, and file the findings as issues."""
+    """Fetch PR metadata, run code-review over the PR range, and file a merged PR's findings."""
     eff_project_file = (
         project_file
         if project_file is not None
@@ -149,7 +149,7 @@ def execute_pr_review(
     if (
         review_res.findings
         and review_res.status == "ok"
-        and initial_pr.state != "closed"
+        and initial_pr.state == "merged"
     ):
         issues, issue_error = file_findings(
             initial_pr, review_res.findings, scrubber, issue_tracker

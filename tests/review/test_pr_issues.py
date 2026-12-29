@@ -80,7 +80,7 @@ def _make_pr(
     *,
     repo_slug: str = "alice/demo",
     number: int = 12,
-    state: PrState = "open",
+    state: PrState = "merged",
 ) -> PrMetadata:
     return PrMetadata(
         repo_slug=repo_slug,
@@ -139,24 +139,29 @@ def _verdict(problem: str) -> str:
     return "important" if "Magic" in problem else "nit"
 
 
-@pytest.mark.parametrize("state", ["open", "merged"])
-def test_kept_findings_become_issues_once(
-    state: PrState, tmp_path: Path, git_repo: Any, host_config_writer: Any
+def test_kept_findings_become_issues_once_the_pr_is_merged(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
 ) -> None:
-    meta = _make_pr(*_seed_pr_repo(git_repo), state=state)
+    shas = _seed_pr_repo(git_repo)
+    meta = _make_pr(*shas)
     host = _host(host_config_writer, tmp_path)
     seats = _Seats()
 
-    def _review() -> dict[str, Any]:
+    def _review(pr: PrMetadata = meta) -> dict[str, Any]:
         result = pr_review(
-            meta.url,
+            pr.url,
             host_config=host,
             runner_override={"fake": seats},
-            github_client=FakeGitHubClient(repo_path=git_repo.path, pr=meta),
+            github_client=FakeGitHubClient(repo_path=git_repo.path, pr=pr),
         )
         return serialize_pr_outcome(result)
 
+    before = _review(_make_pr(*shas, state="open"))
+    assert (before["status"], len(before["findings"])) == ("ok", 2)
+    assert open_tracker().find() == []
+
     out = _review()
+    assert len(seats.finder_prompts) == 1
     assert out["status"] == "ok"
     assert out["reminder"] == "Fix blocking issues"
     assert out["issue_error"] is None
