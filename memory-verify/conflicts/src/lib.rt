@@ -176,6 +176,7 @@ pub fn h7_cross_pool_gate(
     local_unchanged_or_deleted: bool,
 ) -> GateDecision
     requires { synced_partner.after_present ≡ specs.opt_is_some synced_partner.live_before_rev }
+    requires { synced_partner.live_before_rev ≡ None → synced_partner.before_is_legacy ≡ false }
     ensures {
         specs.H7Gate
             receipts.now
