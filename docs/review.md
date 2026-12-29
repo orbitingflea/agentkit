@@ -34,9 +34,12 @@ sources:
   - id: git-windows
     resource: "../src/agentkit/review/_git_windows.py"
     title: "Git wrapper for Windows"
+  - id: filing
+    resource: "../src/agentkit/review/_pr/issues.py"
+    title: "Filing of PR findings"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-29T01:41:46+00:00
+  at: 2026-12-29T03:39:27+00:00
 status: stable
 ---
 
@@ -188,6 +191,14 @@ When every required stage meets its seat quorum, `agentkit review` returns `stat
 
 When `code-review` or `pr` returns `status == "ok"`, the JSON output includes a top-level `"reminder"` string if configured. It uses `fail_reminder` when any finding has `blocking: true` and `pass_reminder` otherwise. Set these keys under `[code_review]` in `agentkit.review.toml` or `host.toml`. Project settings override host settings, which take precedence over top-level defaults in `host.toml`.
 
+## Pull requests
+
+`agentkit review pr <URL>` reviews a GitHub pull request, which can be open, merged or closed. It only reads from GitHub. Pass `--since REV` to review only the commits after `REV`.
+
+If the review is complete, each finding is filed in the [issue tracker](issue.md) with its verdict as the label, and its output entry names the `issue`. Known secrets are masked first. A pull request that was closed without a merge files nothing. Findings on an open pull request are filed too, so close the ones that you fix before the merge.[^filing]
+
+A second run on the same commits and rules uses the saved review and files no issue twice. If the tracker cannot be reached, the findings are still in the output, `issue_error` holds the reason and the exit code is `3`. Run the command again to file the rest.
+
 ## Attachments
 
 `code-review`, `privacy-check`, `privacy-recheck`, `classify` and `pr` accept read-only attachments mounted at `/attachments/<NAME>`. `privacy-recheck` accepts them only without a verdict id, because a verdict id reuses the attachments of the blocked run. Attachments have two roles:
@@ -288,3 +299,4 @@ Check the content of a large asset before you upload it, because the proxy does 
 [^proxy]: GitHub write proxy
 [^git-windows]: Git wrapper for Windows
 [^release-asset]: Large release asset inspection
+[^filing]: Filing of PR findings

@@ -1,0 +1,231 @@
+"""Tests for the issue tracker on its owner, over HTTP, and on the command line."""
+
+from __future__ import annotations
+
+import io
+import json
+import threading
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentkit import cli
+from agentkit._issue_tracker import (
+    IssueError,
+    IssueFolder,
+    IssueNotFoundError,
+    IssueServer,
+    IssueTracker,
+    ValidationError,
+    default_root,
+    open_tracker,
+)
+from agentkit._store_access._tokens import issue_token, write_client_config
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("AGENTKIT_STORE_CONFIG", str(tmp_path / "store.json"))
+
+
+def _use_owner(url: str) -> None:
+    config = Path.home() / "config/agentkit-issue/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(f'url = "{url}"\n', encoding="utf-8")
+
+
+@pytest.fixture
+def owner_folder(tmp_path: Path) -> Iterator[Path]:
+    """Serve a folder of another machine, and make this machine its client."""
+    root = tmp_path / "owner/issues"
+    tokens = tmp_path / "tokens.json"
+    write_client_config(
+        tmp_path / "store.json", "http://store.invalid", issue_token(tokens, "laptop")
+    )
+    server = IssueServer(("127.0.0.1", 0), root=root, tokens_path=tokens)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    _use_owner(f"http://127.0.0.1:{server.server_address[1]}")
+    yield root
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+@pytest.fixture(params=["owner", "client"])
+def tracker(request: pytest.FixtureRequest) -> IssueTracker:
+    if request.param == "client":
+        request.getfixturevalue("owner_folder")
+    return open_tracker()
+
+
+def test_issue_life(tracker: IssueTracker) -> None:
+    assert tracker.find() == []
+    body = "\nLine “1”\r\n---\n\nid: x\n\u2028\n"
+    first = tracker.create(repo="Acme/App", title=" Bad\n cast ", body=body)
+    assert (first.id, first.repo, first.title) == ("i-1", "acme/app", "Bad cast")
+    assert (first.state, first.labels) == ("open", ())
+    assert first.body == "Line “1”\n---\n\nid: x\n\u2028"
+    assert tracker.get("i-1") == first
+
+    second = tracker.create(repo="acme/web", title="Slow", labels=["nit", "nit"])
+    assert (second.id, second.labels, second.body) == ("i-2", ("nit",), "")
+    assert tracker.find() == [first, second]
+    assert tracker.find(repo="ACME/app") == [first]
+    assert tracker.find(label="nit") == [second]
+
+    closed = tracker.update("i-1", state="closed")
+    assert (closed.state, closed.title, closed.body) == (
+        "closed",
+        "Bad cast",
+        first.body,
+    )
+    assert tracker.find() == [second]
+    assert tracker.find(state="closed") == [closed]
+    assert tracker.find(state=None) == [closed, second]
+
+    changed = tracker.update("i-2", title="Slower", body="Why", labels=[])
+    assert (changed.title, changed.body, changed.labels) == ("Slower", "Why", ())
+    assert changed.created_at == second.created_at
+
+
+def test_same_text_is_one_issue(tracker: IssueTracker) -> None:
+    first = tracker.create(repo="acme/app", title="Bad", body="Text\n")
+    closed = tracker.update(first.id, state="closed")
+    assert tracker.create(repo="acme/app", title="Bad", body="Text") == closed
+    assert tracker.create(repo="acme/app", title="Bad", body="Other").id == "i-2"
+
+
+def test_bad_requests_change_nothing(tracker: IssueTracker) -> None:
+    fields: dict[str, Any]
+    for fields in (
+        {"repo": "app", "title": "Bad"},
+        {"repo": "acme/app", "title": " \n"},
+        {"repo": "acme/app", "title": "Bad", "labels": [""]},
+        {"repo": "acme/app", "title": "Bad", "body": "\ud800"},
+    ):
+        with pytest.raises(ValidationError):
+            tracker.create(**fields)
+    issue = tracker.create(repo="acme/app", title="Bad")
+    state: Any = "done"
+    with pytest.raises(ValidationError):
+        tracker.update("i-1", state=state)
+    for bad in ("1", "i-01", "../i-1", ""):
+        with pytest.raises(IssueError):
+            tracker.get(bad)
+    for call in (tracker.get, tracker.update):
+        with pytest.raises(IssueNotFoundError, match="no issue i-9"):
+            call("i-9")
+    assert tracker.find(state=None) == [issue]
+
+
+def test_one_document_per_issue() -> None:
+    open_tracker().create(repo="acme/app", title='Say "é"', body="Text", labels=["nit"])
+    document = (default_root() / "i-1.md").read_text(encoding="utf-8")
+    created = document.split("created_at: ")[1].split("\n")[0]
+    assert document == (
+        '---\nid: "i-1"\nrepo: "acme/app"\ntitle: "Say \\"é\\""\nstate: "open"\n'
+        f'labels: ["nit"]\ncreated_at: {created}\nupdated_at: {created}\n---\nText\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('state: "open"', "state: open"),
+        ('state: "open"', 'state: "done"'),
+        ('state: "open"\n', ""),
+        ('id: "i-1"', 'id: "i-2"'),
+        ("---\n", ""),
+        ("Bad", "\udcff"),
+    ],
+)
+def test_a_damaged_document_is_named(old: str, new: str) -> None:
+    tracker = open_tracker()
+    tracker.create(repo="acme/app", title="Bad")
+    path = default_root() / "i-1.md"
+    text = path.read_text(encoding="utf-8").replace(old, new)
+    path.write_bytes(text.encode(errors="surrogateescape"))
+    for call in (tracker.find, lambda: tracker.create(repo="acme/app", title="New")):
+        with pytest.raises(IssueError, match=r"i-1\.md: "):
+            call()
+
+
+def test_parallel_writers_get_their_own_ids(owner_folder: Path) -> None:
+    trackers = [open_tracker(), IssueFolder(owner_folder)] * 10
+
+    def _create(job: tuple[int, IssueTracker]) -> str:
+        number, tracker = job
+        return tracker.create(repo="acme/app", title=f"Bug {number}").id
+
+    with ThreadPoolExecutor(8) as pool:
+        ids = set(pool.map(_create, enumerate(trackers)))
+    assert ids == {f"i-{number}" for number in range(1, 21)}
+
+
+def test_a_client_keeps_no_copy_and_reports_its_owner(
+    owner_folder: Path, tmp_path: Path
+) -> None:
+    open_tracker().create(repo="acme/app", title="Bad")
+    assert (owner_folder / "i-1.md").is_file()
+    assert not default_root().exists()
+
+    write_client_config(tmp_path / "store.json", "http://store.invalid", "wrong")
+    with pytest.raises(IssueError, match="invalid bearer token"):
+        open_tracker().find()
+    _use_owner("http://127.0.0.1:1")
+    with pytest.raises(IssueError, match=r"issue owner http://127\.0\.0\.1:1: "):
+        open_tracker().find()
+
+
+def test_only_the_owner_serves(capsys: pytest.CaptureFixture[str]) -> None:
+    _use_owner("http://owner.invalid")
+    assert cli.main(["issue", "serve", "--tokens", "tokens.json"]) == 1
+    assert "http://owner.invalid" in capsys.readouterr().err
+
+
+def test_config_mistakes_are_errors() -> None:
+    _use_owner("")
+    with pytest.raises(IssueError, match=r"config\.toml: expected only `url`"):
+        open_tracker()
+
+
+def test_command_line(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def _run(*args: str) -> str:
+        assert cli.main(["issue", *args]) == 0
+        return capsys.readouterr().out
+
+    text = tmp_path / "body.md"
+    text.write_text("From a file\n", encoding="utf-8")
+    created = _run(
+        *("create", "--repo", "acme/app", "--title", "Bad"),
+        *("--label", "nit", "--body-file", str(text)),
+    )
+    assert created == "i-1 open acme/app [nit] Bad\n"
+    monkeypatch.setattr("sys.stdin", io.StringIO("From stdin"))
+    _run("create", "--repo", "acme/web", "--title", "Slow", "--body-file", "-")
+    assert _run("list", "--repo", "acme/web") == "i-2 open acme/web Slow\n"
+    assert _run("show", "i-2").endswith("\n---\nFrom stdin\n")
+    assert _run("close", "i-1", "i-2").count(" closed ") == 2
+    assert _run("list") == ""
+    assert _run("reopen", "i-1") == created
+    assert _run("update", "i-1", "--title", "Worse", "--label", "important") == (
+        "i-1 open acme/app [important] Worse\n"
+    )
+    issues = json.loads(_run("list", "--state", "all", "--json"))
+    assert [(i["id"], i["body"]) for i in issues] == [
+        ("i-1", "From a file"),
+        ("i-2", "From stdin"),
+    ]
+    assert cli.main(["issue", "show", "i-9"]) == 1
+    assert capsys.readouterr().err == "agentkit issue: no issue i-9\n"

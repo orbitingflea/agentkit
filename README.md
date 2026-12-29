@@ -1,12 +1,13 @@
 # agentkit
 
-`agentkit` is a command-line suite for running coding agents (Claude Code, Codex, and Antigravity) and giving them shared tools. It covers chat bridges, a Markdown task board, multi-model code review, cross-agent settings sync, shared memory, background session helpers, and an artifact store. [T3 Code](https://github.com/pingdotgg/t3code) is required only for chat bridges and is optional for every other module.
+`agentkit` is a command-line suite for running coding agents (Claude Code, Codex, and Antigravity) and giving them shared tools. It covers chat bridges, a Markdown task board, multi-model code review, an issue tracker, cross-agent settings sync, shared memory, background session helpers, and an artifact store. [T3 Code](https://github.com/pingdotgg/t3code) is required only for chat bridges and is optional for every other module.
 
 ## Modules
 
 - **[Chat](docs/chat.md)** connects Discord, Zulip, WeCom, live Zoom/Google Meet calls (via Attendee), and a local web UI to agent sessions backed by T3 Code. Agents post, edit, read, and open threads through one command-line interface.
 - **[Tasks](docs/task.md)** tracks work in flat Markdown files with `todo`, `in_progress`, `blocked`, and `done` states, plus live status streaming for chat thread titles and dashboards.
 - **[Review](docs/review.md)** runs multi-model code review, privacy checks, and custom classifiers on Git diffs or folders inside read-only sandboxes.
+- **[Issues](docs/issue.md)** tracks problems, including review findings, as one Markdown file each on one machine that other machines connect to.
 - **[Agent runtime and sync](docs/agent.md)** runs stateless sandboxed turns, records a local call ledger, and syncs shared instructions, skills, and hooks across Claude Code, Codex, and Antigravity.
 - **[Memory](docs/memory.md)** extracts atomic Markdown facts from session transcripts into local and shared pools and shows relevant items to active sessions.
 - **[Docs](docs/doc.md)** manages standalone OKF v0.2 documentation repositories with private remote sync, deterministic checks, git checkpoints, and incremental or folder-refresh patrols.
@@ -75,7 +76,7 @@ Put shared instructions in `~/.agents/AGENTS.md`. If `~/.agents/AGENTS.md` is mi
 All modules start enabled. To disable a module, set its switch in `~/.agentkit/config.json` and run `agentkit sync`:
 
 ```json
-{"modules": {"task": true, "memory": false, "review": true, "chat": true, "helper": true}}
+{"modules": {"task": true, "memory": false, "review": true, "issue": true, "chat": true, "helper": true}}
 ```
 
 Disabled commands disappear from `--help`. Background workers omit disabled plugins, and `helper` and `memory` hooks, sweeps, and drains for disabled modules exit without doing work. Setting a switch back to `true` and running `agentkit sync` restores the module with its data intact.

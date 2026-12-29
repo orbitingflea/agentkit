@@ -1,4 +1,4 @@
-"""PR-first review entry and deterministic GitHub auto-publisher."""
+"""PR-first review entry that files the findings as issues."""
 
 from __future__ import annotations
 

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from string import Formatter
 
 from agentkit.review import ConfigError
-from agentkit.review._config.pr import _matches_pattern, parse_repo_pattern
 from agentkit.review._config.project import ClassifierSpec
 from agentkit.review._config.values import (
     _as_str,
@@ -17,6 +17,17 @@ from agentkit.review._config.values import (
     _reject_unknown,
 )
 from agentkit.review._git import parse_repo_slug
+
+_OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _parse_repo_pattern(raw: str) -> str:
+    """Validate and lowercase an 'owner/repo' slug or 'owner/*' wildcard."""
+    if not raw.endswith("/*"):
+        return parse_repo_slug(raw)
+    if not _OWNER_RE.fullmatch(raw[:-2]):
+        raise ValueError(f"expected GitHub owner login: {raw[:-2]!r}")
+    return raw.lower()
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,7 +44,7 @@ class PushGateCheck:
         if repo_slug is None or not self.skip_repos:
             return False
         slug = parse_repo_slug(repo_slug)
-        return _matches_pattern(self.skip_repos, slug, slug.partition("/")[0])
+        return not self.skip_repos.isdisjoint({slug, f"{slug.partition('/')[0]}/*"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +116,7 @@ def _parse_push_gate(
                     f"{item_where}.rebuttal_template: invalid template: {exc}"
                 ) from exc
         skip_repos = _parse_indexed_set(
-            item_tbl, "skip_repos", item_where, parse_repo_pattern
+            item_tbl, "skip_repos", item_where, _parse_repo_pattern
         )
         seen_classifiers.add(classifier)
         checks.append(

@@ -5,8 +5,8 @@ from __future__ import annotations
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
-from typing import Literal
 
+from agentkit._issue_tracker import IssueTracker
 from agentkit.review import (
     DEFAULT_PROJECT_FILE,
     AttachmentInput,
@@ -32,8 +32,8 @@ from agentkit.review._pr.github import (
     _has_pr_history,
     parse_pr_ref,
 )
+from agentkit.review._pr.issues import file_findings
 from agentkit.review._pr.models import PrReviewResult, scrub_pr_result
-from agentkit.review._pr.publish import publish_pr_findings
 from agentkit.review._runner import initial_scrubber
 from agentkit.review._workflow.run import execute_review
 from agentkit.review._workspace.inputs import repo_roots
@@ -74,8 +74,9 @@ def execute_pr_review(
     project_file: PurePosixPath | None = None,
     config_ref: str | None = None,
     github_client: GitHubClient | None = None,
+    issue_tracker: IssueTracker | None = None,
 ) -> PrReviewResult:
-    """Fetch PR metadata, run code-review over the PR range, and auto-publish when eligible."""
+    """Fetch PR metadata, run code-review over the PR range, and file the findings as issues."""
     eff_project_file = (
         project_file
         if project_file is not None
@@ -142,42 +143,30 @@ def execute_pr_review(
             reuse_cached_ok=True,
         )
         scrubber = initial_scrubber(host.harnesses)
-        live_pr, publications, summary, extra_calls, db_errors = publish_pr_findings(
-            initial_pr,
-            review_res,
-            target=target,
-            pr_diff_base=base_sha,
-            host=host,
-            host_config=host_config,
-            github=gh,
-            scrubber=scrubber,
-            runner_override=runner_override,
+
+    issues: dict[str, str] = {}
+    issue_error: str | None = None
+    if review_res.status == "ok" and initial_pr.state != "closed":
+        issues, issue_error = file_findings(
+            initial_pr, review_res.findings, scrubber, issue_tracker
         )
-
-    archive_parts = [p for p in (review_res.archive_error, *db_errors) if p]
-    archive_error = "; ".join(dict.fromkeys(archive_parts)) if archive_parts else None
-
-    status: Literal["ok", "partial", "failed"] = review_res.status
-    if status == "ok" and (
-        summary.blocked_privacy_count > 0 or summary.failed_count > 0
-    ):
-        status = "partial"
+    status = "partial" if issue_error is not None else review_res.status
 
     raw_result = PrReviewResult(
         run_id=review_res.run_id,
         command="pr",
         input_id=review_res.input_id,
         status=status,
-        pr=live_pr,
+        pr=initial_pr,
         reviewed_base=reviewed_base,
         reviewed_head=head_sha,
         findings=review_res.findings,
         dropped=review_res.dropped,
-        publications=publications,
-        publish=summary,
+        issues=issues,
+        issue_error=issue_error,
         step_failures=review_res.step_failures,
-        call_ids=(*review_res.call_ids, *extra_calls),
-        archive_error=archive_error,
+        call_ids=review_res.call_ids,
+        archive_error=review_res.archive_error,
         reminder=review_res.reminder if status == "ok" else None,
     )
     return scrub_pr_result(raw_result, scrubber)

@@ -373,6 +373,13 @@ def _clear_launch_hook_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AGENT_LAUNCH_HOOK", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_issues(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "agentkit._issue_tracker._open._base_dir", lambda *_: tmp_path / "issues"
+    )
+
+
 @pytest.fixture
 def git_repo(tmp_path: Path) -> GitRepo:
     return GitRepo.init(tmp_path / "repo")

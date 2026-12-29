@@ -118,7 +118,7 @@ def _parser() -> argparse.ArgumentParser:
 
     pr_p = sub.add_parser(
         "pr",
-        help="review a GitHub pull request and auto-publish findings when eligible (default)",
+        help="review a GitHub pull request and file the findings in the issue tracker",
         allow_abbrev=False,
     )
     pr_p.add_argument(
@@ -477,6 +477,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(result.recheck_hint, file=sys.stderr)
     if result.archive_error is not None:
         print(f"warning: archive failed: {result.archive_error}", file=sys.stderr)
+    if isinstance(result, PrReviewResult) and result.issue_error is not None:
+        print(f"warning: findings not filed: {result.issue_error}", file=sys.stderr)
     return exit_code_for(result)
 
 

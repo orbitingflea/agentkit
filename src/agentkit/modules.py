@@ -10,13 +10,14 @@ MODULES = {
     "memory": "Store and retrieve project memory.",
     "doc": "Manage standalone documentation repositories.",
     "review": "Review changes.",
+    "issue": "Track issues.",
     "chat": "Read and send messages.",
     "helper": "Run background helpers.",
     "store": "Store and retrieve artifacts.",
 }
 
 # The other modules, and "hooks", need POSIX.
-WINDOWS_MODULES = frozenset({"review"})
+WINDOWS_MODULES = frozenset({"issue", "review"})
 
 BACKGROUND_COMMANDS = {
     "doc": frozenset({"patrol", "sync"}),

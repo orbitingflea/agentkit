@@ -1,50 +1,20 @@
-"""Domain types, errors, scrubbing, and JSON serialization for PR review and publishing."""
+"""Domain types, scrubbing, and JSON serialization for PR review."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
-from types import MappingProxyType
 from typing import Literal
 
 from agentkit.agent import SecretScrubber
 from agentkit.review import (
-    AgentKitReviewError,
     Finding,
     JudgedFinding,
     StepFailure,
     Vote,
 )
-from agentkit.review._store import PublicationKind
 
 PrState = Literal["open", "merged", "closed"]
-PublishItemStatus = Literal[
-    "published",
-    "skipped_duplicate",
-    "blocked_privacy",
-    "failed",
-    "not_published",
-]
-PublishSummaryStatus = Literal[
-    "published",
-    "partial",
-    "blocked",
-    "failed",
-    "nothing_to_publish",
-    "skipped_external",
-    "skipped_denied",
-    "skipped_closed",
-    "skipped_stale",
-    "skipped_review_incomplete",
-]
-
-
-class InlineCommentUnsupportedError(AgentKitReviewError):
-    """Raised when GitHub rejects an inline PR comment target (e.g. HTTP 422)."""
-
-
-class PrivacyGateBlockedError(AgentKitReviewError):
-    """Raised when the privacy gate blocks a GitHub write."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,34 +43,8 @@ class PrMetadata:
 
 
 @dataclass(frozen=True, slots=True)
-class PublishedItem:
-    """Publication outcome for one kept finding."""
-
-    status: PublishItemStatus
-    kind: PublicationKind = "none"
-    url: str | None = None
-    redacted: bool = False
-    reason: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class PrPublishSummary:
-    """Overall deterministic publishing outcome for a PR review run."""
-
-    eligible: bool
-    policy_reason: str
-    pr_state: PrState
-    status: PublishSummaryStatus
-    published_count: int = 0
-    skipped_duplicate_count: int = 0
-    blocked_privacy_count: int = 0
-    failed_count: int = 0
-    message: str = ""
-
-
-@dataclass(frozen=True, slots=True)
 class PrReviewResult:
-    """Outcome of a PR-first `agentkit review pr` run including publication status."""
+    """Outcome of a PR-first `agentkit review pr` run."""
 
     run_id: str
     command: str
@@ -111,8 +55,8 @@ class PrReviewResult:
     reviewed_head: str
     findings: tuple[JudgedFinding, ...]
     dropped: tuple[JudgedFinding, ...]
-    publications: Mapping[str, PublishedItem]
-    publish: PrPublishSummary
+    issues: Mapping[str, str]
+    issue_error: str | None = None
     step_failures: tuple[StepFailure, ...] = ()
     call_ids: tuple[str, ...] = ()
     archive_error: str | None = None
@@ -134,14 +78,6 @@ def scrub_pr_result(result: PrReviewResult, scrubber: SecretScrubber) -> PrRevie
             votes=tuple(Vote(v.seat, v.verdict, scrub(v.reason)) for v in jf.votes),
         )
 
-    scrubbed_pubs = {
-        fid: replace(
-            pub,
-            url=None if pub.url is None else scrub(pub.url),
-            reason=scrub(pub.reason),
-        )
-        for fid, pub in result.publications.items()
-    }
     return replace(
         result,
         pr=replace(
@@ -153,8 +89,7 @@ def scrub_pr_result(result: PrReviewResult, scrubber: SecretScrubber) -> PrRevie
         ),
         findings=tuple(_scrub_judged(jf) for jf in result.findings),
         dropped=tuple(_scrub_judged(jf) for jf in result.dropped),
-        publications=MappingProxyType(scrubbed_pubs),
-        publish=replace(result.publish, message=scrub(result.publish.message)),
+        issue_error=(None if result.issue_error is None else scrub(result.issue_error)),
         step_failures=tuple(
             StepFailure(f.stage, f.seat, scrub(f.error)) for f in result.step_failures
         ),
@@ -163,18 +98,6 @@ def scrub_pr_result(result: PrReviewResult, scrubber: SecretScrubber) -> PrRevie
         ),
         reminder=None if result.reminder is None else scrub(result.reminder),
     )
-
-
-def _serialize_published_item(item: PublishedItem) -> dict[str, object]:
-    out: dict[str, object] = {
-        "status": item.status,
-        "kind": item.kind,
-        "url": item.url,
-        "redacted": item.redacted,
-    }
-    if item.reason:
-        out["reason"] = item.reason
-    return out
 
 
 def serialize_pr_outcome(result: PrReviewResult) -> dict[str, object]:
@@ -188,9 +111,8 @@ def serialize_pr_outcome(result: PrReviewResult) -> dict[str, object]:
             "verdict": jf.verdict,
             "blocking": jf.blocking,
         }
-        pub = result.publications.get(jf.finding.id)
-        if pub is not None:
-            entry["publish"] = _serialize_published_item(pub)
+        if jf.finding.id in result.issues:
+            entry["issue"] = result.issues[jf.finding.id]
         findings_out.append(entry)
 
     out: dict[str, object] = {
@@ -210,7 +132,7 @@ def serialize_pr_outcome(result: PrReviewResult) -> dict[str, object]:
         },
         "findings": findings_out,
         "dropped_count": len(result.dropped),
-        "publish": asdict(result.publish),
+        "issue_error": result.issue_error,
         "step_failures": [asdict(s) for s in result.step_failures],
         "call_ids": list(result.call_ids),
         "archive_error": result.archive_error,

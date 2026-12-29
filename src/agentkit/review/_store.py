@@ -19,32 +19,6 @@ SCHEMA_VERSION = 3
 _BUSY_MS = 60_000
 
 PrivacyStage = Literal["fast", "recheck"]
-PublicationStatus = Literal["published", "blocked_privacy", "failed"]
-PublicationKind = Literal["review_comment", "issue_comment", "issue", "none"]
-
-
-@dataclass(frozen=True, slots=True)
-class PrPublication:
-    """One recorded PR finding publication attempt keyed by (repo_slug, pr_number, finding_key)."""
-
-    repo_slug: str
-    pr_number: int
-    finding_key: str
-    status: PublicationStatus
-    kind: PublicationKind
-    verdict: str
-    location: str
-    problem: str
-    published_body: str
-    remote_id: str | None
-    remote_url: str | None
-    redacted: bool
-    privacy_reason: str
-    error: str
-    run_id: str
-    head_sha: str
-    created_at: str
-    updated_at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +75,6 @@ def _connect(path: Path) -> sqlite3.Connection:
             con.execute(_RUNS_DDL)
             con.execute(_RUNS_INDEX_DDL)
             con.execute(_PRIVACY_VERDICT_DDL)
-            con.execute(_PR_PUBLICATION_DDL)
             con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     elif not _has_index(con, _RUNS_INDEX_NAME) and _has_table(con, "review_run"):
         with con:
@@ -157,30 +130,6 @@ CREATE TABLE IF NOT EXISTS privacy_verdict (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (payload_hash, rules_digest, repo_slug)
-)
-"""
-
-_PR_PUBLICATION_DDL = """
-CREATE TABLE IF NOT EXISTS pr_publication (
-    repo_slug TEXT NOT NULL,
-    pr_number INTEGER NOT NULL,
-    finding_key TEXT NOT NULL,
-    status TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    verdict TEXT NOT NULL,
-    location TEXT NOT NULL,
-    problem TEXT NOT NULL,
-    published_body TEXT NOT NULL,
-    remote_id TEXT,
-    remote_url TEXT,
-    redacted INTEGER NOT NULL,
-    privacy_reason TEXT NOT NULL,
-    error TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    head_sha TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (repo_slug, pr_number, finding_key)
 )
 """
 
@@ -413,88 +362,3 @@ def save_privacy_verdict(
         ).fetchone()
     assert row is not None
     return PrivacyVerdict(*row)
-
-
-def _row_to_publication(row: tuple[Any, ...]) -> PrPublication:
-    vals = list(row[:18])
-    vals[11] = bool(vals[11])
-    return PrPublication(*vals)
-
-
-_PUB_COLS = (
-    "repo_slug, pr_number, finding_key, status, kind, verdict, location, "
-    "problem, published_body, remote_id, remote_url, redacted, "
-    "privacy_reason, error, run_id, head_sha, created_at, updated_at"
-)
-
-
-def read_pr_publication(
-    db_path: Path, repo_slug: str, pr_number: int, finding_key: str
-) -> PrPublication | None:
-    """Read a recorded PR publication by (repo_slug, pr_number, finding_key), or None."""
-    row = _query_one(
-        db_path,
-        "pr_publication",
-        f"SELECT {_PUB_COLS} FROM pr_publication "
-        "WHERE repo_slug = ? AND pr_number = ? AND finding_key = ?",
-        (repo_slug, pr_number, finding_key),
-    )
-    return None if row is None else _row_to_publication(row)
-
-
-def save_pr_publication(
-    db_path: Path, pub: PrPublication, scrubber: SecretScrubber
-) -> PrPublication:
-    """Persist a PR finding publication monotonically (published rows are never downgraded)."""
-    scrub = scrubber.scrub_text
-    params = (
-        pub.repo_slug,
-        pub.pr_number,
-        pub.finding_key,
-        pub.status,
-        pub.kind,
-        scrub(pub.verdict),
-        scrub(pub.location),
-        scrub(pub.problem),
-        scrub(pub.published_body),
-        pub.remote_id,
-        None if pub.remote_url is None else scrub(pub.remote_url),
-        1 if pub.redacted else 0,
-        scrub(pub.privacy_reason),
-        scrub(pub.error),
-        pub.run_id,
-        pub.head_sha,
-        pub.created_at,
-        pub.updated_at,
-    )
-    with contextlib.closing(_connect(db_path)) as con, con:
-        con.execute(
-            f"""
-            INSERT INTO pr_publication ({_PUB_COLS})
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(repo_slug, pr_number, finding_key) DO UPDATE SET
-                status = excluded.status,
-                kind = excluded.kind,
-                verdict = excluded.verdict,
-                location = excluded.location,
-                problem = excluded.problem,
-                published_body = excluded.published_body,
-                remote_id = excluded.remote_id,
-                remote_url = excluded.remote_url,
-                redacted = excluded.redacted,
-                privacy_reason = excluded.privacy_reason,
-                error = excluded.error,
-                run_id = excluded.run_id,
-                head_sha = excluded.head_sha,
-                updated_at = excluded.updated_at
-            WHERE pr_publication.status != 'published'
-            """,
-            params,
-        )
-        row = con.execute(
-            f"SELECT {_PUB_COLS} FROM pr_publication "
-            "WHERE repo_slug = ? AND pr_number = ? AND finding_key = ?",
-            (pub.repo_slug, pub.pr_number, pub.finding_key),
-        ).fetchone()
-    assert row is not None
-    return _row_to_publication(row)
