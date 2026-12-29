@@ -41,7 +41,6 @@ __all__ = [
     "StreamConfig",
     "ZulipCredentials",
     "ZulipSettings",
-    "check_positive_int",
     "load_zuliprc",
     "parse_stream_configs",
     "parse_stream_project",
@@ -49,11 +48,6 @@ __all__ = [
     "resolve_stream_policy",
     "stream_project",
 ]
-
-
-def validate_site_url(value: object, field: str = "site") -> str:
-    """Validate a Zulip `http(s)` site URL without query or fragment."""
-    return validate_http_url(value, field)[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,10 +59,11 @@ class ZulipCredentials:
     api_key: str = ""
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "site", validate_site_url(self.site, "site"))
-        object.__setattr__(
-            self, "email", require_str(self.email, "email", non_empty=True).strip()
-        )
+        object.__setattr__(self, "site", validate_http_url(self.site, "site")[0])
+        email = require_str(self.email, "email", non_empty=True).strip()
+        if not email:
+            raise ValueError("email must be non-empty")
+        object.__setattr__(self, "email", email)
         key = require_str(self.api_key, "api_key", non_empty=True).strip()
         if not key:
             raise ValueError("api_key must be non-empty")

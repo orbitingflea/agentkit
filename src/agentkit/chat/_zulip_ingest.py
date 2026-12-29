@@ -83,11 +83,6 @@ class ZulipIngest:
 
     def bind(self, router: Router) -> None:
         self._router = router
-        self._state.rebuild_topic_index(
-            router.core,
-            self._settings.project,
-            self._state.allowed_stream_ids(self._settings),
-        )
 
     def wait_ready(self, timeout: float = 5.0) -> bool:
         return self._ready.wait(timeout=timeout)

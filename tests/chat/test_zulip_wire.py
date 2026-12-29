@@ -10,6 +10,7 @@ import pytest
 from agentkit.chat._outbound_text import require_text
 from agentkit.chat._zulip_settings import (
     StreamConfig,
+    ZulipCredentials,
     ZulipSettings,
     load_zuliprc,
     parse_stream_configs,
@@ -45,6 +46,7 @@ from agentkit.chat._zulip_wire import (
     topic_fold,
     topic_title,
 )
+from agentkit.chat.zulip import ZulipAdapter
 
 
 def test_speaker_header_sanitization_and_bot_suffix() -> None:
@@ -247,6 +249,14 @@ def test_zuliprc_and_settings_validation(tmp_path: Path) -> None:
         kw: dict[str, Any] = {"credentials": creds, "streams": [10], **overrides}
         with pytest.raises((TypeError, ValueError)):
             ZulipSettings.from_kwargs(**kw)
+    with pytest.raises(ValueError, match="email"):
+        ZulipCredentials(site="https://z.example", email="   ", api_key="k")
+    adapter = ZulipAdapter(credentials=creds, streams=[10], blocked_stream_ids=[20])
+    assert adapter.owns_project("zulip-10")
+    assert not adapter.owns_project("zulip-0")
+    assert not adapter.owns_project("zulip-20")
+    assert not adapter.owns_project("zulip-99")
+    assert not adapter.owns_project("zulip-\u0661\u0660")
 
 
 def test_phase2_wire_helpers_permalink_reply_uploads_and_topics() -> None:

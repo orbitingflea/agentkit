@@ -359,7 +359,7 @@ def catch_up_streams(
     stop: threading.Event,
     on_message: MessageHandler,
     *,
-    marks: Mapping[int, int] | None = None,
+    marks: Mapping[int, int],
 ) -> None:
     """Read the messages the bridge missed, then handle them in ID order.
 
@@ -368,13 +368,7 @@ def catch_up_streams(
     message is handled before every stream is read.
     """
     resolved_marks = {
-        sid: (
-            marks[sid]
-            if marks is not None and sid in marks
-            else state.highest_user_ext_id(core, stream_project(settings.project, sid))
-            or 0
-        )
-        for sid in sorted(state.allowed_stream_ids(settings))
+        sid: marks.get(sid, 0) for sid in sorted(state.allowed_stream_ids(settings))
     }
     newest = max(resolved_marks.values(), default=0)
     if not newest:

@@ -469,14 +469,3 @@ class RealmState:
             slot = (stream_id, topic_fold(key))
             if self._topic_keys.get(slot) == key:
                 del self._topic_keys[slot]
-
-    def highest_user_ext_id(self, core: Core, project: str) -> int | None:
-        """Return the highest inbound (`role == 'user'`) numeric `ext_id` in `project`."""
-        highest: int | None = None
-        for summary in core.list_threads(project):
-            for msg, ext_id in core.list_message_records(project, summary.key):
-                if msg.role == "user" and is_positive_id(ext_id):
-                    mid = int(ext_id)
-                    if highest is None or mid > highest:
-                        highest = mid
-        return highest
