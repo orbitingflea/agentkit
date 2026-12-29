@@ -259,10 +259,18 @@ class ThreadStore:
         if not self._root.is_dir():
             return []
         return [
-            d.name
-            for d in sorted(self._root.iterdir())
-            if d.is_dir() and is_valid_segment(d.name) and (d / "threads").is_dir()
+            p
+            for p in sorted(os.listdir(self._root))
+            if is_valid_segment(p) and (self._root / p / "threads").is_dir()
         ]
+
+    def has_project(self, p: str) -> bool:
+        return (
+            is_valid_segment(p)
+            and self._root.is_dir()
+            and p in os.listdir(self._root)
+            and (self._root / p / "threads").is_dir()
+        )
 
     def load_exact(self, p: str, tid: str) -> Thread | None:
         if not is_valid_segment(tid) or tid[0] == ".":
@@ -295,14 +303,12 @@ class ThreadStore:
         blocks_post: bool = True,
         staged: StagedFiles | None = None,
     ) -> Message:
-        """Append a message; `staged` files are kept with it and name its `files`."""
         for v, nm in ((author_id, "author_id"), (reply_hint, "reply_hint")):
             if v is not None and not isinstance(v, str):
                 raise TypeError(f"{nm} must be a string or None")
-        if not isinstance(addressed, bool):
-            raise TypeError("addressed must be a bool")
-        if not isinstance(blocks_post, bool):
-            raise TypeError("blocks_post must be a bool")
+        for v, nm in ((addressed, "addressed"), (blocks_post, "blocks_post")):
+            if not isinstance(v, bool):
+                raise TypeError(f"{nm} must be a bool")
         check_str(ext_id, "ext_id")
         check_str(reply_to, "reply_to")
         if (
@@ -347,7 +353,6 @@ class ThreadStore:
     def staged_files(
         self, p: str, files: object
     ) -> AbstractContextManager[StagedFiles | None]:
-        """Copy inbound files for `append_message`; call without holding the lock."""
         return staged_attachments(self._threads_dir(p), files)
 
     def open_files(

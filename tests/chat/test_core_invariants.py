@@ -404,10 +404,21 @@ def test_list_thread_rows_mtime_parity_syscalls_and_case_aliases(
         assert len(p1_json_stats) == 3 and len(set(p1_json_stats)) == 3
         assert len(p1_jsonl_stats) == 3 and len(set(p1_jsonl_stats)) == 3
 
-        # Case-alias rejection: uppercase aliases never match on-disk lowercase dirs.
+        # Case-alias and overlong-name rejection: never read or scan non-exact dirs.
         stat_paths.clear()
+        list_all_calls: list[str] = []
+        orig_list_all = ThreadStore.list_all
+
+        def spy_list_all(self: ThreadStore, p: str) -> list[Any]:
+            list_all_calls.append(p)
+            return orig_list_all(self, p)
+
+        monkeypatch.setattr(ThreadStore, "list_all", spy_list_all)
         assert core.list_all_threads(channel="P1") == []
         assert core.list_all_threads(channel="HIDDEN") == []
+        assert core.list_all_threads(channel="x" * 500) == []
+        assert list_all_calls == []
+        monkeypatch.setattr(ThreadStore, "list_all", orig_list_all)
         ch_alias, alias_rows = core.list_thread_rows(channel="P1", status="all")
         assert ch_alias == [Channel("P1", "UpperAlias")]
         assert alias_rows == []
