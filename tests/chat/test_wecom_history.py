@@ -21,11 +21,7 @@ from agentkit.chat._wecom_mcp import (
     WeComMsgMcpClient,
     _fmt_beijing,
 )
-from agentkit.chat._wecom_wire import (
-    ENV_WECOM_MSG_MCP_URL,
-    InboundMessage,
-    WeComHistoryPollConfig,
-)
+from agentkit.chat._wecom_wire import ENV_WECOM_MSG_MCP_URL, WeComHistoryPollConfig
 from agentkit.chat.testing import MockRuntime
 from agentkit.chat.wecom import WeComAdapter
 
@@ -473,19 +469,40 @@ def test_delayed_final_poll_keeps_only_the_active_seconds(tmp_path: Path) -> Non
 
 def test_replay_after_store_before_checkpoint(tmp_path: Path) -> None:
     adapter = WeComAdapter(bot_id="bot", secret="test", data_dir=tmp_path)
-    bridge = Bridge(tmp_path)
+    bridge, proj = Bridge(tmp_path), adapter.chat_project("group", "wr")
     with (
         Core(data_dir=tmp_path, adapter=adapter) as core,
         Router(core, runtime=MockRuntime(), data_dir=tmp_path) as router,
     ):
-        store = adapter._store(router, "group", "wr", "team")
+
+        def store(
+            text: str, ext_id: str, addressed: bool, *, require_new: bool = False
+        ) -> str:
+            return router.ingest_message(
+                proj,
+                "wr",
+                text,
+                title="team",
+                ext_id=ext_id,
+                addressed=addressed,
+                require_new=require_new,
+            ).thread.id
+
         thread = store("same", "original", True)
         assert store("same", "original", True) == thread
-        adapter._history = bridge.tracker
-        replay = InboundMessage(
-            "original", "wr", "group", "bob", "same", T0, msgtype="text"
+        assert (
+            bridge.tracker.receive(
+                "wr",
+                "text",
+                "same",
+                T0,
+                text="same",
+                ext_id="original",
+                known=lambda eid: core.has_ext_id(proj, thread, eid),
+                store=store,
+            )
+            is None
         )
-        assert adapter._store_inbound(router, replay) is None
         assert bridge.history.queries == []
         assert (
             bridge.tracker.receive(
@@ -503,8 +520,10 @@ def test_replay_after_store_before_checkpoint(tmp_path: Path) -> None:
         bridge.restart()
         bridge.history.show(T0 + 1, "same")
         assert bridge.tracker.poll("wr", ActiveWindow(T0, T0 + 10), store) == thread
-        messages = core.list_messages(adapter.chat_project("group", "wr"), "wr")
-        assert [m.text for m in messages] == ["same", "[bob] same"]
+        assert [m.text for m in core.list_messages(proj, "wr")] == [
+            "same",
+            "[bob] same",
+        ]
 
 
 @pytest.mark.parametrize("checkpointed", [False, True])

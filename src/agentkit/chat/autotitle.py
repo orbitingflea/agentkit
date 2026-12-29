@@ -105,6 +105,12 @@ class AutoTitleWatcher:
             )
             self._thread.start()
 
+    @property
+    def tracked_threads(self) -> frozenset[tuple[str, str]]:
+        """Project/thread keys currently cached for milestone activity tracking."""
+        with self._lock:
+            return frozenset(self._activity)
+
     def __enter__(self) -> Self:
         return self
 

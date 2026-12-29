@@ -401,30 +401,32 @@ class ThreadStore:
 
     def find_by_ext_id(self, p: str, tid: str, ext_id: str) -> Message | None:
         with self._cache_lock:
-            cached = self._get_log(p, tid)
-            if cached is None:
-                return None
-            found = cached.find_ext(ext_id, live_only=True)
+            c = self._get_log(p, tid)
+            found = None if c is None else c.find_ext(ext_id, live_only=True)
             return None if found is None else found.message
 
     def find_by_ext_id_any(self, p: str, tid: str, ext_id: str) -> LogEntry | None:
         with self._cache_lock:
-            cached = self._get_log(p, tid)
-            return None if cached is None else cached.find_ext(ext_id, live_only=False)
+            c = self._get_log(p, tid)
+            return None if c is None else c.find_ext(ext_id, live_only=False)
+
+    def has_exact_ext_id(
+        self, p: str, tid: str, ext_id: str, *, live_only: bool = False
+    ) -> bool:
+        with self._cache_lock:
+            c = self._get_log(p, tid)
+            return (
+                c is not None
+                and c.find_ext(ext_id, live_only=live_only, exact_only=True) is not None
+            )
 
     def has_exact_live_ext_id(self, p: str, tid: str, ext_id: str) -> bool:
-        """Return whether a live message in `(p, tid)` has exact non-empty `ext_id`."""
-        with self._cache_lock:
-            cached = self._get_log(p, tid)
-            return (
-                cached is not None
-                and cached.find_ext(ext_id, live_only=True, exact_only=True) is not None
-            )
+        return self.has_exact_ext_id(p, tid, ext_id, live_only=True)
 
     def log(self, p: str, tid: str) -> ThreadLog:
         with self._cache_lock:
-            cached = self._get_log(p, tid)
-            return ThreadLog() if cached is None else cached.to_thread_log()
+            c = self._get_log(p, tid)
+            return ThreadLog() if c is None else c.to_thread_log()
 
     def log_signature(self, p: str, tid: str) -> tuple[int, int] | None:
         try:
@@ -435,17 +437,17 @@ class ThreadStore:
 
     def list_messages(self, p: str, tid: str) -> list[Message]:
         with self._cache_lock:
-            cached = self._get_log(p, tid)
-            if cached is None:
-                return []
-            return [e.message for e in cached.entries if not e.deleted]
+            c = self._get_log(p, tid)
+            return [] if c is None else [e.message for e in c.entries if not e.deleted]
 
     def list_message_records(self, p: str, tid: str) -> list[tuple[Message, str]]:
         with self._cache_lock:
-            cached = self._get_log(p, tid)
-            if cached is None:
-                return []
-            return [(e.message, e.ext_id) for e in cached.entries if not e.deleted]
+            c = self._get_log(p, tid)
+            return (
+                []
+                if c is None
+                else [(e.message, e.ext_id) for e in c.entries if not e.deleted]
+            )
 
     def list_messages_after(
         self,
@@ -479,8 +481,8 @@ class ThreadStore:
 
     def has_user_messages(self, p: str, tid: str) -> bool:
         with self._cache_lock:
-            cached = self._get_log(p, tid)
-            return cached is not None and cached.user_count > 0
+            c = self._get_log(p, tid)
+            return c is not None and c.user_count > 0
 
     def thread_mtime(self, p: str, tid: str) -> float:
         stem = f"{self._threads_dir(p)}/{segment(tid, 'thread_id')}"
