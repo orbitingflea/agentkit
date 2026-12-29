@@ -37,11 +37,15 @@ def read_mxc_error(stderr: bytes) -> Literal["timed_out", "failed"] | None:
             continue
         try:
             error = json.loads(line)["error"]
-            code, message = error["code"], error["message"]
         except (ValueError, KeyError, TypeError):
             continue
-        if code in _ERROR_CODES:
-            return "timed_out" if message.startswith(_TIMEOUT_PREFIX) else "failed"
+        if not isinstance(error, dict):
+            continue
+        if error.get("code") in _ERROR_CODES:
+            message = error.get("message")
+            if isinstance(message, str) and message.startswith(_TIMEOUT_PREFIX):
+                return "timed_out"
+            return "failed"
     return None
 
 

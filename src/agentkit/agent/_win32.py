@@ -27,8 +27,11 @@ _WAIT_TIMEOUT = 258
 _POLL_MS = 100
 _TEARDOWN_SECONDS = 10.0
 _KILLED_EXIT_CODE = 1
+_SDDL_REVISION_1 = 1
+_PRIVATE_DIR_SDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
 
 if sys.platform == "win32":
+    _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _ntdll = ctypes.WinDLL("ntdll")
     _shell32 = ctypes.WinDLL("shell32", use_last_error=True)
@@ -69,6 +72,13 @@ if sys.platform == "win32":
         _fields_ = [
             ("CompletionKey", ctypes.c_void_p),
             ("CompletionPort", wintypes.HANDLE),
+        ]
+
+    class _SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("nLength", wintypes.DWORD),
+            ("lpSecurityDescriptor", ctypes.c_void_p),
+            ("bInheritHandle", wintypes.BOOL),
         ]
 
     def _declare(library: ctypes.WinDLL, name: str, result: Any, *args: Any) -> Any:
@@ -129,6 +139,22 @@ if sys.platform == "win32":
     _open_process = _declare(_kernel32, "OpenProcess", _HANDLE, _DWORD, _BOOL, _DWORD)
     _resume_process = _declare(_ntdll, "NtResumeProcess", ctypes.c_long, _HANDLE)
     _local_free = _declare(_kernel32, "LocalFree", _HANDLE, _HANDLE)
+    _convert_sddl = _declare(
+        _advapi32,
+        "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+        _BOOL,
+        wintypes.LPCWSTR,
+        _DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(_DWORD),
+    )
+    _create_directory = _declare(
+        _kernel32,
+        "CreateDirectoryW",
+        _BOOL,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(_SecurityAttributes),
+    )
     _command_line_to_argv = _declare(
         _shell32,
         "CommandLineToArgvW",
@@ -150,6 +176,25 @@ if sys.platform == "win32":
             return [words[index] for index in range(count.value)]
         finally:
             _local_free(words)
+
+    def create_private_dir(path: Path) -> None:
+        """Create ``path`` with a protected DACL for owner, admins, and SYSTEM."""
+        descriptor = ctypes.c_void_p()
+        _check(
+            _convert_sddl(
+                _PRIVATE_DIR_SDDL,
+                _SDDL_REVISION_1,
+                ctypes.byref(descriptor),
+                None,
+            )
+        )
+        try:
+            attrs = _SecurityAttributes(
+                ctypes.sizeof(_SecurityAttributes), descriptor.value, False
+            )
+            _check(_create_directory(str(path), ctypes.byref(attrs)))
+        finally:
+            _local_free(descriptor)
 
     class JobProcess:
         """A child process that starts inside its own Job Object, with all its descendants."""
