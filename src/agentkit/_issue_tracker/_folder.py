@@ -65,6 +65,10 @@ class IssueFolder:
     def __init__(self, root: Path) -> None:
         self._root = root
 
+    @property
+    def root(self) -> Path:
+        return self._root
+
     @contextlib.contextmanager
     def _locked(self) -> Generator[None]:
         self._root.parent.mkdir(parents=True, exist_ok=True)

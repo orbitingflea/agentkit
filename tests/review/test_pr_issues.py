@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sqlite3
+import sys
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from agentkit._issue_tracker import IssueError, IssueFolder, open_tracker
+from agentkit._issue_tracker import IssueError, IssueFolder, IssueServer, open_tracker
+from agentkit._store_access._tokens import issue_token, write_client_config
 from agentkit.review import InputError, SeatRequest, SeatResult, pr_review
 from agentkit.review._cli import EXIT_OK, EXIT_PARTIAL, EXIT_USAGE_OR_ERROR, main
 from agentkit.review._pr.format import format_issue_title
@@ -618,3 +622,254 @@ def test_file_issues_refuses_when_issue_module_is_disabled_or_malformed(
     assert code == EXIT_USAGE_OR_ERROR
     assert "config.json" in err
     assert open_tracker().find(state=None) == []
+
+
+def test_switching_trackers_files_findings_instead_of_reusing_unrelated_ids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    meta = _make_pr(*_seed_pr_repo(git_repo), number=12)
+    host = _host(host_config_writer, tmp_path)
+    gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
+    seats = _Seats()
+    folder_a = tmp_path / "issues-a"
+    folder_b = tmp_path / "issues-b"
+    monkeypatch.setattr("agentkit._issue_tracker._open._base_dir", lambda *_: folder_a)
+
+    first = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    assert list(first.issues.values()) == ["i-1", "i-2"]
+    open_tracker().update("i-1", title="Retitled on tracker A", body="No PR link")
+
+    tracker_b = IssueFolder(folder_b)
+    tracker_b.create(
+        repo=meta.repo_slug,
+        title="Unrelated issue mentioning same PR",
+        body=f"See {meta.url}",
+    )
+    tracker_b.create(
+        repo=meta.repo_slug,
+        title="Unrelated issue mentioning pull 123",
+        body=f"See {meta.url}3",
+    )
+    monkeypatch.setattr("agentkit._issue_tracker._open._base_dir", lambda *_: folder_b)
+
+    second = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    assert list(second.issues.values()) == ["i-3", "i-4"]
+    assert len(tracker_b.find(state=None)) == 4
+    assert len(seats.finder_prompts) == 1
+
+    monkeypatch.setattr("agentkit._issue_tracker._open._base_dir", lambda *_: folder_a)
+    back = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    assert back.issues == first.issues
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX token lock")
+def test_switching_to_remote_tracker_files_findings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    meta = _make_pr(*_seed_pr_repo(git_repo), number=12)
+    host = _host(host_config_writer, tmp_path)
+    gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
+    seats = _Seats()
+
+    first = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    assert list(first.issues.values()) == ["i-1", "i-2"]
+
+    remote_root = tmp_path / "remote-issues"
+    tokens = tmp_path / "tokens.json"
+    monkeypatch.setenv("AGENTKIT_STORE_CONFIG", str(tmp_path / "store.json"))
+    write_client_config(
+        tmp_path / "store.json", "http://store.invalid", issue_token(tokens, "laptop")
+    )
+    server = IssueServer(("127.0.0.1", 0), root=remote_root, tokens_path=tokens)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    cfg = tmp_path / "issues" / "config.toml"
+    try:
+        remote_folder = IssueFolder(remote_root)
+        remote_folder.create(
+            repo=meta.repo_slug,
+            title="Unrelated issue mentioning same PR",
+            body=f"See {meta.url}",
+        )
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(
+            f'url = "http://127.0.0.1:{server.server_address[1]}"\n',
+            encoding="utf-8",
+        )
+
+        second = pr_review(
+            meta.url,
+            host_config=host,
+            runner_override={"fake": seats},
+            github_client=gh,
+        )
+        assert list(second.issues.values()) == ["i-2", "i-3"]
+        assert len(remote_folder.find(state=None)) == 3
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_edited_issue_body_without_pr_url_is_not_filed_again(
+    tmp_path: Path,
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    meta = _make_pr(*_seed_pr_repo(git_repo))
+    host = _host(host_config_writer, tmp_path)
+    gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
+    seats = _Seats()
+
+    first = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    tracker = open_tracker()
+    first_ids = list(first.issues.values())
+    tracker.update(first_ids[0], title="Rewritten open issue", body="No link here.")
+    tracker.update(
+        first_ids[1],
+        title="Rewritten closed issue",
+        body="Also no link.",
+        state="closed",
+    )
+
+    second = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    assert second.issues == first.issues
+    assert [issue.id for issue in tracker.find(state=None)] == sorted(first_ids)
+
+
+def test_unwritable_runs_database_reports_archive_error_when_recording_filed_issues(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    meta = _make_pr(*_seed_pr_repo(git_repo), state="open")
+    host = _host(host_config_writer, tmp_path)
+    gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
+    seats = _Seats()
+
+    saved = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    gh.pr = replace(meta, state="merged")
+    monkeypatch.setattr("agentkit.review._pr.issues.GhCliGitHubClient", lambda: gh)
+
+    def _readonly(*_args: Any, **_kwargs: Any) -> None:
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    monkeypatch.setattr("agentkit.review._pr.issues.record_filed_issues", _readonly)
+
+    merged = pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    assert merged.status == "ok"
+    assert len(merged.issues) == 2
+    assert merged.archive_error is not None
+    assert "runs_database" in merged.archive_error
+    assert "readonly" in merged.archive_error
+
+    finding_id = saved.findings[0].finding.id
+    code = main(["file-issues", saved.run_id, finding_id, "--host", str(host)])
+    captured = capsys.readouterr()
+    assert code == EXIT_OK
+    payload = json.loads(captured.out)
+    assert payload["issues"] == {finding_id: "i-1"}
+    assert payload["archive_error"] is not None
+    assert "runs_database" in payload["archive_error"]
+    assert "warning: archive failed: runs_database:" in captured.err
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX non-root chmod test",
+)
+def test_readonly_runs_sqlite_file_reports_archive_error(
+    tmp_path: Path,
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    meta = _make_pr(*_seed_pr_repo(git_repo), state="open")
+    runs_dir = tmp_path / "runs-dir"
+    runs_dir.mkdir()
+    runs_db = runs_dir / "runs.sqlite"
+    host = host_config_writer(
+        "ro_host.toml",
+        runs_database=runs_db,
+        limits={"staging_dir": tmp_path / "staging"},
+        profiles={"finder": ("fake", "m-find"), "voter": ("fake", "m-vote")},
+        panel={"finders": ["finder"], "voters": ["voter"], "classifier": "voter"},
+        retries=(),
+    )
+    gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
+    seats = _Seats()
+
+    pr_review(
+        meta.url,
+        host_config=host,
+        runner_override={"fake": seats},
+        github_client=gh,
+    )
+    gh.pr = replace(meta, state="merged")
+
+    with contextlib.closing(sqlite3.connect(runs_db)) as con:
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        con.execute("PRAGMA journal_mode=DELETE")
+    runs_db.chmod(0o444)
+    runs_dir.chmod(0o555)
+    try:
+        merged = pr_review(
+            meta.url,
+            host_config=host,
+            runner_override={"fake": seats},
+            github_client=gh,
+        )
+        assert merged.status == "ok"
+        assert len(merged.issues) == 2
+        assert merged.archive_error is not None
+        assert "runs_database" in merged.archive_error
+    finally:
+        runs_dir.chmod(0o755)
+        runs_db.chmod(0o644)

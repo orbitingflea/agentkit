@@ -249,19 +249,26 @@ def read_run_outcome(db_path: Path, run_id: str) -> Mapping[str, Any] | None:
     return None if row is None else json.loads(row[0])
 
 
-def read_filed_issues(db_path: Path, run_id: str) -> dict[str, str]:
-    """Read the recorded finding-ID to issue-ID mapping for run_id, if any."""
+def read_filed_issues(db_path: Path, run_id: str, tracker_key: str) -> dict[str, str]:
+    """Read the recorded finding-ID to issue-ID mapping for run_id on tracker_key."""
     outcome = read_run_outcome(db_path, run_id)
-    if outcome is None:
+    if not isinstance(outcome, Mapping):
         return {}
     raw = outcome.get("filed_issues")
     if not isinstance(raw, Mapping):
         return {}
-    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)}
+    scoped = raw.get(tracker_key)
+    if not isinstance(scoped, Mapping):
+        return {}
+    return {
+        k: v for k, v in scoped.items() if isinstance(k, str) and isinstance(v, str)
+    }
 
 
-def record_filed_issues(db_path: Path, run_id: str, issues: Mapping[str, str]) -> None:
-    """Merge filed finding-ID to issue-ID mappings into a saved review run."""
+def record_filed_issues(
+    db_path: Path, run_id: str, tracker_key: str, issues: Mapping[str, str]
+) -> None:
+    """Merge filed finding-ID to issue-ID mappings for tracker_key into a saved review run."""
     if not issues:
         return
     con = _connect_existing(db_path)
@@ -277,18 +284,21 @@ def record_filed_issues(db_path: Path, run_id: str, issues: Mapping[str, str]) -
         if row is None:
             return
         outcome = json.loads(row[0])
+        if not isinstance(outcome, dict):
+            raise TypeError("stored run outcome is not a JSON object")
         existing = outcome.get("filed_issues")
-        merged = (
-            {
-                k: v
-                for k, v in existing.items()
-                if isinstance(k, str) and isinstance(v, str)
-            }
-            if isinstance(existing, dict)
-            else {}
-        )
-        merged.update(issues)
-        outcome["filed_issues"] = merged
+        by_tracker: dict[str, dict[str, str]] = {}
+        if isinstance(existing, dict):
+            for scope, mapping in existing.items():
+                if isinstance(scope, str) and isinstance(mapping, dict):
+                    by_tracker[scope] = {
+                        k: v
+                        for k, v in mapping.items()
+                        if isinstance(k, str) and isinstance(v, str)
+                    }
+        scoped = by_tracker.setdefault(tracker_key, {})
+        scoped.update(issues)
+        outcome["filed_issues"] = by_tracker
         con.execute(
             "UPDATE review_run SET outcome_json = ? WHERE run_id = ?",
             (json.dumps(outcome, sort_keys=True), run_id),

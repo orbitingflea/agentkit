@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import contextlib
 import sqlite3
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from agentkit._issue_tracker import (
@@ -12,6 +12,7 @@ from agentkit._issue_tracker import (
     IssueNotFoundError,
     IssueTracker,
     open_tracker,
+    tracker_key,
 )
 from agentkit._markdown import render
 from agentkit.agent import SecretScrubber
@@ -31,6 +32,15 @@ from agentkit.review._store import read_filed_issues, record_filed_issues
 from agentkit.review._workflow.run import read_pr_review
 
 
+@dataclass(frozen=True, slots=True)
+class FilingResult:
+    """Outcome of filing a review run's findings."""
+
+    issues: dict[str, str]
+    issue_error: str | None = None
+    archive_error: str | None = None
+
+
 def _existing_issue_id(
     tracker: IssueTracker, issue_id: str | None, pr: PrMetadata
 ) -> str | None:
@@ -40,27 +50,39 @@ def _existing_issue_id(
         known = tracker.get(issue_id)
     except IssueNotFoundError:
         return None
-    if known.repo == pr.repo_slug.lower() and pr.url in known.body:
+    if known.repo == pr.repo_slug.lower():
         return known.id
     return None
 
 
-def file_findings(
+def file_run_findings(
     pr: PrMetadata,
     findings: Iterable[JudgedFinding],
     scrubber: SecretScrubber,
-    tracker: IssueTracker | None = None,
     *,
-    known_issues: Mapping[str, str] | None = None,
-) -> tuple[dict[str, str], str | None]:
-    """Return the issue ID for each filed finding, and the error that stopped filing."""
+    runs_database: Path | None,
+    run_id: str,
+    tracker: IssueTracker | None = None,
+) -> FilingResult:
+    """File findings and record their issue IDs on the saved review run."""
     items = list(findings)
     if not items:
-        return {}, None
-    issues: dict[str, str] = {}
-    known = known_issues or {}
+        return FilingResult({})
     try:
         active = open_tracker() if tracker is None else tracker
+        scope = tracker_key(active) if tracker is None else None
+    except (IssueError, OSError, RuntimeError) as exc:
+        return FilingResult({}, issue_error=scrubber.scrub_text(str(exc)))
+    archive_errors: list[str] = []
+    known: dict[str, str] = {}
+    if scope is not None and runs_database is not None:
+        try:
+            known = read_filed_issues(runs_database, run_id, scope)
+        except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
+            archive_errors.append(f"runs_database: {type(exc).__name__}: {exc}")
+    issues: dict[str, str] = {}
+    error: str | None = None
+    try:
         for judged in items:
             if (
                 existing_id := _existing_issue_id(
@@ -79,29 +101,21 @@ def file_findings(
             )
             issues[judged.finding.id] = issue.id
     except (IssueError, OSError) as exc:
-        return issues, str(exc)
-    return issues, None
-
-
-def file_run_findings(
-    pr: PrMetadata,
-    findings: Iterable[JudgedFinding],
-    scrubber: SecretScrubber,
-    *,
-    runs_database: Path | None,
-    run_id: str,
-    tracker: IssueTracker | None = None,
-) -> tuple[dict[str, str], str | None]:
-    """File findings and record their issue IDs on the saved review run."""
-    known: dict[str, str] = {}
-    if tracker is None and runs_database is not None:
-        with contextlib.suppress(OSError, RuntimeError, ValueError, sqlite3.Error):
-            known = read_filed_issues(runs_database, run_id)
-    issues, error = file_findings(pr, findings, scrubber, tracker, known_issues=known)
-    if tracker is None and runs_database is not None and issues:
-        with contextlib.suppress(OSError, RuntimeError, ValueError, sqlite3.Error):
-            record_filed_issues(runs_database, run_id, issues)
-    return issues, error
+        error = str(exc)
+    to_record = {k: v for k, v in issues.items() if known.get(k) != v}
+    if scope is not None and runs_database is not None and to_record:
+        try:
+            record_filed_issues(runs_database, run_id, scope, to_record)
+        except (OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as exc:
+            archive_errors.append(f"runs_database: {type(exc).__name__}: {exc}")
+    archive_error = "; ".join(dict.fromkeys(archive_errors)) or None
+    return FilingResult(
+        issues=issues,
+        issue_error=None if error is None else scrubber.scrub_text(error),
+        archive_error=(
+            None if archive_error is None else scrubber.scrub_text(archive_error)
+        ),
+    )
 
 
 def file_saved_findings(
@@ -110,7 +124,7 @@ def file_saved_findings(
     *,
     host_config: Path | None = None,
     github_client: GitHubClient | None = None,
-) -> tuple[dict[str, str], str | None]:
+) -> FilingResult:
     """File the chosen findings of a saved review of a pull request that is now merged."""
     try:
         active_modules = enabled_modules(Path.home())

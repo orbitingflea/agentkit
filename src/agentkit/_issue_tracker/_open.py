@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from agentkit._issue_tracker._client import RemoteTracker, is_valid_owner_url
 from agentkit._issue_tracker._folder import IssueFolder
@@ -39,6 +40,27 @@ def owner_url() -> str | None:
             f"{path}: expected only `url`, an http address of the owner without credentials"
         )
     return url
+
+
+def _remote_tracker_key(url: str) -> str:
+    parts = urlsplit(url.rstrip("/"))
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 80 if scheme == "http" else 443
+    port = parts.port
+    netloc = host if port is None or port == default_port else f"{host}:{port}"
+    return f"{scheme}://{netloc}{parts.path.rstrip('/')}"
+
+
+def tracker_key(tracker: IssueTracker) -> str | None:
+    """Return a canonical key for a built-in tracker, or None for custom trackers."""
+    if isinstance(tracker, IssueFolder):
+        return tracker.root.resolve().as_uri()
+    if isinstance(tracker, RemoteTracker):
+        return _remote_tracker_key(tracker.url)
+    return None
 
 
 def open_tracker() -> IssueTracker:
