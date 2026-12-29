@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -131,9 +132,10 @@ def test_long_output_is_paged_without_loss(inspector: Inspector) -> None:
     assert prefix.sub("", "".join(pages)) == content
 
 
+_PYTHON = os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)
+
 # Starts the tool server from the configuration that each real CLI would read.
-_FAKE_CLI = r"""#!/usr/bin/python3
-import json, os, subprocess, sys, tomllib
+_FAKE_CLI = f"#!{_PYTHON}\n" + r"""import json, os, subprocess, sys, tomllib
 from pathlib import Path
 
 argv = sys.argv[1:]
@@ -180,6 +182,7 @@ tools, *replies = [json.loads(line)["result"] for line in done.stdout.splitlines
 tmp = os.statvfs("/tmp")
 reply = json.dumps(
     {
+        "python": os.path.realpath(sys.executable),
         "shell": shell,
         "tools": [tool["name"] for tool in tools["tools"]],
         "texts": [reply["content"][0]["text"] for reply in replies],
@@ -232,6 +235,7 @@ def test_built_in_runners_get_the_same_tools_and_no_shell(
     assert "-x = 1\n+x = 2\n" in diff
     assert search == "/code/a.py:1:x = 2\n"
     assert note == "1\tctx"
+    assert seen["python"] == _PYTHON
     assert seen["tools"] == list(TOOL_NAMES)
     assert seen["shell"] is False
     assert seen["tmp_bytes"] == 64 * 1024 * 1024
