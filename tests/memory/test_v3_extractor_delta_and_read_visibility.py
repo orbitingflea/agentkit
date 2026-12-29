@@ -162,14 +162,25 @@ def test_proactively_read_items_visible_to_extractor_and_valid_for_revises(
     assert ids_both == frozenset({injected_only_id, read_only_id})
     assert len(lines_both) == 2
 
-    # The forced extraction after a compaction still covers the cards that the replay drops.
-    replay_session(synced, local, session="sess-both", state_dir=state)
-    assert load_session_context("sess-both", state_dir=state).injected == (
-        read_only_id,
+
+def test_extraction_after_a_compaction_still_sees_the_cards_that_the_replay_dropped(
+    tmp_path: Path,
+) -> None:
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    unread, read = (
+        _append_seed(synced, Pool.SYNCED, state, summary=f"Item {i}") for i in range(2)
     )
-    assert (lines_both, ids_both) == _load_delivered_catalog_lines(
-        StoreLayout(synced=synced, local=local), session="sess-both", state_dir=state
+    record_injected(state, "sess-drop", [read, unread])
+    read_item(synced, None, read, session="sess-drop", state_dir=state)
+
+    replay_session(synced, None, session="sess-drop", state_dir=state)
+    assert load_session_context("sess-drop", state_dir=state).injected == (read,)
+    lines, ids = _load_delivered_catalog_lines(
+        StoreLayout(synced=synced), session="sess-drop", state_dir=state
     )
+    assert [line.split()[1] for line in lines] == [unread, read]
+    assert ids == {unread, read}
 
 
 def test_delivered_catalog_dedups_orders_and_prioritizes_read_items_under_cap(
