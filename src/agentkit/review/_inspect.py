@@ -13,7 +13,7 @@ from typing import Any, BinaryIO
 
 import agentkit
 from agentkit._mcp import McpToolReply, McpToolSpec, object_schema, serve_stdio_mcp
-from agentkit.review import CODE_MOUNT, ConfigError
+from agentkit.review import CODE_MOUNT
 
 SERVER_NAME = "review"
 _TOOLS_MOUNT = PurePosixPath("/agentkit-tools")
@@ -389,6 +389,6 @@ def server_mounts() -> dict[PurePosixPath, Path]:
     # Prefer the system rg: an rg earlier on PATH can be a wrapper script.
     rg = shutil.which("rg", path=os.defpath) or shutil.which("rg")
     if rg is None:
-        raise ConfigError("rg (ripgrep) not found; built-in reviewers need it")
+        raise FileNotFoundError("rg (ripgrep) not found; built-in reviewers need it")
     package = Path(agentkit.__file__).parent
     return {_RG: Path(rg), _TOOLS_MOUNT / "agentkit": package}

@@ -430,3 +430,107 @@ def test_review_and_privacy_seats_pass_short_lane_to_launch_hook_and_work_withou
         if line.strip()
     ]
     assert len(events_after) == len(events)
+
+
+def test_missing_ripgrep_returns_setup_failed_so_fallbacks_and_quorum_succeed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: Any,
+    host_config_writer: Any,
+    scripted_runner: Any,
+) -> None:
+    git_repo.seed_sample()
+    real_which = shutil.which
+
+    def which_without_rg(cmd: str, *args: Any, **kwargs: Any) -> str | None:
+        return None if cmd == "rg" else real_which(cmd, *args, **kwargs)
+
+    monkeypatch.setattr("agentkit.review._inspect.shutil.which", which_without_rg)
+
+    calls_db = tmp_path / "fallback-calls.sqlite"
+    fallback_host = host_config_writer(
+        "fallback.toml",
+        calls_database=calls_db,
+        retries=(0.0, 0.0),
+        profiles={"builtin": ("claude", "m-claude"), "custom": ("fake", "m1")},
+        panel={
+            "finders": [["builtin", "custom"]],
+            "deduper": "custom",
+            "voters": [["builtin", "custom"]],
+        },
+    )
+    fallback_runner = scripted_runner(
+        by_stage={
+            "find": {"issues": [{"location": "hello.py:1", "problem": "bug"}]},
+            "vote": lambda req: {
+                "votes": [
+                    {
+                        "id": item["id"],
+                        "verdict": "nit",
+                        "reason": "minor",
+                    }
+                    for item in scripted_runner.finding_lines(req.prompt)
+                ]
+            },
+        }
+    )
+    fallback_res = review(
+        git_repo.target(),
+        host_config=fallback_host,
+        runner_override=fallback_runner.override("fake"),
+    )
+    assert fallback_res.status == "ok"
+    assert [f.finding.problem for f in fallback_res.findings] == ["bug"]
+    assert [(f.stage, f.seat) for f in fallback_res.step_failures] == [
+        ("find", "builtin"),
+        ("vote", "builtin"),
+    ]
+    assert all(
+        "setup_failed" in f.error and "ripgrep" in f.error
+        for f in fallback_res.step_failures
+    )
+    builtin_records = [
+        rec
+        for cid in fallback_res.call_ids
+        if (rec := read_call(cid, ledger_path=calls_db)) is not None
+        and rec.tags["seat"] == "builtin"
+    ]
+    assert len(builtin_records) == 2
+    assert all(rec.error_kind == "setup_failed" for rec in builtin_records)
+
+    quorum_host = host_config_writer(
+        "quorum.toml",
+        retries=(0.0,),
+        profiles={"builtin": ("claude", "m-claude"), "custom": ("fake", "m1")},
+        panel={
+            "finders": ["builtin", "custom"],
+            "min_finders": 1,
+            "deduper": "custom",
+            "voters": ["builtin", "custom"],
+            "min_voters": 1,
+        },
+    )
+    quorum_runner = scripted_runner(by_stage={"find": {"issues": []}})
+    quorum_res = review(
+        git_repo.target(),
+        host_config=quorum_host,
+        runner_override=quorum_runner.override("fake"),
+    )
+    assert quorum_res.status == "ok"
+    assert [(f.stage, f.seat) for f in quorum_res.step_failures] == [
+        ("find", "builtin")
+    ]
+    assert "ripgrep" in quorum_res.step_failures[0].error
+
+    with pytest.raises(ConfigError, match="memory_limit_mb"):
+        run_attempt(
+            seat=SeatProfile("builtin", "claude", "m-claude", "high"),
+            attempt=1,
+            mounts={CODE_MOUNT: git_repo.path},
+            cwd=CODE_MOUNT,
+            prompt="hi",
+            timeout_seconds=10.0,
+            memory_limit_mb=8,
+            scratch_dir=tmp_path / "scratch",
+            custom_runners={},
+        )
