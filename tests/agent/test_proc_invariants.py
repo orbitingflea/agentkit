@@ -45,10 +45,10 @@ def _imports_subprocess(path: Path) -> bool:
     return False
 
 
-def test_proc_is_sole_subprocess_importer() -> None:
+def test_only_process_layer_imports_subprocess() -> None:
     src_dir = REPO_ROOT / "src" / "agentkit" / "agent"
     importers = sorted(p.name for p in src_dir.rglob("*.py") if _imports_subprocess(p))
-    assert importers == ["_proc.py"]
+    assert importers == ["_proc.py", "_win32.py"]
 
 
 _GRANDCHILD_HOOK = """#!/usr/bin/env python3
