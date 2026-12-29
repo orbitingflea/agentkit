@@ -165,3 +165,24 @@ def test_a_failed_message_does_not_hold_back_an_earlier_one() -> None:
 
 def test_reports_repeated_failures_once() -> None:
     assert feed([fail, fail], lambda _stored: None) == ["failed"]
+
+
+def test_idle_room_does_not_spawn_endpoint_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+    real_to_thread = asyncio.to_thread
+
+    async def counted(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", counted)
+
+    async def scenario(call: Call, _task: asyncio.Task[None]) -> None:
+        await asyncio.sleep(0.25)
+        call.guild.voice_client = None
+
+    in_call(scenario, turn_endpoint_fn=None)
+    assert calls == 0

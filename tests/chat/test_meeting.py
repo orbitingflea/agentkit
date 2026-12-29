@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -225,3 +227,46 @@ def test_meeting_restart_recovery_rejoin_autotitle_and_delivery_errors(
             )
         )
         assert {found.status for found in core.list_threads("meeting")} == {"done"}
+
+
+def test_meeting_tick_endpoint_probe_does_not_block_audio_frames(
+    attendee: FakeAttendee, fake: FakeT3, tmp_path: Path
+) -> None:
+    started, release, probe_done, finished = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+
+    def slow_probe(_wav: bytes) -> bool:
+        started.set()
+        release.wait(5)
+        probe_done.set()
+        return True
+
+    runtime = make_t3_runtime(fake)
+    adapter = make_adapter(
+        attendee.base_url,
+        voice_config=VoiceSegmenterConfig(
+            min_speech_s=0.2, pause_check_s=0.25, silence_commit_s=2.0
+        ),
+        turn_endpoint_fn=slow_probe,
+    )
+    with chat(tmp_path, adapter, runtime) as (_core, router):
+        adapter.bind(router, validate_session=runtime.validate_session)
+        adapter.join_meeting(MEET_URL)
+        adapter.handle_audio_frame(speech())
+        time.sleep(0.3)
+        ticker = threading.Thread(
+            target=lambda: (adapter.tick(), finished.set()), daemon=True
+        )
+        ticker.start()
+        try:
+            assert started.wait(2)
+            adapter.handle_audio_frame(speech("p_bob"))
+            assert not probe_done.is_set()
+        finally:
+            release.set()
+            ticker.join(2)
+        assert finished.is_set()

@@ -100,7 +100,9 @@ class VoiceRoom:
                 if self._voice.is_connected() and not self._voice.is_listening():
                     self._voice.listen(self._make_sink(self._voice, self._segmenter))
                 self._on_clips(self._segmenter.tick())
-                if checking is None or checking.done():
+                if (
+                    checking is None or checking.done()
+                ) and self._segmenter.has_pending_turn_endpoints():
                     checking = asyncio.create_task(
                         asyncio.to_thread(self._segmenter.check_turn_endpoints)
                     )
