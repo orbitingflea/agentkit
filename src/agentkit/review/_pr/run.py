@@ -34,7 +34,7 @@ from agentkit.review._pr.github import (
     _has_pr_history,
     parse_pr_ref,
 )
-from agentkit.review._pr.issues import file_findings, format_issue_hint
+from agentkit.review._pr.issues import file_run_findings, format_issue_hint
 from agentkit.review._pr.models import PrReviewResult, scrub_pr_result
 from agentkit.review._runner import initial_scrubber
 from agentkit.review._workflow.run import execute_review, read_pr_review
@@ -179,8 +179,13 @@ def execute_pr_review(
             issue_error = str(exc)
         else:
             if filing_enabled:
-                issues, issue_error = file_findings(
-                    initial_pr, review_res.findings, scrubber, issue_tracker
+                issues, issue_error = file_run_findings(
+                    initial_pr,
+                    review_res.findings,
+                    scrubber,
+                    runs_database=host.runs_database,
+                    run_id=review_res.run_id,
+                    tracker=issue_tracker,
                 )
     can_file_later = (
         bool(review_res.findings)

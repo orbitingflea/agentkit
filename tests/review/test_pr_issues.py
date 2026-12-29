@@ -111,11 +111,12 @@ def _host(host_config_writer: Any, tmp_path: Path) -> Path:
     return host_config_writer(
         "host.toml",
         runs_database=tmp_path / "runs.sqlite",
+        limits={"staging_dir": tmp_path / "staging"},
         profiles={"finder": ("fake", "m-find"), "voter": ("fake", "m-vote")},
         panel={"finders": ["finder"], "voters": ["voter"], "classifier": "voter"},
         retries=(),
         extra_toml='[code_review]\nfail_reminder = "Fix blocking issues"\n'
-        f'[harnesses.claude]\nauth_files = ["{auth}"]\n',
+        f"[harnesses.claude]\nauth_files = [{json.dumps(str(auth))}]\n",
     )
 
 
@@ -449,34 +450,42 @@ def test_since_pins_review_md_to_trusted_merge_base(
 
 
 def test_retitled_issue_is_not_filed_again_on_repeat(
-    tmp_path: Path, git_repo: Any, host_config_writer: Any
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: Any,
+    host_config_writer: Any,
 ) -> None:
     meta = _make_pr(*_seed_pr_repo(git_repo))
     host = _host(host_config_writer, tmp_path)
     gh = FakeGitHubClient(repo_path=git_repo.path, pr=meta)
     seats = _Seats()
 
-    first = pr_review(
-        meta.url,
-        host_config=host,
-        runner_override={"fake": seats},
-        github_client=gh,
-    )
-    tracker = open_tracker()
-    first_ids = list(first.issues.values())
-    assert len(first_ids) == 2
-    tracker.update(first_ids[0], title="Retitled open issue")
-    tracker.update(first_ids[1], title="Retitled closed issue", state="closed")
+    def _forbid_find(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("filing should not list the entire issue repository")
 
-    second = pr_review(
-        meta.url,
-        host_config=host,
-        runner_override={"fake": seats},
-        github_client=gh,
-    )
-    assert second.issues == first.issues
-    assert len(seats.finder_prompts) == 1
-    assert [issue.id for issue in tracker.find(state=None)] == sorted(first_ids)
+    with monkeypatch.context() as mp:
+        mp.setattr(IssueFolder, "find", _forbid_find)
+        first = pr_review(
+            meta.url,
+            host_config=host,
+            runner_override={"fake": seats},
+            github_client=gh,
+        )
+        tracker = open_tracker()
+        first_ids = list(first.issues.values())
+        assert len(first_ids) == 2
+        tracker.update(first_ids[0], title="Retitled open issue")
+        tracker.update(first_ids[1], title="Retitled closed issue", state="closed")
+
+        second = pr_review(
+            meta.url,
+            host_config=host,
+            runner_override={"fake": seats},
+            github_client=gh,
+        )
+        assert second.issues == first.issues
+        assert len(seats.finder_prompts) == 1
+    assert [issue.id for issue in open_tracker().find(state=None)] == sorted(first_ids)
 
 
 def test_falsy_explicit_tracker_is_used_when_issue_module_is_disabled(
@@ -521,6 +530,7 @@ def test_calls_database_failure_still_emits_issue_hint(
         "calls_fail_host.toml",
         runs_database=tmp_path / "runs.sqlite",
         calls_database=bad_calls_db,
+        limits={"staging_dir": tmp_path / "staging"},
         profiles={"finder": ("fake", "m-find"), "voter": ("fake", "m-vote")},
         panel={"finders": ["finder"], "voters": ["voter"], "classifier": "voter"},
         retries=(),
@@ -549,6 +559,7 @@ def test_calls_database_failure_still_emits_issue_hint(
     runs_fail_host = host_config_writer(
         "runs_fail_host.toml",
         runs_database=bad_runs_db,
+        limits={"staging_dir": tmp_path / "staging"},
         profiles={"finder": ("fake", "m-find"), "voter": ("fake", "m-vote")},
         panel={"finders": ["finder"], "voters": ["voter"], "classifier": "voter"},
         retries=(),

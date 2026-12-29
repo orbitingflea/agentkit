@@ -10,7 +10,6 @@ from agentkit._issue_tracker._types import (
     IssueState,
     IssueTracker,
     ValidationError,
-    normalize_body,
 )
 
 __all__ = [
@@ -24,7 +23,6 @@ __all__ = [
     "ValidationError",
     "default_root",
     "format_issue",
-    "normalize_body",
     "open_tracker",
     "owner_url",
 ]

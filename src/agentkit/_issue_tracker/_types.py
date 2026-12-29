@@ -41,10 +41,6 @@ def _one_line(value: object, field: str) -> str:
     return line
 
 
-def normalize_body(value: object) -> str:
-    return _text(value, "body").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Issue:
     """One tracked problem. Construction validates and normalizes every field."""
@@ -73,7 +69,10 @@ class Issue:
             "labels": tuple(sorted({_one_line(x, "label") for x in self.labels})),
             "created_at": _one_line(self.created_at, "created_at"),
             "updated_at": _one_line(self.updated_at, "updated_at"),
-            "body": normalize_body(self.body),
+            "body": _text(self.body, "body")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .strip("\n"),
         }
         for name, value in normalized.items():
             object.__setattr__(self, name, value)

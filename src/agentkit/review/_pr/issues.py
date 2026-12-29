@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+import contextlib
+import sqlite3
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from agentkit._issue_tracker import (
     IssueError,
+    IssueNotFoundError,
     IssueTracker,
-    normalize_body,
     open_tracker,
 )
 from agentkit._markdown import render
@@ -25,7 +27,22 @@ from agentkit.review._pr.github import (
 from agentkit.review._pr.models import PrMetadata
 from agentkit.review._runner import initial_scrubber
 from agentkit.review._shell import shell_quote
+from agentkit.review._store import read_filed_issues, record_filed_issues
 from agentkit.review._workflow.run import read_pr_review
+
+
+def _existing_issue_id(
+    tracker: IssueTracker, issue_id: str | None, pr: PrMetadata
+) -> str | None:
+    if issue_id is None:
+        return None
+    try:
+        known = tracker.get(issue_id)
+    except IssueNotFoundError:
+        return None
+    if known.repo == pr.repo_slug.lower() and pr.url in known.body:
+        return known.id
+    return None
 
 
 def file_findings(
@@ -33,37 +50,58 @@ def file_findings(
     findings: Iterable[JudgedFinding],
     scrubber: SecretScrubber,
     tracker: IssueTracker | None = None,
+    *,
+    known_issues: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, str], str | None]:
     """Return the issue ID for each filed finding, and the error that stopped filing."""
     items = list(findings)
     if not items:
         return {}, None
     issues: dict[str, str] = {}
+    known = known_issues or {}
     try:
         active = open_tracker() if tracker is None else tracker
-        by_body: dict[str, str] = {}
-        for known in active.find(repo=pr.repo_slug, state=None):
-            by_body.setdefault(known.body, known.id)
         for judged in items:
-            location = scrubber.scrub_text(judged.finding.location)
-            problem = scrubber.scrub_text(judged.finding.problem)
-            body = normalize_body(
-                format_issue_body(judged.verdict, location, problem, pr.url)
-            )
-            if (existing_id := by_body.get(body)) is not None:
+            if (
+                existing_id := _existing_issue_id(
+                    active, known.get(judged.finding.id), pr
+                )
+            ) is not None:
                 issues[judged.finding.id] = existing_id
                 continue
+            location = scrubber.scrub_text(judged.finding.location)
+            problem = scrubber.scrub_text(judged.finding.problem)
             issue = active.create(
                 repo=pr.repo_slug,
                 title=format_issue_title(location, problem),
-                body=body,
+                body=format_issue_body(judged.verdict, location, problem, pr.url),
                 labels=(judged.verdict,),
             )
-            by_body[issue.body] = issue.id
             issues[judged.finding.id] = issue.id
     except (IssueError, OSError) as exc:
         return issues, str(exc)
     return issues, None
+
+
+def file_run_findings(
+    pr: PrMetadata,
+    findings: Iterable[JudgedFinding],
+    scrubber: SecretScrubber,
+    *,
+    runs_database: Path | None,
+    run_id: str,
+    tracker: IssueTracker | None = None,
+) -> tuple[dict[str, str], str | None]:
+    """File findings and record their issue IDs on the saved review run."""
+    known: dict[str, str] = {}
+    if tracker is None and runs_database is not None:
+        with contextlib.suppress(OSError, RuntimeError, ValueError, sqlite3.Error):
+            known = read_filed_issues(runs_database, run_id)
+    issues, error = file_findings(pr, findings, scrubber, tracker, known_issues=known)
+    if tracker is None and runs_database is not None and issues:
+        with contextlib.suppress(OSError, RuntimeError, ValueError, sqlite3.Error):
+            record_filed_issues(runs_database, run_id, issues)
+    return issues, error
 
 
 def file_saved_findings(
@@ -102,10 +140,12 @@ def file_saved_findings(
         raise InputError(
             f"{pr.url} is {pr.state}; findings are filed once it is merged"
         )
-    return file_findings(
+    return file_run_findings(
         pr,
         [findings[name] for name in dict.fromkeys(finding_ids)],
         initial_scrubber(host.harnesses),
+        runs_database=host.runs_database,
+        run_id=run_id,
     )
 
 
