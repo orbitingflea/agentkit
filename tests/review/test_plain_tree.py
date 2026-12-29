@@ -435,21 +435,21 @@ def test_max_bytes_fifo_rejection_and_size_change_digest_parity(
     race_src = tmp_path / "race"
     race_src.mkdir()
     target = race_src / "changing.txt"
-    real_readv, grew = os.readv, False
+    real_read, grew = tree_mod._read_into, False
 
-    def growing_readv(fd: int, bufs: Any) -> int:
+    def growing_read(fd: int, buf: bytearray) -> int:
         nonlocal grew
         if not grew and os.fstat(fd).st_ino == target.stat().st_ino:
             grew = True
             with target.open("ab") as fh:
                 fh.write(b"-actual-extra!!")
-        return real_readv(fd, bufs)
+        return real_read(fd, buf)
 
     def no_clone(_d: int, _s: int) -> None:
         raise OSError(errno.EOPNOTSUPP, "no")
 
     monkeypatch.setattr(reflink_mod, "_ficlone", no_clone)
-    monkeypatch.setattr(tree_mod.os, "readv", growing_readv)
+    monkeypatch.setattr(tree_mod, "_read_into", growing_read)
     target.write_bytes(b"12345")
     race_dst = tmp_path / "race_dst"
     _, race_digest, _ = tree_mod._copy_plain_tree(

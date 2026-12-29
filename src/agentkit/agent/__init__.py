@@ -13,6 +13,7 @@ if _typing.TYPE_CHECKING:
         SessionViewError,
         SubscriptionError,
     )
+    from agentkit.agent._file_lock import remove_lock_file, try_lock_file
     from agentkit.agent._launch import run
     from agentkit.agent._limits import (
         check_input_limit,
@@ -24,6 +25,7 @@ if _typing.TYPE_CHECKING:
         build_mounts_map,
         validate_mounts,
     )
+    from agentkit.agent._platform import find_program
     from agentkit.agent._rounds import (
         RoundBatch,
         RoundOutcome,
@@ -147,6 +149,7 @@ _EXPORTS: dict[str, str] = {
                 "SubscriptionError",
             ),
         ),
+        ("._file_lock", ("remove_lock_file", "try_lock_file")),
         ("._launch", ("run",)),
         (
             "._limits",
@@ -160,6 +163,7 @@ _EXPORTS: dict[str, str] = {
             "._mounts",
             ("DEFAULT_SANDBOX_CWD", "build_mounts_map", "validate_mounts"),
         ),
+        ("._platform", ("find_program",)),
         (
             "._rounds",
             ("RoundBatch", "RoundOutcome", "round_covers", "settle_round"),
@@ -366,6 +370,7 @@ __all__ = [
     "excerpt_exported_session",
     "export_t3_trace",
     "filter_session_events",
+    "find_program",
     "iter_native_transcripts",
     "list_calls",
     "open_transcript_file",
@@ -377,6 +382,7 @@ __all__ = [
     "read_session_view",
     "read_subscriptions",
     "read_t3_archive",
+    "remove_lock_file",
     "render_session_view",
     "resolve_hook_batch_target",
     "resolve_max_input_tokens",
@@ -388,6 +394,7 @@ __all__ = [
     "save_call",
     "settle_round",
     "subscribe",
+    "try_lock_file",
     "unsubscribe",
     "validate_mounts",
 ]

@@ -5,6 +5,8 @@ from __future__ import annotations
 import keyword
 import os
 import re
+import sys
+import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,6 +57,7 @@ from agentkit.review._runner import BuiltinHarnessOptions
 
 DEFAULT_HOST_CONFIG = "~/.config/agentkit-review/host.toml"
 DEFAULT_RUNS_DB = "~/.local/state/agentkit-review/runs.sqlite"
+_DEFAULT_SCRATCH_DIR = tempfile.gettempdir() if sys.platform == "win32" else "/tmp"
 _RUNNER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
@@ -241,7 +244,9 @@ def load_host_config(path: Path | None = None) -> HostConfig:
             "limits.staging_dir",
         ),
         scratch_dir=_expand_abs_path(
-            _as_str(lim_tbl.get("scratch_dir", "/tmp"), "limits.scratch_dir"),
+            _as_str(
+                lim_tbl.get("scratch_dir", _DEFAULT_SCRATCH_DIR), "limits.scratch_dir"
+            ),
             "limits.scratch_dir",
         ),
     )

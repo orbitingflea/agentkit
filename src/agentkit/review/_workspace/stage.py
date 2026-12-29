@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import fcntl
 import os
 import stat
+import sys
 import tempfile
 from collections.abc import Generator, Iterable, Iterator
 from pathlib import Path
 
 from agentkit.review import ConfigError
 
+if sys.platform != "win32":
+    import fcntl
+
+    _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
 _SENTINEL = ".agentkit-review-stage-sentinel"
 _STAGE_PREFIX = "agentkit-review-run-"
 _STAGE_ACQUIRE_ATTEMPTS = 5
-_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 class StageBusy(KeyboardInterrupt):

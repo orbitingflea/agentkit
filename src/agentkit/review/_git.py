@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from agentkit.agent import find_program
 from agentkit.review import InputError
 
 
@@ -150,6 +152,21 @@ def clean_env(
     return env
 
 
+# A Windows folder that holds this file holds the git.exe wrapper of the push gate.
+GIT_WRAPPER_NOTE = "agentkit-git-wrapper.json"
+
+
+def git_program() -> str:
+    """Return the command that starts Git; on Windows the full path of the real one."""
+    if sys.platform != "win32":
+        return "git"
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        found = find_program("git", entry)
+        if found is not None and not Path(found).with_name(GIT_WRAPPER_NOTE).exists():
+            return found
+    raise InputError("git.exe not found on PATH")
+
+
 def run_git(
     where: Path,
     *args: str,
@@ -160,7 +177,7 @@ def run_git(
     preserve_user_config: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run git in `where` with stripped hook variables and no stdin by default."""
-    cmd = ["git", "-C", str(where)]
+    cmd = [git_program(), "-C", str(where)]
     if safe_config:
         cmd.extend(_SAFE_CONFIG)
     cmd.extend(args)

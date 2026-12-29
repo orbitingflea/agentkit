@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import stat
+import sys
 import threading
 from collections.abc import Generator, Mapping
 from dataclasses import dataclass, field
@@ -21,13 +22,18 @@ from agentkit.review import (
 from agentkit.review._git import run_git
 from agentkit.review._workspace.history import copy_history
 from agentkit.review._workspace.inputs import GitSource, ResolvedInputs
-from agentkit.review._workspace.reflink import _checkout_reflink
-from agentkit.review._workspace.stage import _ancestor_dir_ids, open_stage
+from agentkit.review._workspace.stage import _ancestor_dir_ids
 from agentkit.review._workspace.tree import (
     _copy_file_reflink,
     _copy_plain_tree,
     _lock_readonly,
 )
+
+if sys.platform == "win32":
+    from agentkit.review._workspace.stage_windows import open_stage
+else:
+    from agentkit.review._workspace.reflink import _checkout_reflink
+    from agentkit.review._workspace.stage import open_stage
 
 _DIFF_ARGS = (
     "--binary",
@@ -203,7 +209,9 @@ def _materialize_git_tree(
         extra_env=dest_env,
         safe_config=False,
     )
-    checkout_reflinked = _checkout_reflink(repo, diff_base, stage_code, dest_git)
+    checkout_reflinked = sys.platform != "win32" and _checkout_reflink(
+        repo, diff_base, stage_code, dest_git
+    )
     if not checkout_reflinked:
         run_git(
             stage_code,
