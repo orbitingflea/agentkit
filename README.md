@@ -32,7 +32,7 @@ python -m pip install '.[discord-voice]'   # Discord voice-channel bridge
 python -m pip install '.[t3code]'    # T3 Code, web UI, Zulip, WeCom, or meeting bridge
 ```
 
-Sandboxed runs (`agentkit run` and `agentkit review`) need Linux and Bubblewrap (`bwrap`). External launch hooks stay off unless `AGENTKIT_LAUNCH_HOOK` or `AGENT_LAUNCH_HOOK` is set.
+Sandboxed runs (`agentkit run` and `agentkit review`) need Linux and Bubblewrap (`bwrap`), or [Windows 11 and Microsoft MXC](docs/agent.md#windows). External launch hooks stay off unless `AGENTKIT_LAUNCH_HOOK` or `AGENT_LAUNCH_HOOK` is set.
 
 ## Quick start
 
