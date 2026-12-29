@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import threading
 from pathlib import Path
 from typing import Any
@@ -149,11 +148,10 @@ def test_thread_busy_queries_status_and_rows_atomically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     real_lock_factory = threading.Lock
-    real_popen = subprocess.Popen
     real_init = router_core.DeliveryCore.__init__
-    capturing_init = False
+    real_write_line = router_core.DeliveryCore._write_line
     recording = False
-    delivery_locks: list[TrackingLock] = []
+    delivery_locks: dict[router_core.DeliveryCore, TrackingLock] = {}
     seen: list[tuple[str, bool, int]] = []
 
     class TrackingLock:
@@ -179,53 +177,22 @@ def test_thread_busy_queries_status_and_rows_atomically(
         def __exit__(self, *exc: object) -> None:
             self.release()
 
-    class TrackingStdin:
-        def __init__(self, inner: Any, lock: TrackingLock) -> None:
-            self._inner = inner
-            self._lock = lock
+    def tracking_init(
+        self: router_core.DeliveryCore, *args: Any, **kwargs: Any
+    ) -> None:
+        real_init(self, *args, **kwargs)
+        lock = TrackingLock()
+        delivery_locks[self] = lock
+        monkeypatch.setattr(self, "_lock", lock)
 
-        def write(self, data: bytes) -> Any:
-            if recording:
-                cmd = data.decode().rstrip("\n").split("\t", 1)[0]
-                seen.append((cmd, self._lock.held, self._lock.acquires))
-            return self._inner.write(data)
-
-        def flush(self) -> Any:
-            return self._inner.flush()
-
-        def close(self) -> Any:
-            return self._inner.close()
-
-        def __getattr__(self, name: str) -> Any:
-            return getattr(self._inner, name)
-
-    def tracking_init(self: Any, *args: Any, **kwargs: Any) -> None:
-        nonlocal capturing_init
-        capturing_init = True
-        try:
-            real_init(self, *args, **kwargs)
-        finally:
-            capturing_init = False
-
-    def tracking_lock() -> Any:
-        if capturing_init:
-            lock = TrackingLock()
-            delivery_locks.append(lock)
-            return lock
-        return real_lock_factory()
-
-    def tracking_popen(*args: Any, **kwargs: Any) -> Any:
-        nonlocal capturing_init
-        in_delivery_init = capturing_init
-        capturing_init = False
-        proc: Any = real_popen(*args, **kwargs)
-        if in_delivery_init and delivery_locks:
-            proc.stdin = TrackingStdin(proc.stdin, delivery_locks[-1])
-        return proc
+    def tracking_write_line(self: router_core.DeliveryCore, line: bytes) -> None:
+        if recording and (lock := delivery_locks.get(self)) is not None:
+            cmd = line.decode().rstrip("\n").split("\t", 1)[0]
+            seen.append((cmd, lock.held, lock.acquires))
+        real_write_line(self, line)
 
     monkeypatch.setattr(router_core.DeliveryCore, "__init__", tracking_init)
-    monkeypatch.setattr(router_core.threading, "Lock", tracking_lock)
-    monkeypatch.setattr(router_core.subprocess, "Popen", tracking_popen)
+    monkeypatch.setattr(router_core.DeliveryCore, "_write_line", tracking_write_line)
     with chat(tmp_path, RecordingAdapter(), MockRuntime()) as (core, router):
         router.on_message("p1", "meeting", "question")
         thread = core.find_thread_by_key("p1", "meeting")

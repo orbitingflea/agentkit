@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from typing import Any, TypeVar
 
 from agentkit.chat._bounded import BoundedDict
@@ -64,19 +64,36 @@ def _run_bounded(
                 on_result(item, res)
             return []
         return results
-    pool = ThreadPoolExecutor(max_workers=min(_MAX_READ_WORKERS, len(items)))
-    futures: list[Future[_R] | None] = []
+    max_workers = min(_MAX_READ_WORKERS, len(items))
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    futures: list[Future[_R] | None] = [None] * len(items)
+    pending: set[Future[_R]] = set()
     failed = False
     cancel = True
+    submitted = 0
     next_idx = 0
     try:
-        futures = [pool.submit(fn, item) for item in items]
-        for fut in as_completed(f for f in futures if f is not None):
-            if fut.exception() is not None:
+        while (next_idx if on_result is not None else submitted) < len(
+            items
+        ) or pending:
+            window_limit = (
+                min(len(items), next_idx + max_workers)
+                if on_result is not None
+                else len(items)
+            )
+            while submitted < window_limit and len(pending) < max_workers:
+                fut = pool.submit(fn, items[submitted])
+                futures[submitted] = fut
+                pending.add(fut)
+                submitted += 1
+            if not pending:
+                break
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            if any(fut.exception() is not None for fut in done):
                 failed = True
                 break
             if on_result is not None:
-                while next_idx < len(futures):
+                while next_idx < submitted:
                     head = futures[next_idx]
                     if head is None or not head.done() or head.exception() is not None:
                         break
@@ -89,12 +106,13 @@ def _run_bounded(
         pool.shutdown(wait=True, cancel_futures=cancel)
     if failed:
         if on_result is not None:
-            for idx in range(next_idx, len(futures)):
+            for idx in range(next_idx, submitted):
                 fut = futures[idx]
                 if fut is not None and not fut.cancelled() and fut.exception() is None:
                     on_result(items[idx], fut.result())
                     futures[idx] = None
-        for fut in futures:
+        for idx in range(submitted):
+            fut = futures[idx]
             if (
                 fut is not None
                 and not fut.cancelled()
