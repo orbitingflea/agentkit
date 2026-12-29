@@ -57,7 +57,12 @@ class T3FailureWatcher:
         self._thread = threading.Thread(
             target=self._run, name="agentkit-chat-t3-failure-watcher", daemon=True
         )
-        self._thread.start()
+        self._runtime.attach_watcher(self)
+        try:
+            self._thread.start()
+        except BaseException:
+            self._runtime.detach_watcher(self)
+            raise
 
     def __enter__(self) -> Self:
         return self
@@ -107,6 +112,7 @@ class T3FailureWatcher:
                     continue
                 if self._stop.is_set():
                     break
+                self._runtime.detach_watcher(self)
                 for sid in self._tracker.on_disconnect():
                     self._emit_busy(sid, False)
                 if oversize:
@@ -118,6 +124,7 @@ class T3FailureWatcher:
                     attempt += 1
                 self._stop.wait(delay)
         finally:
+            self._runtime.detach_watcher(self)
             for sid in self._tracker.on_disconnect():
                 self._emit_busy(sid, False)
 
@@ -139,6 +146,7 @@ class T3FailureWatcher:
         rid, seq = uuid.uuid4().hex, self._tracker.last_seq
         pay = dict(_OPTS) if seq is None else {**_OPTS, "afterSequence": seq}
         req = {"_tag": "Request", "id": rid, "tag": _TAG, "payload": pay, "headers": []}
+        self._runtime.attach_watcher(self, observed_seq=seq)
         ws.send(json.dumps(req))
         ack = json.dumps({"_tag": "Ack", "requestId": rid})
         while not self._stop.is_set():
@@ -179,6 +187,10 @@ class T3FailureWatcher:
                 logger.warning(msg, sz, tc._WS_MAX_BYTES)
         for sid, busy in eff.busy_updates:
             self._emit_busy(sid, busy)
+        if eff.snapshot_seq is not None:
+            self._runtime.note_shell_snapshot(eff.snapshot_seq)
+        elif eff.thread_seq is not None:
+            self._runtime.note_shell_thread(*eff.thread_seq)
         if eff.reconcile_typing:
             self._healthy = True
             try:

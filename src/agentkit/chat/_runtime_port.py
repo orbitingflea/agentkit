@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from agentkit.chat._attachments import Attachment
@@ -21,10 +21,21 @@ class RuntimePort:
         self.max_file_bytes: int = getattr(runtime, "max_file_bytes", 0)
         self.max_turn_files: int = getattr(runtime, "max_turn_files", 0)
         self.async_turns: bool = getattr(runtime, "async_turns", False)
+        fn = getattr(runtime, "has_pending_turn", None)
+        self._has_pending_turn: Callable[[str], object] | None = (
+            fn if callable(fn) else None
+        )
 
     @property
     def can_start(self) -> bool:
         return bool(getattr(self._runtime, "can_start", True))
+
+    @property
+    def tracks_pending_turns(self) -> bool:
+        return self._has_pending_turn is not None
+
+    def has_pending_turn(self, sid: str) -> bool:
+        return bool(self._has_pending_turn(sid)) if self._has_pending_turn else False
 
     def start(self, system_prompt: str) -> str:
         """Start a session and return its validated ID."""
