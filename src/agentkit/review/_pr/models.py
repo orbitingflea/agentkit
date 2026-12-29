@@ -57,6 +57,7 @@ class PrReviewResult:
     dropped: tuple[JudgedFinding, ...]
     issues: Mapping[str, str]
     issue_error: str | None = None
+    issue_hint: str | None = None
     step_failures: tuple[StepFailure, ...] = ()
     call_ids: tuple[str, ...] = ()
     archive_error: str | None = None
@@ -137,6 +138,8 @@ def serialize_pr_outcome(result: PrReviewResult) -> dict[str, object]:
         "call_ids": list(result.call_ids),
         "archive_error": result.archive_error,
     }
+    if result.issue_hint is not None:
+        out["issue_hint"] = result.issue_hint
     if result.reminder is not None:
         out["reminder"] = result.reminder
     return out

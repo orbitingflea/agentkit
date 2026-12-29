@@ -238,6 +238,17 @@ def read_latest_ok_review(
     return None if row is None else _row_to_run(row)
 
 
+def read_run(db_path: Path, run_id: str) -> RunRecord | None:
+    """Read a review run by its run_id, or None if absent."""
+    row = _query_one(
+        db_path,
+        "review_run",
+        f"SELECT {_RUN_COLS} FROM review_run WHERE run_id = ?",
+        (run_id,),
+    )
+    return None if row is None else _row_to_run(row)
+
+
 def _has_table(con: sqlite3.Connection, table_name: str) -> bool:
     return (
         con.execute(

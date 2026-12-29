@@ -53,6 +53,7 @@ from agentkit.review._store import (
     RunRecord,
     now_utc_iso,
     read_latest_ok_review,
+    read_run,
     save_run,
 )
 from agentkit.review._workflow.flows import _run_classify, _run_find_vote
@@ -129,6 +130,8 @@ def _serialize_outcome(
             _serialize_finding(f, include_duplicate_details=include_duplicate_details)
             for f in result.dropped
         ]
+        if result.pull_request is not None:
+            out["pull_request"] = result.pull_request
     out["step_failures"] = [
         {"stage": s.stage, "seat": s.seat, "error": s.error}
         for s in result.step_failures
@@ -237,7 +240,7 @@ def _deserialize_finding(raw: Mapping[str, Any]) -> JudgedFinding:
     )
 
 
-def _deserialize_cached_review(rec: RunRecord) -> ReviewResult:
+def _deserialize_review(rec: RunRecord) -> ReviewResult:
     out: Mapping[str, Any] = rec.outcome
     return ReviewResult(
         run_id=rec.run_id,
@@ -252,7 +255,19 @@ def _deserialize_cached_review(rec: RunRecord) -> ReviewResult:
         call_ids=(),
         archive_error=None,
         reminder=out.get("reminder"),
+        pull_request=out.get("pull_request"),
     )
+
+
+def read_pr_review(db_path: Path, run_id: str) -> ReviewResult | None:
+    """Return the saved pull request review with this run ID, or None if there is none."""
+    try:
+        record = read_run(db_path, run_id)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+        raise ConfigError(f"runs_database: {type(exc).__name__}: {exc}") from exc
+    if record is None or "pull_request" not in record.outcome:
+        return None
+    return _deserialize_review(record)
 
 
 def _archive_run(
@@ -430,6 +445,7 @@ def execute_review(
     runner_override: Mapping[str, RunnerFn] | None = None,
     config_file: Path | None = None,
     reuse_cached_ok: bool = False,
+    pull_request: str | None = None,
 ) -> ReviewResult:
     def _plan(
         host: HostConfig, project: ProjectConfig, resolved: ResolvedInputs
@@ -474,13 +490,9 @@ def execute_review(
             )
             return (
                 (*base_config_files, *rmd_files),
-                lambda run_id, ws, seats: _run_find_vote(
-                    run_id,
-                    spec,
-                    rules_text,
-                    ws,
-                    seats,
-                    host,
+                lambda run_id, ws, seats: replace(
+                    _run_find_vote(run_id, spec, rules_text, ws, seats, host),
+                    pull_request=pull_request,
                 ),
             )
 
@@ -513,7 +525,7 @@ def execute_review(
             )
         except (OSError, RuntimeError, ValueError, sqlite3.Error):
             return None
-        return None if cached is None else _deserialize_cached_review(cached)
+        return None if cached is None else _deserialize_review(cached)
 
     return _execute(
         target,
