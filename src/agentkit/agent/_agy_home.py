@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import os
-import shutil
 import stat
+import sys
 import tempfile
 import time
 import uuid
 from collections.abc import Generator
 from pathlib import Path
 
+from agentkit.agent._file_lock import (
+    PRIVATE_OPEN_FLAGS,
+    ensure_private_dir,
+    remove_lock_file,
+    remove_path,
+    try_lock_file,
+)
 from agentkit.agent._parse import sanitize_session_id
 
 _AGY_TOKEN_LEN = 24
@@ -24,7 +30,9 @@ _AGY_PRUNE_INTERVAL_S = 3600
 
 def agy_allowlist_base() -> Path:
     raw = os.environ.get("TMPDIR") or tempfile.gettempdir()
-    return Path(os.path.realpath(raw)) / f"agentkit-allowlist-{os.getuid()}"
+    # A POSIX temporary directory is shared by all users; a Windows one is per user.
+    owner = "user" if sys.platform == "win32" else str(os.getuid())
+    return Path(os.path.realpath(raw)) / f"agentkit-allowlist-{owner}"
 
 
 def is_valid_session_token(value: str) -> bool:
@@ -37,75 +45,9 @@ def _session_map_key(orig_home: Path, session_id: str) -> str:
     return hashlib.sha256(payload).hexdigest()[:32]
 
 
-def _ensure_private_dir(path: Path) -> bool:
-    try:
-        os.mkdir(path, 0o700)
-    except FileExistsError:
-        pass
-    except OSError:
-        return False
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return False
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-            return False
-        if stat.S_IMODE(info.st_mode) != 0o700:
-            os.fchmod(fd, 0o700)
-        return True
-    except OSError:
-        return False
-    finally:
-        os.close(fd)
-
-
-def _try_lock_file(lock_path: Path) -> int | None:
-    for _ in range(2):
-        try:
-            fd = os.open(
-                lock_path,
-                os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
-                0o600,
-            )
-        except OSError:
-            return None
-        try:
-            fd_stat = os.fstat(fd)
-            if not stat.S_ISREG(fd_stat.st_mode):
-                os.close(fd)
-                return None
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            try:
-                path_stat = os.lstat(lock_path)
-            except FileNotFoundError:
-                os.close(fd)
-                continue
-            if (fd_stat.st_dev, fd_stat.st_ino) == (
-                path_stat.st_dev,
-                path_stat.st_ino,
-            ):
-                return fd
-        except (BlockingIOError, OSError):
-            os.close(fd)
-            return None
-        os.close(fd)
-    return None
-
-
-def _remove_path(path: Path) -> None:
-    if path.is_symlink():
-        path.unlink(missing_ok=True)
-    else:
-        shutil.rmtree(path, ignore_errors=True)
-
-
 def _read_session_map(map_path: Path) -> str | None:
     try:
-        fd = os.open(
-            map_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
-        )
+        fd = os.open(map_path, os.O_RDONLY | PRIVATE_OPEN_FLAGS)
     except OSError:
         return None
     try:
@@ -138,15 +80,8 @@ def _prune_stale_agy_state(base: Path) -> None:
     except OSError:
         pass
     try:
-        fd = os.open(
-            stamp,
-            os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
-            0o600,
-        )
-        try:
-            os.utime(fd, (now, now))
-        finally:
-            os.close(fd)
+        os.close(os.open(stamp, os.O_WRONLY | os.O_CREAT | PRIVATE_OPEN_FLAGS, 0o600))
+        os.utime(stamp, (now, now))
     except OSError:
         return
     cutoff = now - _AGY_STALE_SECONDS
@@ -182,21 +117,17 @@ def _prune_stale_agy_state(base: Path) -> None:
                 if st.st_mtime >= cutoff:
                     continue
                 lock_path = Path(entry.path)
-                lock_fd = _try_lock_file(lock_path)
+                lock_fd = try_lock_file(lock_path)
                 if lock_fd is None:
                     continue
                 try:
                     root = base / entry.name[:-5]
-                    try:
-                        if os.lstat(root).st_mtime < cutoff:
-                            _remove_path(root)
-                    except FileNotFoundError:
-                        pass
-                    lock_path.unlink(missing_ok=True)
+                    if os.lstat(root).st_mtime < cutoff:
+                        remove_path(root)
                 except OSError:
                     pass
                 finally:
-                    os.close(lock_fd)
+                    remove_lock_file(lock_fd, lock_path)
     except OSError:
         pass
 
@@ -214,7 +145,7 @@ def resolve_agy_session_token(
             return None
         key = _session_map_key(orig_home, clean)
         base = agy_allowlist_base()
-        if _ensure_private_dir(base):
+        if ensure_private_dir(base):
             mapped = _read_session_map(base / "map" / key)
             if mapped is not None:
                 return mapped
@@ -231,7 +162,7 @@ def record_agy_session_token(orig_home: Path, session_id: str, token: str) -> No
         return
     base = agy_allowlist_base()
     map_dir = base / "map"
-    if not _ensure_private_dir(base) or not _ensure_private_dir(map_dir):
+    if not ensure_private_dir(base) or not ensure_private_dir(map_dir):
         return
     key = _session_map_key(orig_home, clean)
     target = map_dir / key
@@ -239,7 +170,7 @@ def record_agy_session_token(orig_home: Path, session_id: str, token: str) -> No
     try:
         fd = os.open(
             tmp,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | PRIVATE_OPEN_FLAGS,
             0o600,
         )
         try:
@@ -258,31 +189,27 @@ def acquire_agy_session_dir(
     base: Path, token: str
 ) -> Generator[Path | None, None, None]:
     """Lock and create ``base/s-<token>`` for one turn, deleting it on exit."""
-    if not _ensure_private_dir(base):
+    if not ensure_private_dir(base):
         yield None
         return
     locks_dir = base / "locks"
-    if not _ensure_private_dir(locks_dir):
+    if not ensure_private_dir(locks_dir):
         yield None
         return
     lock_path = locks_dir / f"s-{token}.lock"
-    fd = _try_lock_file(lock_path)
+    fd = try_lock_file(lock_path)
     if fd is None:
         yield None
         return
     root = base / f"s-{token}"
     try:
         try:
-            _remove_path(root)
+            remove_path(root)
             os.mkdir(root, 0o700)
             ready: Path | None = root
         except OSError:
             ready = None
         yield ready
     finally:
-        _remove_path(root)
-        try:
-            lock_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        os.close(fd)
+        remove_path(root)
+        remove_lock_file(fd, lock_path)

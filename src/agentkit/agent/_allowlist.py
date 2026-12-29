@@ -5,9 +5,10 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 import tempfile
 from collections.abc import Generator, Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from agentkit._markdown import render
@@ -16,6 +17,8 @@ from agentkit.agent._agy_home import (
     agy_allowlist_base,
 )
 from agentkit.agent._errors import ConfigError
+from agentkit.agent._file_lock import link_directory
+from agentkit.agent._platform import home_env
 from agentkit.agent._types import AllowlistTools, Tools
 
 _CLAUDE_READONLY_TOOLS = "Read,Glob,Grep"
@@ -70,8 +73,9 @@ def write_private_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.fchmod(fd, 0o600)
-        handle = os.fdopen(fd, "w", encoding="utf-8")
+        if sys.platform != "win32":
+            os.fchmod(fd, 0o600)
+        handle = os.fdopen(fd, "w", encoding="utf-8", newline="")
     except BaseException:
         os.close(fd)
         raise
@@ -105,7 +109,7 @@ def _agy_mcp_payload(
             "command": server.command[0],
             "args": list(server.command[1:]),
             # Servers keep the host HOME; agy itself runs with an ephemeral HOME.
-            "env": {"HOME": str(host_home), **server.env},
+            "env": {**home_env(str(host_home)), **server.env},
             "enabledTools": list(tool_names),
             "tools": {tool: {"eager": True} for tool in tool_names},
         }
@@ -149,6 +153,30 @@ def _agy_settings_payload(
     }
 
 
+def write_agy_config(
+    root: Path,
+    tools: AllowlistTools,
+    server_home: Path,
+    *,
+    visible_root: Path | None = None,
+    extra_deny_roots: Sequence[Path] = (),
+) -> None:
+    """Write the agy agent, MCP, and settings files of ``tools`` into the home ``root``.
+
+    ``visible_root`` is the path of ``root`` as agy sees it, when that differs.
+    """
+    active = active_server_tools(tools)
+    config_dir = root / ".gemini" / "config"
+    agent_path = config_dir / "agents" / f"{_AGY_AGENT_NAME}.md"
+    write_private_text(agent_path, _agy_agent_markdown(tools.allow_readonly_builtins))
+    payload = _agy_mcp_payload(tools, active, server_home)
+    write_private_text(config_dir / "mcp_config.json", json.dumps(payload))
+    settings = _agy_settings_payload(
+        tools, active, visible_root or root, extra_deny_roots=extra_deny_roots
+    )
+    write_private_text(root / "settings.json", json.dumps(settings))
+
+
 def write_allowlist_files(
     runner: str,
     tools: AllowlistTools,
@@ -159,15 +187,14 @@ def write_allowlist_files(
     extra_deny_roots: Sequence[Path] = (),
 ) -> None:
     """Populate ephemeral config files for ``claude`` or ``agy`` inside ``root``."""
-    active = active_server_tools(tools)
     if runner == "claude":
+        active = active_server_tools(tools)
         if active:
             payload = _claude_mcp_payload(tools, active)
             write_private_text(root / "mcp.json", json.dumps(payload))
         return
     if runner == "agy":
         gemini = root / ".gemini"
-        config_dir = gemini / "config"
         orig_home = Path(
             os.path.abspath(host_home if host_home is not None else Path.home())
         )
@@ -176,17 +203,8 @@ def write_allowlist_files(
             # Create the host state dir so first-run conversation state outlives root.
             cli_state.mkdir(mode=0o700, parents=True, exist_ok=True)
         gemini.mkdir(parents=True, exist_ok=True)
-        os.symlink(cli_state, gemini / "antigravity-cli")
-        agent_path = config_dir / "agents" / f"{_AGY_AGENT_NAME}.md"
-        write_private_text(
-            agent_path, _agy_agent_markdown(tools.allow_readonly_builtins)
-        )
-        payload = _agy_mcp_payload(tools, active, orig_home)
-        write_private_text(config_dir / "mcp_config.json", json.dumps(payload))
-        settings = _agy_settings_payload(
-            tools, active, root, extra_deny_roots=extra_deny_roots
-        )
-        write_private_text(root / "settings.json", json.dumps(settings))
+        link_directory(cli_state, gemini / "antigravity-cli")
+        write_agy_config(root, tools, orig_home, extra_deny_roots=extra_deny_roots)
 
 
 def write_sandbox_agy_allowlist(
@@ -198,23 +216,20 @@ def write_sandbox_agy_allowlist(
     gemini_source: Path | None = None,
 ) -> None:
     """Populate a dedicated agy allowlist home linked to the sandbox's .gemini state."""
-    active = active_server_tools(tools)
     gemini = allowlist_home / ".gemini"
-    config_dir = gemini / "config"
-    agent_path = config_dir / "agents" / f"{_AGY_AGENT_NAME}.md"
-    write_private_text(agent_path, _agy_agent_markdown(tools.allow_readonly_builtins))
-    payload = _agy_mcp_payload(tools, active, sandbox_home)
-    write_private_text(config_dir / "mcp_config.json", json.dumps(payload))
+    write_agy_config(
+        allowlist_home,
+        tools,
+        sandbox_home,
+        visible_root=sandbox_allowlist_home,
+        extra_deny_roots=(sandbox_home,),
+    )
     os.symlink(sandbox_home / ".gemini" / "antigravity-cli", gemini / "antigravity-cli")
     if gemini_source is not None and gemini_source.is_dir():
         for entry in gemini_source.iterdir():
             if entry.name in ("config", "antigravity-cli"):
                 continue
             os.symlink(sandbox_home / ".gemini" / entry.name, gemini / entry.name)
-    settings = _agy_settings_payload(
-        tools, active, sandbox_allowlist_home, extra_deny_roots=(sandbox_home,)
-    )
-    write_private_text(allowlist_home / "settings.json", json.dumps(settings))
 
 
 @contextlib.contextmanager
@@ -256,6 +271,13 @@ def prepare_allowlist(
         yield root
 
 
+def _claude_rule_path(path: PurePath) -> str:
+    # Claude writes Windows paths in permission rules as "/c/Users/...".
+    drive = path.drive.rstrip(":").lower()
+    tail = path.as_posix()[len(path.drive) :]
+    return f"/{drive}{tail}" if drive else tail
+
+
 def claude_allowlist_args(
     tools: AllowlistTools, allowlist_dir: Path | None
 ) -> list[str]:
@@ -282,9 +304,9 @@ def claude_allowlist_args(
             str(allowlist_dir / "mcp.json"),
         ]
         if tools.allow_readonly_builtins:
-            root_posix = allowlist_dir.as_posix()
+            root_posix = _claude_rule_path(allowlist_dir)
             if ")" not in root_posix:
-                pat = f"//{root_posix.lstrip('/')}/**"
+                pat = f"/{root_posix}/**"
                 deny_settings = json.dumps(
                     {
                         "permissions": {
