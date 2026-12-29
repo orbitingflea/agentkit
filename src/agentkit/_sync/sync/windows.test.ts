@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { makeHome, makeProject, makeSkill, makeSourcedHome, useTempFolder, writeFile } from "./tests/kit.ts";
+import { importSpec } from "./findings.ts";
 import { CheckConfig, SyncConfig } from "./index.ts";
+import { makeHome, makeProject, makeSkill, makeSourcedHome, syncedSkillsPath, useTempFolder, writeFile } from "./tests/kit.ts";
+import { expandSourcePath } from "./windows.ts";
 
 const NodeFS = process.getBuiltinModule("node:fs");
 const NodeOS = process.getBuiltinModule("node:os");
@@ -54,7 +56,7 @@ describe("sync and check with the platform set to Windows", () => {
     const elsewhere = NodePath.join(tempFolder("agentkit-sync-windows-"), "deep", "claude");
     NodeFS.mkdirSync(elsewhere, { recursive: true });
     NodeFS.rmdirSync(claude);
-    NodeFS.symlinkSync(elsewhere, claude);
+    NodeFS.symlinkSync(elsewhere, claude, "dir");
     const symlink = vi.spyOn(NodeFS, "symlinkSync");
 
     expect(sync()).toHaveProperty("changed");
@@ -109,12 +111,12 @@ describe("sync and check with the platform set to Windows", () => {
     expect(texts('{"sources": ["relative", 3, "~/missing"]}')).toEqual([
       'source "relative" must be an absolute path or ~/...',
       "source 3 must be an absolute path or ~/...",
-      expect.stringContaining(`${home}/missing`),
+      expect.stringContaining(NodePath.join(home, "missing")),
     ]);
     expect(texts('{"sources": null}')).toEqual(['"sources" must be a list of folder paths']);
     expect(texts('{"sources": ["~", "~/", "~/.agentkit"]}')).toEqual([
       `duplicate source ${home}`,
-      "source must not be ~/.agents or ~/.agentkit",
+      "source must not be or point into ~/.agents or ~/.agentkit",
     ]);
     NodeFS.rmSync(config);
     NodeFS.symlinkSync("missing.json", config);
@@ -162,7 +164,7 @@ describe("sync and check with the platform set to Windows", () => {
   it("refuse an import line with a backslash, which Claude Code cannot follow", () => {
     const { claude, canonical, sync } = makeHome(tempFolder);
     const instructions = NodePath.join(NodePath.dirname(canonical), "AGENTS.md");
-    NodeFS.symlinkSync(instructions, NodePath.join(claude, "..\\AGENTS.md"));
+    NodeFS.symlinkSync(instructions, NodePath.join(claude, "..\\AGENTS.md"), "file");
     writeFile(NodePath.join(claude, "CLAUDE.md"), "@..\\AGENTS.md\n");
 
     expect(sync()).toEqual({
@@ -177,5 +179,133 @@ describe("sync and check with the platform set to Windows", () => {
 
     expect(SyncConfig(GLOBAL)).toHaveProperty("changed");
     expect(NodeFS.readFileSync(NodePath.join(home, ".claude", "CLAUDE.md"), "utf8")).toBe("@~/.agents/AGENTS.md\n");
+  });
+
+  it("refuse a linked synced-skills.json even when openSync ignores O_NOFOLLOW", () => {
+    const { home, statePath } = makeSourcedHome(tempFolder);
+    const target = NodePath.join(home, "outside.json");
+    writeFile(target, '{"links": {}}\n');
+    NodeFS.mkdirSync(NodePath.dirname(statePath), { recursive: true });
+    NodeFS.symlinkSync(target, statePath, "file");
+    const realOpenSync = NodeFS.openSync;
+    const nofollow = NodeFS.constants.O_NOFOLLOW ?? 0;
+    vi.spyOn(NodeFS, "openSync").mockImplementation((path, flags, mode) =>
+      realOpenSync(path, typeof flags === "number" ? flags & ~nofollow : flags, mode),
+    );
+
+    const result = SyncConfig(GLOBAL, home);
+    expect(result).toEqual({
+      conflicts: [expect.objectContaining({ kind: "skills", path: statePath })],
+    });
+    expect(NodeFS.existsSync(NodePath.join(home, ".agents"))).toBe(false);
+  });
+
+  it("refuse ~//folder and mixed double-separator home paths even when the folder exists", () => {
+    const { home } = makeSourcedHome(tempFolder);
+    const folder = NodePath.join(home, "folder");
+    NodeFS.mkdirSync(folder, { recursive: true });
+    const config = NodePath.join(home, ".agentkit", "config.json");
+    const bad = ["~//folder", "~\\\\folder", "~/\\folder", "~\\/folder"];
+    writeFile(config, JSON.stringify({ sources: bad }));
+
+    const result = SyncConfig(GLOBAL, home);
+    expect(result).toEqual({
+      conflicts: bad.map((source) =>
+        expect.objectContaining({ text: `source ${JSON.stringify(source)} must be an absolute path or ~/...` }),
+      ),
+    });
+  });
+
+  it("refuse sources whose skills, AGENTS.md, or hooks link into managed entries", () => {
+    const { home, canonical, agentsFile } = makeHome(tempFolder);
+    const hooksDir = NodePath.join(home, ".agentkit", "hooks");
+    NodeFS.mkdirSync(hooksDir, { recursive: true });
+    const aliasSkills = tempFolder("agentkit-alias-skills-");
+    const aliasAgents = tempFolder("agentkit-alias-agents-");
+    const aliasHooks = tempFolder("agentkit-alias-hooks-");
+    NodeFS.symlinkSync(canonical, NodePath.join(aliasSkills, "skills"), "dir");
+    NodeFS.symlinkSync(agentsFile, NodePath.join(aliasAgents, "AGENTS.md"), "file");
+    NodeFS.symlinkSync(hooksDir, NodePath.join(aliasHooks, "hooks"), "dir");
+    const config = NodePath.join(home, ".agentkit", "config.json");
+    writeFile(config, JSON.stringify({ sources: [aliasSkills, aliasAgents, aliasHooks] }));
+
+    const result = SyncConfig(GLOBAL, home);
+    expect("conflicts" in result ? result.conflicts.map((conflict) => conflict.text) : []).toEqual([
+      "source must not be or point into ~/.agents or ~/.agentkit",
+      "source must not be or point into ~/.agents or ~/.agentkit",
+      "source must not be or point into ~/.agents or ~/.agentkit",
+    ]);
+  });
+
+  it("keep earlier conflicts when creating the link-check temporary folder fails", () => {
+    const { claude, sync, check } = makeHome(tempFolder);
+    const blocking = NodePath.join(claude, "skills", "alpha");
+    writeFile(NodePath.join(blocking, "SKILL.md"), "# different\n");
+    vi.spyOn(NodeFS, "mkdtempSync").mockImplementation(() => {
+      throw Object.assign(new Error("EACCES: permission denied, mkdtemp"), { code: "EACCES" });
+    });
+
+    const checked = check().findings.filter((finding) => finding.level === "conflict");
+    const synced = sync();
+    expect("conflicts" in synced ? synced.conflicts : []).toEqual(checked);
+    expect(checked).toContainEqual(expect.objectContaining({ path: blocking }));
+    expect(checked).toContainEqual(expect.objectContaining({ text: expect.stringContaining("EACCES") }));
+    expect(checked.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("create test temp folders under os.tmpdir() on Windows instead of hard-coded /tmp", () => {
+    const customTemp = tempFolder("agentkit-custom-tmpdir-");
+    vi.spyOn(NodeOS, "tmpdir").mockReturnValue(customTemp);
+    const created = tempFolder("agentkit-inside-tmpdir-");
+
+    expect(NodePath.dirname(created)).toBe(customTemp);
+  });
+});
+
+describe("Windows path semantics (path.win32)", () => {
+  const winHome = "C:\\Users\\alice";
+
+  it("accepts drive-qualified, UNC, and valid home-expanded source paths", () => {
+    expect(expandSourcePath("C:\\shared", winHome, NodePath.win32)).toBe("C:\\shared");
+    expect(expandSourcePath("C:/shared", winHome, NodePath.win32)).toBe("C:/shared");
+    expect(expandSourcePath("\\\\server\\share\\dir", winHome, NodePath.win32)).toBe("\\\\server\\share\\dir");
+    expect(expandSourcePath("//server/share/dir", winHome, NodePath.win32)).toBe("//server/share/dir");
+    expect(expandSourcePath("\\\\?\\C:\\shared", winHome, NodePath.win32)).toBe("\\\\?\\C:\\shared");
+    expect(expandSourcePath("~", winHome, NodePath.win32)).toBe(winHome);
+    expect(expandSourcePath("~/", winHome, NodePath.win32)).toBe(winHome);
+    expect(expandSourcePath("~\\", winHome, NodePath.win32)).toBe(winHome);
+    expect(expandSourcePath("~/team", winHome, NodePath.win32)).toBe("C:\\Users\\alice\\team");
+    expect(expandSourcePath("~\\team", winHome, NodePath.win32)).toBe("C:\\Users\\alice\\team");
+  });
+
+  it.each([
+    "/shared",
+    "\\shared",
+    "/",
+    "\\",
+    "//shared",
+    "C:shared",
+    "C:",
+    "relative",
+    "~//folder",
+    "~\\\\folder",
+    "~/\\folder",
+    "~\\/folder",
+    "~//",
+    "~\\\\",
+    "",
+  ])("rejects ambiguous or drive-relative Windows source path %j", (source) => {
+    expect(() => expandSourcePath(source, winHome, NodePath.win32)).toThrow(
+      `source ${JSON.stringify(source)} must be an absolute path or ~/...`,
+    );
+  });
+
+  it("converts Windows path separators to forward slashes in import specs", () => {
+    expect(importSpec("C:\\Users\\alice\\.agents\\AGENTS.md", NodePath.win32.sep)).toBe(
+      "C:/Users/alice/.agents/AGENTS.md",
+    );
+    expect(importSpec("..\\..\\.agents\\AGENTS.md", NodePath.win32.sep)).toBe(
+      "../../.agents/AGENTS.md",
+    );
   });
 });

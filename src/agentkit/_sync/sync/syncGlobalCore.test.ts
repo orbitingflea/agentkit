@@ -6,6 +6,7 @@ import {
   RUNNER_FILES,
   blocking,
   conflictAt,
+  expectRefused,
   isRefusal,
   levels,
   makeHome,
@@ -268,6 +269,17 @@ describe("SyncConfig, global scope (core wiring)", () => {
     expect(levels(sandbox.check().findings, "conflict")).toEqual([
       conflictAt(NodePath.join(sandbox.claude, "CLAUDE.md"), "white space"),
     ]);
+  });
+
+  it("refuses to make an import line with a backslash in it on POSIX", () => {
+    if (process.platform === "win32") return;
+    const sandbox = makeHome(tempFolder, "agentkit-sync-home\\back-");
+
+    expectRefused(
+      { scope: "global" },
+      sandbox.home,
+      { path: NodePath.join(sandbox.claude, "CLAUDE.md"), text: expect.stringContaining("backslash") },
+    );
   });
 
   it("writes ~/ in a new CLAUDE.md when the home folder is the user's", () => {

@@ -17,15 +17,48 @@ const configuredSources = (file: string): ReadonlyArray<unknown> => {
   return sources;
 };
 
-const sourceFolder = (source: unknown, home: string): string => {
-  const path = typeof source === "string" ? source.replace(/^~(?=$|[\\/])/, () => home) : "";
-  if (!NodePath.isAbsolute(path)) {
-    throw new Error(`source ${JSON.stringify(source)} must be an absolute path or ~/...`);
+const isFullAbsolute = (path: string, pathApi: typeof NodePath): boolean =>
+  pathApi.isAbsolute(path) && (pathApi.sep !== "\\" || pathApi.parse(path).root.length > 1);
+
+/** Expands a configured source path against `home`, rejecting relative, drive-relative, and `~//...` spellings. */
+export const expandSourcePath = (
+  source: unknown,
+  home: string,
+  pathApi: typeof NodePath = NodePath,
+): string => {
+  const invalid = () => new Error(`source ${JSON.stringify(source)} must be an absolute path or ~/...`);
+  if (typeof source !== "string" || source === "") throw invalid();
+  let expanded: string;
+  if (source === "~") {
+    expanded = home;
+  } else if (source.startsWith("~/") || source.startsWith("~\\")) {
+    const rest = source.slice(2);
+    if (rest.startsWith("/") || rest.startsWith("\\")) throw invalid();
+    expanded = rest === "" ? home : pathApi.join(home, rest);
+  } else {
+    expanded = source;
   }
+  if (!isFullAbsolute(expanded, pathApi)) throw invalid();
+  return expanded;
+};
+
+const isManagedAlias = (resolved: string, real: string, home: string): boolean => {
+  const pairs: ReadonlyArray<readonly [string | null, string | null]> = [
+    [real, realPathOrNull(NodePath.join(home, ".agents"))],
+    [real, realPathOrNull(NodePath.join(home, ".agentkit"))],
+    [realPathOrNull(NodePath.join(resolved, "skills")), realPathOrNull(NodePath.join(home, ".agents", "skills"))],
+    [realPathOrNull(NodePath.join(resolved, "AGENTS.md")), realPathOrNull(NodePath.join(home, ".agents", "AGENTS.md"))],
+    [realPathOrNull(NodePath.join(resolved, "hooks")), realPathOrNull(NodePath.join(home, ".agentkit", "hooks"))],
+  ];
+  return pairs.some(([candidate, target]) => target !== null && candidate === target);
+};
+
+const sourceFolder = (source: unknown, home: string): string => {
+  const path = expandSourcePath(source, home);
   const real = realPath(path);
   if (!NodeFS.statSync(real).isDirectory()) throw new Error(`source ${path} is not a folder`);
-  if ([".agents", ".agentkit"].some((name) => realPathOrNull(NodePath.join(home, name)) === real)) {
-    throw new Error("source must not be ~/.agents or ~/.agentkit");
+  if (isManagedAlias(path, real, home)) {
+    throw new Error("source must not be or point into ~/.agents or ~/.agentkit");
   }
   return real;
 };
@@ -61,7 +94,14 @@ export const symlinkConflicts = (planned: ReadonlyArray<Planned>): ReadonlyArray
     (item) => item.level === "fix" && (item.op.op === "link" || item.op.op === "relink"),
   );
   if (!onWindows() || !makesLinks) return [];
-  const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "agentkit-link-"));
+  const tempDir = NodeOS.tmpdir();
+  let folder: string;
+  try {
+    folder = NodeFS.mkdtempSync(NodePath.join(tempDir, "agentkit-link-"));
+  } catch (cause) {
+    const text = `cannot check symbolic link support in the temporary folder: ${errorText(cause)}`;
+    return [findingAt("conflict", { kind: null, agent: null, path: tempDir }, text)];
+  }
   try {
     NodeFS.symlinkSync("target", NodePath.join(folder, "link"), "file");
     return [];
@@ -71,6 +111,9 @@ export const symlinkConflicts = (planned: ReadonlyArray<Planned>): ReadonlyArray
       `(run: start ms-settings:developers) and try again: ${errorText(cause)}`;
     return [findingAt("conflict", { kind: null, agent: null, path: null }, text)];
   } finally {
-    NodeFS.rmSync(folder, { recursive: true, force: true });
+    try {
+      NodeFS.rmSync(folder, { recursive: true, force: true });
+    } catch {
+    }
   }
 };

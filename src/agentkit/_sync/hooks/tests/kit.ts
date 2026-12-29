@@ -20,6 +20,7 @@ export const recorded = {
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeCrypto = process.getBuiltinModule("node:crypto");
 const NodeFS = process.getBuiltinModule("node:fs");
+const NodeOS = process.getBuiltinModule("node:os");
 const NodePath = process.getBuiltinModule("node:path");
 
 const HOOKS_DIR = NodePath.resolve(import.meta.dirname, "..");
@@ -60,7 +61,8 @@ export const useTempFolder = (
     }
   });
   return (prefix) => {
-    const folder = NodeFS.realpathSync(NodeFS.mkdtempSync(`/tmp/${prefix}`));
+    const base = process.platform === "win32" ? NodeOS.tmpdir() : "/tmp";
+    const folder = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(base, prefix)));
     folders.push(folder);
     return folder;
   };
