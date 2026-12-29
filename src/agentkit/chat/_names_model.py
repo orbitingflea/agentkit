@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple, Protocol
 
@@ -12,7 +12,6 @@ from agentkit.chat._validate import check_seconds, positive_int
 ParkReason = Literal["archived", "forbidden", "moved", "gone"]
 RefuseKind = Literal["archived", "forbidden", "moved", "gone", "error"]
 _Stale = Callable[[], bool] | None
-_Strs = Sequence[str]
 
 
 @dataclass(frozen=True, slots=True)

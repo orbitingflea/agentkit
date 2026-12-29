@@ -138,25 +138,20 @@ class ThreadIndex:
         self, core: Core, guild_id: int, channel_ids: Sequence[int]
     ) -> list[tuple[str, Place, list[Thread]]]:
         by_project: dict[str, tuple[Place, list[Thread]]] = {}
-        order: list[str] = []
         for ch_id in channel_ids:
             place = (guild_id, ch_id)
             proj = self.channel_project(*place)
             if proj not in by_project:
-                by_project[proj] = (place, [])
-                order.append(proj)
-        for proj, thread in core.list_all_threads():
-            if (entry := by_project.get(proj)) is not None:
-                entry[1].append(thread)
+                threads = [t for _, t in core.list_all_threads(channel=proj)]
+                by_project[proj] = (place, threads)
         with self._lock:
-            for proj in order:
-                place, threads = by_project[proj]
+            for proj, (place, threads) in by_project.items():
                 self._loaded_projects[proj] = None
                 for thread in threads:
                     self._record_known_locked(proj, thread.key)
                     self._places[thread.key] = place
                     self._thread_ids[thread.key] = thread.id
-        return [(proj, *by_project[proj]) for proj in order]
+        return [(proj, place, threads) for proj, (place, threads) in by_project.items()]
 
     async def ensure_project_loaded(self, core: Core, project: str) -> None:
         with self._lock:
