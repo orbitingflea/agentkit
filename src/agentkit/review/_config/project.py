@@ -140,7 +140,11 @@ def _load_fs_rule_files(
     digests: list[ConfigFileDigest] = []
     for i, raw_entry in enumerate(entries):
         entry_where = f"{where}[{i}]"
-        if allow_abs and (raw_entry == "~" or raw_entry.startswith(("/", "~/"))):
+        if allow_abs and (
+            raw_entry == "~"
+            or raw_entry.startswith(("/", "~/"))
+            or Path(raw_entry).is_absolute()
+        ):
             if raw_entry == "~" or raw_entry.endswith(("/", "/.")):
                 raise ConfigError(
                     f"{entry_where}: expected file path, not directory: {raw_entry!r}"

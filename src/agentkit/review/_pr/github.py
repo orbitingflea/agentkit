@@ -436,6 +436,7 @@ class GhCliGitHubClient:
                 alt_file.write_text(
                     f"{matching_local.common_dir / 'objects'}\n",
                     encoding="utf-8",
+                    newline="\n",
                 )
             run_git(
                 bare,

@@ -46,8 +46,7 @@ from agentkit.review import (
 from agentkit.review._inspect import (
     SERVER_NAME,
     TOOL_NAMES,
-    server_command,
-    server_mounts,
+    server_launch,
 )
 
 
@@ -199,13 +198,20 @@ def _adapt_custom_runner(
     return CustomRunner(name=runner_name, fn=_call)
 
 
-def inspection_tools(mounts: Iterable[PurePosixPath]) -> AllowlistTools:
-    """Allow only the read-only code and Git tools, without a shell or built-in tools."""
-    return AllowlistTools(
-        mcp_servers={SERVER_NAME: McpServer(server_command(mounts))},
+def inspection_tools(
+    mounts: Mapping[PurePosixPath, Path],
+) -> tuple[AllowlistTools, dict[PurePosixPath, Path]]:
+    """Allow only the read-only code and Git tools, without a shell or built-in tools.
+
+    Also returns the extra mounts that these tools need.
+    """
+    command, extra_mounts = server_launch(mounts)
+    tools = AllowlistTools(
+        mcp_servers={SERVER_NAME: McpServer(command)},
         allowed_mcp_tools=tuple(f"{SERVER_NAME}/{name}" for name in TOOL_NAMES),
         allow_readonly_builtins=False,
     )
+    return tools, extra_mounts
 
 
 def _setup_failed_result(
@@ -310,9 +316,9 @@ def run_attempt(
         if tool_free:
             tools = AllowlistTools(allow_readonly_builtins=False)
         elif custom_fn is None:
-            tools = inspection_tools(mounts)
             try:
-                ws_mounts = {**mounts, **server_mounts()}
+                tools, server_mounts = inspection_tools(mounts)
+                ws_mounts = {**mounts, **server_mounts}
             except FileNotFoundError as exc:
                 setup_error = str(exc)
         workspace = SandboxWorkspace(

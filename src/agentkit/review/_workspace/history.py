@@ -10,7 +10,13 @@ import tempfile
 from pathlib import Path
 
 from agentkit.review import InputError
-from agentkit.review._git import _SAFE_CONFIG, RepoInfo, clean_env, run_git
+from agentkit.review._git import (
+    _SAFE_CONFIG,
+    RepoInfo,
+    clean_env,
+    git_program,
+    run_git,
+)
 
 
 def _object_dirs(repo: RepoInfo) -> list[Path] | None:
@@ -100,11 +106,12 @@ def _copy_pack_pairs(
 def _pack_into(
     src_where: Path, base_commit: str, dest_git: Path, *, incremental: bool
 ) -> None:
-    pack_cmd = ["git", "-C", str(src_where), *_SAFE_CONFIG]
+    pack_cmd = [git_program(), "-C", str(src_where), *_SAFE_CONFIG]
     pack_cmd += ["pack-objects", "-q", "--revs", "--stdout"]
     if incremental:
         pack_cmd += ["--incremental", "--window=1"]
-    idx_cmd = ["git", f"--git-dir={dest_git}", *_SAFE_CONFIG, "index-pack", "--stdin"]
+    idx_cmd = [git_program(), f"--git-dir={dest_git}", *_SAFE_CONFIG]
+    idx_cmd += ["index-pack", "--stdin"]
     try:
         with (
             tempfile.TemporaryFile(dir=dest_git) as rev_file,
@@ -183,6 +190,8 @@ def copy_history(repo: RepoInfo, base_commit: str, dest_git: Path) -> bool:
     if not packs_copied:
         reflink_used = False
         for leftover in dst_packs.iterdir():
+            # Git marks packs read-only, and Windows deletes only writable files.
+            os.chmod(leftover, 0o600)
             leftover.unlink()
         _pack_into(repo.git_dir, base_commit, dest_git, incremental=False)
     if repo.shallow is not None:

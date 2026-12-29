@@ -138,10 +138,10 @@ def _expand_abs_path(text: str, where: str) -> Path:
         raise ConfigError(f"{where}: path contains NUL byte")
     if (text == "~" or text.startswith("~/")) and os.environ.get("HOME") == "":
         raise ConfigError(f"{where}: HOME is empty; cannot expand {text!r}")
-    expanded = os.path.expanduser(text)
-    if not expanded.startswith("/"):
+    expanded = Path(os.path.expanduser(text))
+    if not expanded.is_absolute():
         raise ConfigError(f"{where}: must be an absolute path or start with ~")
-    return Path(expanded)
+    return expanded
 
 
 def _read_host_file(

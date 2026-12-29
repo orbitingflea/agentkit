@@ -31,9 +31,12 @@ sources:
   - id: release-asset
     resource: "../src/agentkit/review/_egress/release_asset.py"
     title: "Large release asset inspection"
+  - id: git-windows
+    resource: "../src/agentkit/review/_git_windows.py"
+    title: "Git wrapper for Windows"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-28T22:12:15+00:00
+  at: 2026-12-29T01:41:46+00:00
 status: stable
 ---
 
@@ -41,7 +44,7 @@ status: stable
 
 `agentkit review` reviews Git diffs, files, and folders. It returns a JSON report of findings and verdicts. Run `agentkit review --help` for the full command list. The Python API lives in `agentkit.review`.
 
-The main git input requires both `--base` and `--head` as a commit-id, branch, or tag, with optional attachments such as a PR title and body. To review local edits in a git repository, commit them first and pass `--head HEAD`, or use `--path` for plain files or folders. Before any model runs, `agentkit review` builds a read-only copy of the input inside the staging directory and deletes it afterward. The staging directory must be on a filesystem that supports `flock`. For `--path` inputs and folder attachments, symlinks are copied as symlinks and must stay inside that input root at every resolution step (absolute or escaping symlinks fail with exit code `2`); git inputs check out committed symlinks as stored inside the read-only sandbox.
+The main git input requires both `--base` and `--head` as a commit-id, branch, or tag, with optional attachments such as a PR title and body. To review local edits in a git repository, commit them first and pass `--head HEAD`, or use `--path` for plain files or folders. Before any model runs, `agentkit review` builds a read-only copy of the input inside the staging directory and deletes it afterward. On Linux and macOS, the staging directory must be on a filesystem that supports `flock`. For `--path` inputs and folder attachments, symlinks are copied as symlinks and must stay inside that input root at every resolution step (absolute or escaping symlinks fail with exit code `2`).
 
 ## Configuration files
 
@@ -73,7 +76,7 @@ choices = [
 
 Install `agentkit` from the repository root with `pip install .`. Put each configured CLI runner (`claude`, `codex`, or `agy`) on the host `PATH`. If the one on `PATH` is a wrapper script, [name the real program](agent.md#linux-cli-and-sandbox-constraints-agy-codex-bwrap). Log in once interactively on the host so its login file exists. Built-in runners also need `git` in a system folder such as `/usr/bin`, and [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`). `agentkit review pr` also requires an authenticated GitHub CLI (`gh`) on `PATH`. `agentkit review` runs each built-in runner through `agentkit`'s empty-root `bwrap` sandbox with a throwaway `$HOME` directory. The sandbox clears the inherited environment, then sets the host `PATH`, a `HOME` that points at the throwaway home, locale, a few fixed git variables, a few runner-specific variables, and the variables in `pass_env` and `secret_env`. Code mounts stay read-only.
 
-Every built-in runner gets the same read-only tools[^inspect] and no shell, which keeps reviewers from running tests or copying the repository. This tool list is a [mistake guard](guardrails.md), and `bwrap` is the security boundary. The tools read files, list folders, match paths, search text with `rg`, and run `git diff`, `git show`, `git log` and `git status`. They open only the files under review and the attachments. A long result comes in pages of about 9 KB. `codex` and `agy` also keep [a few tools of their own](agent.md#limits-of-the-tool-allowlist), none of which runs shell commands. Custom runners choose their own tools.
+Every built-in runner gets the same read-only tools[^inspect] and no shell, which keeps reviewers from running tests or copying the repository. This tool list is a [mistake guard](guardrails.md), and `bwrap` is the security boundary. The tools read files, list folders, match paths, search text with `rg`, and run `git diff`, `git show`, `git log` and `git status`. They open only the files under review and the attachments. `codex` and `agy` also keep [a few tools of their own](agent.md#limits-of-the-tool-allowlist), none of which runs shell commands. Custom runners choose their own tools.
 
 Example `~/.config/agentkit-review/host.toml`:
 
@@ -134,7 +137,7 @@ Each `[profiles.<name>]` table defines a seat with `runner`, `model`, and an opt
 The project inherits each omitted `[code_review]` field from the host, even when the project replaces `verdicts`. All labels must be valid together after the override. The following defaults apply to a standalone `[code_review]` table.
 
 - `verdicts` is a non-empty list of ranked labels, ordered mildest to strictest. The default is `["not_real", "pre_existing", "nit", "important"]`. Duplicate labels are a config error.
-- `blocking` is the list of labels from `verdicts` that mark a finding as blocking. The default is the last label in `verdicts`. With the default `verdicts` list, `blocking` defaults to `["important"]`. Every entry must appear in `verdicts`.
+- `blocking` is the list of labels from `verdicts` that mark a finding as blocking. The default is the last label in `verdicts`, which is `"important"` by default. Every entry must appear in `verdicts`.
 - `drop_verdict` is one label from `verdicts`, or `false` to keep every finding with a ranked final verdict in `findings`. Findings whose final verdict matches `drop_verdict` go to `dropped` instead of `findings`. With `drop_verdict = false`, a finding where every voter that succeeds abstains still goes to `dropped` with the `abstain_verdict` label, unless `abstain_verdict` is also `false`. The default is `"not_real"`. A label set in `drop_verdict` must not also appear in `blocking`. If you set `verdicts` without a host policy to inherit, also set `drop_verdict` to a ranked label or `false`.
 - `abstain_verdict` is a label that voters may give when they cannot judge a finding, or `false` to turn abstaining off. The default is `"unsure"`. A label set in `abstain_verdict` must not appear in `verdicts`. `agentkit review` leaves abstain ballots out when combining votes. If every voter that succeeds abstains, the final verdict is `abstain_verdict` and the finding goes to `dropped`.
 
@@ -142,17 +145,15 @@ The voter prompt explains the five built-in labels only when `verdicts`, `blocki
 
 Every vote ballot must include a non-empty `reason` string that is not only whitespace. If a voter omits `reason` or leaves it blank, `agentkit review` treats the reply as invalid and retries that voter with the error as feedback. If retries run out, that voter counts as failed.
 
-`vote_quantile` controls how `agentkit review` combines ballots from voters that succeed. `agentkit review` skips failed voters. Set `vote_quantile` under `[panel]` in `host.toml` as the machine default, or under `[code_review]` in `agentkit.review.toml` to override it for one repository. `agentkit review` checks `[code_review].vote_quantile` first, then `[panel].vote_quantile`, and defaults to `0.5` when neither is set. A project setting of `0` overrides the host value and does not fall back.
+`vote_quantile` controls how `agentkit review` combines ballots from voters that succeed. Set it under `[panel]` in `host.toml` as the machine default, or under `[code_review]` in `agentkit.review.toml` to override it for one repository. The default is `0.5`.
 
-Valid values for `vote_quantile` are finite numbers `q` from `0` to `1` inclusive. For each finding, `agentkit review` sorts the `N` non-abstain ballots from voters that succeed, mildest to strictest by their position in `verdicts`. It then picks the ballot at zero-based index `floor(q * (N - 1))`:
+Valid values for `vote_quantile` are numbers `q` from `0` to `1` inclusive. For each finding, `agentkit review` sorts the `N` non-abstain ballots from voters that succeed, mildest to strictest by their position in `verdicts`. It then picks the ballot at zero-based index `floor(q * (N - 1))`:
 
 - `0` picks the mildest ballot.
 - `0.5` picks the median. When `N` is even, `0.5` picks the milder of the two middle ballots.
 - `1` picks the strictest ballot.
 
-With the default labels and `vote_quantile = 0.5`, ballots of `not_real`, `pre_existing`, and `important` give `pre_existing`. Two ballots of `not_real` and `important` give `not_real`. With ballots of `important`, `unsure`, and `unsure`, `agentkit review` leaves out the abstentions and returns `important`. With three `unsure` ballots, `agentkit review` puts the finding in `dropped` with verdict `unsure`.
-
-Booleans, strings, NaN, infinity, and numbers outside `[0, 1]` are invalid for `vote_quantile`. Any invalid verdict setting or bad `vote_quantile` value fails as a config error with exit code `2`.[^project]
+An invalid verdict setting or `vote_quantile` value fails as a config error with exit code `2`.[^project]
 
 ## REVIEW.md
 
@@ -185,7 +186,7 @@ Example output (metadata omitted):
 
 When every required stage meets its seat quorum, `agentkit review` returns `status = "ok"` and exit code `0`, even if a finding has `blocking` set to `true`. Other exit codes: `3` partial step failure, `1` workflow failure, `2` bad input, config error, or refusal.
 
-When `code-review` or `pr` returns `status == "ok"`, the JSON output includes a top-level `"reminder"` string if configured. It uses `fail_reminder` when any finding has `blocking: true` and `pass_reminder` otherwise. Set these keys under `[code_review]` in `agentkit.review.toml` or `host.toml`. Project settings override host settings, which take precedence over top-level defaults in `host.toml`. An unset or empty reminder is omitted.
+When `code-review` or `pr` returns `status == "ok"`, the JSON output includes a top-level `"reminder"` string if configured. It uses `fail_reminder` when any finding has `blocking: true` and `pass_reminder` otherwise. Set these keys under `[code_review]` in `agentkit.review.toml` or `host.toml`. Project settings override host settings, which take precedence over top-level defaults in `host.toml`.
 
 ## Attachments
 
@@ -205,13 +206,13 @@ In Python, pass plain `Path` or `str` values in `attachments` for reference atta
 
 ## Other uses
 
-Run the host-owned `privacy-check` classifier (configured in `~/.config/agentkit-review/host.toml` under `[privacy_check]`, never read from or overridden by a repository's `agentkit.review.toml`):
+Run the host-owned `privacy-check` classifier (configured only in `host.toml` under `[privacy_check]`, never by a repository):
 
 ```bash
 agentkit review privacy-check --repo . --base main --head feat
 ```
 
-Customize privacy rules inside `~/.config/agentkit-review/host.toml`:
+Customize privacy rules inside `host.toml`:
 
 ```toml
 [privacy_check]
@@ -227,16 +228,6 @@ pattern = '\binternal\.example\.com\b'
 The regex rules and [gitleaks](https://github.com/gitleaks/gitleaks) are two pre-scans. Each one that is configured runs before any model, on the added lines, commit subjects, changed paths, files, and inspected attachments. If either one finds a match, the result is a leak and no model runs. The reason names the rules that matched and does not repeat the matched text.
 
 `gitleaks = true` needs `gitleaks` 8.24 or later on `PATH`. If `gitleaks` is missing or fails, the privacy check fails with exit code `2`. The scan always uses the built-in rules of gitleaks. It ignores `.gitleaks.toml`, `.gitleaksignore`, and `gitleaks:allow` comments in the checked input. In a `.patch` or `.diff` file (including inspected attachments), gitleaks scans each hunk's lines under the name of its changed file and any surrounding text under the patch file's own name.[^gitleaks]
-
-Example output (metadata omitted):
-
-```json
-{
-  "status": "ok",
-  "choice": "leak",
-  "reason": "src/config.py:8 contains a hardcoded API token."
-}
-```
 
 Run a custom classifier defined in `agentkit.review.toml`:
 
@@ -263,7 +254,29 @@ The proxy writes an asset above 16 MiB to a temporary file and checks a descript
 - the content type, size and SHA-256
 - the member names, if the file is a tar, tar.gz, tar.zst or zip archive. `members_complete` is `false` when the list stops early, after 128 KiB of names, after 8 GiB of unpacked data, or at damaged data.
 
-Check the content of a large asset before you upload it, because the proxy does not. A `.zst` asset above 16 MiB needs `zstd` on `PATH`, and the proxy refuses it otherwise. Temporary files go to the folder that `TMPDIR` names, or to `/tmp`. That folder needs space for all uploads that run at the same time. When it is full, the proxy answers 507.
+Check the content of a large asset before you upload it, because the proxy does not. A `.zst` asset above 16 MiB needs `zstd` on `PATH`, and the proxy refuses it otherwise. Temporary files go to the folder that `TMPDIR` names, or to the temporary folder of the system. That folder needs space for all uploads at the same time. When it is full, the proxy answers 507.
+
+## Windows
+
+`agentkit review` runs natively on Windows 11. It needs [what `agentkit run` needs there](agent.md#windows), Git for Windows, `rg.exe` and, for pull requests, `gh.exe`. Differences from the sections above:
+
+- **Reviewer sandbox:** MXC takes the place of `bwrap`. The review tools still use the names `/code` and `/attachments/<NAME>`.[^inspect]
+- **Host configuration:** `limits.memory_limit_mb` needs no `memrun`. In TOML, write a Windows path in single quotes, such as `staging_dir = 'D:\agentkit-review'`. `limits.scratch_dir` defaults to the temporary folder of the user.[^host]
+- **Symbolic links:** Reviewing content that contains symbolic links needs Developer Mode.
+- **GitHub writes:** Start the proxy with a socket path of at most 107 bytes, and give `gh` the same path:
+
+  ```powershell
+  agentkit review privacy-proxy --socket "$HOME\.agentkit\gh.sock"
+  gh config set http_unix_socket "$HOME\.agentkit\gh.sock"
+  ```
+
+- **Git pushes:** Write a `git.exe` that checks each `git push` and passes every other command on to Git. Put its folder before Git's folder on `PATH`:[^git-windows]
+
+  ```powershell
+  agentkit review git-push-gate --write-wrapper "$HOME\.agentkit\git"
+  ```
+
+  The wrapper is a copy of the `agentkit.exe` launcher. Write it again after you reinstall `agentkit` in another folder.
 
 [^host]: Host configuration parser
 [^project]: Project configuration parser
@@ -273,4 +286,5 @@ Check the content of a large asset before you upload it, because the proxy does 
 [^sandbox]: Sandbox and secret masking
 [^gitleaks]: gitleaks pre-scan
 [^proxy]: GitHub write proxy
+[^git-windows]: Git wrapper for Windows
 [^release-asset]: Large release asset inspection

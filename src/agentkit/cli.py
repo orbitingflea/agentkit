@@ -37,15 +37,33 @@ def _settings(command: str, args: list[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if sys.platform == "win32" and argv is None:
+        program = Path(sys.argv[0])
+        if program.stem.lower() == "git":
+            from agentkit.review._git_windows import run_as_git
+
+            return run_as_git(args, program.parent)
     if args == ["--version"]:
         print(__version__)
         return 0
     name = args[0] if args else ""
+    from agentkit.modules import (
+        MODULES,
+        WINDOWS_MODULES,
+        enabled,
+        is_background_command,
+    )
+
+    commands = MODULES | SETTINGS
+    if sys.platform == "win32":
+        unsupported = {"hooks", *MODULES} - WINDOWS_MODULES
+        if name in unsupported:
+            print(f"agentkit: {name} is not supported on Windows", file=sys.stderr)
+            return 1
+        commands = {k: v for k, v in commands.items() if k not in unsupported}
     try:
         if name in SETTINGS:
             return _settings(name, args[1:])
-        from agentkit.modules import MODULES, enabled, is_background_command
-
         active = enabled(Path.home())
     except (TypeError, ValueError) as exc:
         print(f"agentkit: {exc}", file=sys.stderr)
@@ -53,14 +71,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     if name not in MODULES:
         from agentkit.agent._cli import main as run
 
-        commands = {k: v for k, v in MODULES.items() if k in active}
-        return run(args, extra_commands=commands | SETTINGS)
+        available = active | SETTINGS.keys()
+        commands = {k: v for k, v in commands.items() if k in available}
+        return run(args, extra_commands=commands)
     rest = args[1:]
     if name not in active:
         if is_background_command(name, rest):
             return 0
         print(f"agentkit: {name} is disabled", file=sys.stderr)
         return 2
+    if sys.platform == "win32":
+        from agentkit.agent._cli import use_utf8_streams
+
+        use_utf8_streams()
     from importlib import import_module
 
     module = import_module(f"agentkit.{name}._cli")

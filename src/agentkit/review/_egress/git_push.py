@@ -6,6 +6,7 @@ import contextlib
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from agentkit.review._config import (
     _expand_abs_path,
     load_host_config,
 )
+from agentkit.review._egress import unix_socket
 from agentkit.review._egress.git_push_args import (
     ParsedPushCommand,
     classify_git_remote,
@@ -40,15 +42,18 @@ from agentkit.review._egress.git_push_commits import (
     prepare_ref_update,
     read_published_commits,
 )
+from agentkit.review._git import git_program
 from agentkit.review._workflow.privacy import CHECK_ERRORS, execute_privacy_check
 
 _ZERO_SHA_RE = re.compile(r"^0+$")
 _MAX_HOOK_PAYLOAD_BYTES = 16 * 1024 * 1024
+_SELF_TEST_SECONDS = 30.0
 _HOOK_HELPER_PY = (
     "import os, socket, subprocess, sys\n"
+    "sys.path.insert(0, os.path.dirname(sys.argv[0]))\n"
+    "from unix_socket import connect_unix\n"
     "body = sys.stdin.buffer.read()\n"
-    "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
-    "s.connect(sys.argv[1])\n"
+    "s = connect_unix(os.path.normpath(sys.argv[1]))\n"
     "hdr = f'{sys.argv[2]}\\t{sys.argv[3]}\\n'.encode('utf-8', 'surrogateescape')\n"
     "s.sendall(hdr + body)\n"
     "s.shutdown(socket.SHUT_WR)\n"
@@ -59,19 +64,30 @@ _HOOK_HELPER_PY = (
     "if len(sys.argv) > 4:\n"
     "    env = os.environ.copy()\n"
     "    gp = env.get('GIT_CONFIG_PARAMETERS', '')\n"
-    "    hp = os.path.join(os.path.dirname(sys.argv[0]), 'hooks')\n"
+    "    hp = os.path.dirname(sys.argv[0]) + '/hooks'\n"
     "    tok = \"'core.hooksPath'='\" + hp.replace(\"'\", \"'\\\\''\") + \"'\"\n"
     "    if gp == tok:\n"
     "        env.pop('GIT_CONFIG_PARAMETERS', None)\n"
     "    elif gp.endswith(' ' + tok):\n"
     "        env['GIT_CONFIG_PARAMETERS'] = gp[: -(len(tok) + 1)]\n"
+    "    cmd = [sys.argv[4], sys.argv[2], sys.argv[3]]\n"
+    "    if sys.platform == 'win32':\n"
+    "        env.pop('MSYS_NO_PATHCONV', None)\n"
+    "        dirs = [d for d in os.get_exec_path() if os.path.isabs(d)]\n"
+    "        shells = [p for d in dirs if os.path.isfile(p := os.path.join(d, 'sh.exe'))]\n"
+    "        cmd = [*shells[:1], '-c', 'exec \"$0\" \"$@\"', *cmd]\n"
     "    try:\n"
-    "        res = subprocess.run([sys.argv[4], sys.argv[2], sys.argv[3]], input=body, env=env, check=False)\n"
+    "        res = subprocess.run(cmd, input=body, env=env, check=False)\n"
     "    except OSError as exc:\n"
     "        print(f'error: failed to run pre-push hook {sys.argv[4]}: {exc}', file=sys.stderr)\n"
     "        sys.exit(1)\n"
     "    sys.exit(res.returncode)\n"
 )
+
+
+def _sh_path(path: Path) -> str:
+    """Quote ``path`` for sh, with the forward slashes that it needs on Windows."""
+    return shlex.quote(path.as_posix())
 
 
 def _locate_repo(real_git: str, global_opts: Sequence[str], cwd: Path | None) -> Path:
@@ -133,7 +149,7 @@ def _serve_hook_socket(
 ) -> None:
     while True:
         try:
-            conn, _ = sock.accept()
+            conn = unix_socket.accept_unix(sock)
         except OSError:
             break
         with conn:
@@ -280,6 +296,8 @@ def run_git_push_gate(
     err_out = sys.stderr if stderr is None else stderr
     try:
         parsed = parse_git_push_args(git_args)
+        if real_git == "git":
+            real_git = git_program()
     except InputError as exc:
         print(f"error: {exc}", file=err_out)
         return 2
@@ -324,30 +342,44 @@ def run_git_push_gate(
         hooks_dir.mkdir(mode=0o700)
         helper_path = root / "helper.py"
         helper_path.write_text(_HOOK_HELPER_PY, encoding="utf-8")
+        shutil.copyfile(unix_socket.__file__, root / "unix_socket.py")
 
         sock_path = root / "g.sock"
-        if len(str(sock_path).encode("utf-8")) > 95:
+        if sys.platform != "win32" and len(str(sock_path).encode("utf-8")) > 95:
             sock_dir = stack.enter_context(
                 tempfile.TemporaryDirectory(prefix="ar-pgs-", dir="/tmp")
             )
             sock_path = Path(sock_dir) / "g.sock"
 
-        chain_arg = f" {shlex.quote(str(orig_hook))}" if orig_hook is not None else ""
+        head = [_sh_path(p) for p in (Path(sys.executable), helper_path, sock_path)]
+        chain_arg = "" if orig_hook is None else f" {_sh_path(orig_hook)}"
         hook_path = hooks_dir / "pre-push"
+        # Git for Windows' sh rewrites arguments that look like POSIX paths.
+        prefix = "MSYS_NO_PATHCONV=1 " if sys.platform == "win32" else ""
         hook_script = (
             "#!/bin/sh\n"
             'if [ "${1:-}" = "--self-test" ]; then exit 0; fi\n'
-            f"exec {shlex.quote(sys.executable)} {shlex.quote(str(helper_path))} "
-            f'{shlex.quote(str(sock_path))} "${{1:-}}" "${{2:-}}"{chain_arg}\n'
+            f'{prefix}exec {" ".join(head)} "${{1:-}}" "${{2:-}}"{chain_arg}\n'
         )
-        hook_path.write_text(hook_script, encoding="utf-8")
+        hook_path.write_text(hook_script, encoding="utf-8", newline="\n")
         os.chmod(hook_path, 0o755)
 
+        gated_git = [
+            real_git,
+            *parsed.global_opts,
+            "-c",
+            f"core.hooksPath={hooks_dir.as_posix()}",
+        ]
+        self_test_cmd = [str(hook_path), "--self-test"]
+        if sys.platform == "win32":
+            # Only Git can start a hook script on Windows.
+            self_test_cmd = [*gated_git, "hook", "run", "pre-push", "--", "--self-test"]
         try:
             self_test = subprocess.run(
-                [str(hook_path), "--self-test"],
+                self_test_cmd,
+                cwd=cwd,
                 capture_output=True,
-                timeout=5.0,
+                timeout=_SELF_TEST_SECONDS,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -363,11 +395,16 @@ def run_git_push_gate(
             )
             return 1
 
-        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        stack.callback(srv.close)
-        srv.bind(str(sock_path))
-        os.chmod(sock_path, 0o600)
-        srv.listen(4)
+        try:
+            srv = unix_socket.bind_unix(str(sock_path))
+            stack.callback(srv.close)
+            srv.listen(4)
+        except OSError as exc:
+            print(
+                f"error: git push blocked: cannot listen for the pre-push hook: {exc}",
+                file=err_out,
+            )
+            return 1
 
         hook_calls = 0
         blocked_by_gate = False
@@ -400,17 +437,9 @@ def run_git_push_gate(
             daemon=True,
         )
         listener.start()
-        cmd = [
-            real_git,
-            *parsed.global_opts,
-            "-c",
-            f"core.hooksPath={hooks_dir}",
-            "push",
-            *push_args,
-        ]
         try:
             proc = subprocess.run(
-                cmd,
+                [*gated_git, "push", *push_args],
                 cwd=None if cwd is None else str(cwd),
                 capture_output=not execute,
                 check=False,

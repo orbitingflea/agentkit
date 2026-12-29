@@ -36,9 +36,7 @@ _TMP_DIR_RE = re.compile(r"^\.tmp-[0-9a-f]{1,64}-[0-9a-f]{8}$")
 def _write_private_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(path.parent, 0o700)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o600)
-    with os.fdopen(fd, "wb") as fh:
+    with open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as fh:
         fh.write(data)
 
 
@@ -69,7 +67,9 @@ def _copy_for_snapshot(
         if entry.kind == "dir":
             target_p.mkdir(mode=0o700, parents=True, exist_ok=True)
         elif entry.kind == "symlink":
-            os.symlink(entry.link_target, target_p)
+            os.symlink(
+                entry.link_target, target_p, target_is_directory=entry.path.is_dir()
+            )
         elif entry.kind == "file":
             if not _copy_file(entry.path, entry.size, target_p, scrubber, remaining):
                 return False

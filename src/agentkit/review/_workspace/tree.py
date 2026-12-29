@@ -5,21 +5,29 @@ from __future__ import annotations
 import contextlib
 import errno
 import hashlib
+import io
 import os
 import stat
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from agentkit.review import InputError
-from agentkit.review._workspace import reflink
+
+if sys.platform != "win32":
+    from agentkit.review._workspace import reflink
 
 _GitPolicy = Literal["allow", "skip", "forbid"]
 _EntryKind = Literal["dir", "file", "symlink", "other"]
 _COPY_CHUNK_BYTES = 262_144
-_SRC_OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-_DST_OPEN_FLAGS = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+if sys.platform == "win32":
+    _SRC_OPEN_FLAGS = os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT
+    _DST_OPEN_FLAGS = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_BINARY | os.O_NOINHERIT
+else:
+    _SRC_OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    _DST_OPEN_FLAGS = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 _FICLONE_UNSUPPORTED = frozenset(
     {errno.EOPNOTSUPP, errno.EXDEV, errno.EINVAL, errno.ENOSYS, errno.ENOTTY}
 )
@@ -33,6 +41,15 @@ class _TreeEntry:
     mode: int
     size: int = 0
     link_target: str = ""
+
+
+def is_junction(st: os.stat_result) -> bool:
+    """Tell whether ``st``, read without following links, is a Windows junction."""
+    # Python reports a Windows junction as a plain directory; following it can leave
+    # the tree.
+    if sys.platform == "win32":
+        return st.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    return False
 
 
 def walk_tree(
@@ -62,7 +79,9 @@ def walk_tree(
                         raise InputError(f"folder contains nested .git entry: {path}")
                 st = raw.stat(follow_symlinks=False)
                 mode, rel = st.st_mode, rel_dir / raw.name
-                if stat.S_ISLNK(mode):
+                if is_junction(st):
+                    entry = _TreeEntry(rel, path, "other", mode)
+                elif stat.S_ISLNK(mode):
                     entry = _TreeEntry(rel, path, "symlink", mode, 0, os.readlink(path))
                 elif stat.S_ISDIR(mode):
                     entry = _TreeEntry(rel, path, "dir", mode)
@@ -90,13 +109,17 @@ def _file_header(rel: str | None, size: int) -> bytes:
     )
 
 
+def _read_into(fd: int, buf: bytearray) -> int:
+    with io.FileIO(fd, closefd=False) as reader:
+        return reader.readinto(buf) or 0
+
+
 class _CopyCtx:
-    __slots__ = ("bufs", "dst_dev", "h", "limit_error", "mv", "no_reflink", "reflinked")
+    __slots__ = ("buf", "dst_dev", "h", "limit_error", "mv", "no_reflink", "reflinked")
 
     def __init__(self, header: bytes, dst_dev: int, limit_error: str = "") -> None:
-        buf = bytearray(_COPY_CHUNK_BYTES)
-        self.bufs = (buf,)
-        self.mv = memoryview(buf)
+        self.buf = bytearray(_COPY_CHUNK_BYTES)
+        self.mv = memoryview(self.buf)
         self.h = hashlib.sha256(header)
         self.dst_dev = dst_dev
         self.limit_error = limit_error
@@ -105,10 +128,12 @@ class _CopyCtx:
 
     def _hash_fd(self, fd: int) -> None:
         os.lseek(fd, 0, os.SEEK_SET)
-        while (n := os.readv(fd, self.bufs)) > 0:
+        while n := _read_into(fd, self.buf):
             self.h.update(self.mv[:n])
 
     def _try_ficlone(self, dst_fd: int, src_fd: int, size: int, src_dev: int) -> bool:
+        if sys.platform == "win32":
+            return False
         pair = (src_dev, self.dst_dev)
         if size <= 0 or src_dev != self.dst_dev or pair in self.no_reflink:
             return False
@@ -151,7 +176,7 @@ class _CopyCtx:
                     saved = self.h.copy() if rel is not None else None
                     self.h.update(_file_header(rel, expected))
                     copied = 0
-                    while (n := os.readv(src_fd, self.bufs)) > 0:
+                    while n := _read_into(src_fd, self.buf):
                         copied += n
                         if max_bytes is not None and copied > max_bytes:
                             raise InputError(cap_msg)
@@ -163,8 +188,12 @@ class _CopyCtx:
                         self.h = saved
                         self.h.update(_file_header(rel, copied))
                         self._hash_fd(dst_fd)
-                os.utime(dst_fd, ns=(fst.st_atime_ns, fst.st_mtime_ns))
-                os.fchmod(dst_fd, stat.S_IMODE(fst.st_mode) & 0o777)
+                times = (fst.st_atime_ns, fst.st_mtime_ns)
+                if sys.platform == "win32":
+                    os.utime(dst, ns=times)
+                else:
+                    os.utime(dst_fd, ns=times)
+                    os.fchmod(dst_fd, stat.S_IMODE(fst.st_mode) & 0o777)
                 created_dst = False
                 return copied
             except OSError as exc:
@@ -222,9 +251,10 @@ def _symlink_within(link: Path, root: Path) -> bool:
             target = os.readlink(cand)
         except OSError:
             return False
-        if hops > 40 or not target or os.path.isabs(target):
+        # A Windows target such as "/x" is not absolute but still leaves the tree.
+        if hops > 40 or not target or Path(target).anchor:
             return False
-        pending[:0] = target.split("/")
+        pending[:0] = target.replace(os.sep, "/").split("/")
     return hops > 0
 
 
@@ -268,7 +298,9 @@ def _copy_plain_tree(
         elif entry.kind == "symlink":
             if not _symlink_within(entry.path, real_src):
                 raise InputError(f"escaping symlink refused: {entry.path}")
-            os.symlink(entry.link_target, target_p)
+            os.symlink(
+                entry.link_target, target_p, target_is_directory=entry.path.is_dir()
+            )
             files.append(rel)
             ctx.h.update(
                 f"L\0{rel}\0{entry.link_target}\0".encode("utf-8", "surrogateescape")

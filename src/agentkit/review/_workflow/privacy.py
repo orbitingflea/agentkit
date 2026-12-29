@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shlex
 import sqlite3
+import sys
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -101,11 +102,18 @@ def _policy_for_slug(
     return spec, digest
 
 
+def _shell_quote(text: str) -> str:
+    """Quote ``text`` for the shell of the host: PowerShell on Windows, else POSIX sh."""
+    if sys.platform == "win32":
+        return "'" + text.replace("'", "''") + "'"
+    return shlex.quote(text)
+
+
 def format_recheck_hint(verdict_id: str, *, host_config: Path | None = None) -> str:
     """Return the hidden strong-model recheck command hint for a fast-blocked verdict."""
     cmd = f"agentkit review {BUILTIN_PRIVACY_RECHECK_COMMAND} {verdict_id}"
     if host_config is not None:
-        cmd = f"{cmd} --host {shlex.quote(str(host_config))}"
+        cmd = f"{cmd} --host {_shell_quote(str(host_config))}"
     return (
         "If you believe this is a false positive, re-check the exact same input "
         f"with a stronger model by running: {cmd}"

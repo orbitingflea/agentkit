@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from agentkit.agent import find_program
 from agentkit.review import InputError
 
 
@@ -150,6 +152,29 @@ def clean_env(
     return env
 
 
+# A Windows folder that holds this file holds the git.exe wrapper of the push gate.
+GIT_WRAPPER_NOTE = "agentkit-git-wrapper.json"
+
+
+def git_program(*, wrapper: Path | None = None) -> str:
+    """Return the command that starts Git; on Windows the full path of the real one.
+
+    ``wrapper`` is a folder that is known to hold the wrapper, even without its note.
+    """
+    if sys.platform != "win32":
+        return "git"
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        found = find_program("git", entry)
+        if found is not None:
+            folder = Path(found).parent
+            is_wrapper = (folder / GIT_WRAPPER_NOTE).exists() or (
+                wrapper is not None and folder.samefile(wrapper)
+            )
+            if not is_wrapper:
+                return found
+    raise InputError("git.exe not found on PATH")
+
+
 def run_git(
     where: Path,
     *args: str,
@@ -160,7 +185,7 @@ def run_git(
     preserve_user_config: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run git in `where` with stripped hook variables and no stdin by default."""
-    cmd = ["git", "-C", str(where)]
+    cmd = [git_program(), "-C", str(where)]
     if safe_config:
         cmd.extend(_SAFE_CONFIG)
     cmd.extend(args)
@@ -231,7 +256,8 @@ def merge_base(repo: Path, base: str, target: str) -> str:
     return proc.stdout.decode("ascii", "replace").strip()
 
 
-_LS_TREE_ARG_BUDGET = 32_768
+# Windows allows 32,767 characters for a whole command line.
+_LS_TREE_ARG_BUDGET = 24_576
 
 
 def _normalize_rel_path(rel_path: str) -> str | None:

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
@@ -24,11 +26,18 @@ _COMMAND = (
     "--report-path=-",
     "--exit-code=0",
 )
+_WINDOWS_UNSAFE_RE = re.compile(r'[\x00-\x1f<>:"|?*\\]|[ .]+$')
+_WINDOWS_DEVICE_RE = re.compile(r"(?i)(con|prn|aux|nul|com\S|lpt\S)(\.|$)")
 
 
 def _safe_parts(path: str) -> list[str]:
     """Return relative path parts that fit any file system and keep the end of each name."""
-    return [part[-60:] for part in path.split("/") if part.strip(".")] or ["text"]
+    parts = [part[-60:] for part in path.split("/") if part.strip(".")] or ["text"]
+    if sys.platform == "win32":
+        # Windows sends some names elsewhere, such as "a:b" to a stream and "nul" to a device.
+        parts = [_WINDOWS_UNSAFE_RE.sub("_", part) for part in parts]
+        parts = [f"_{p}" if _WINDOWS_DEVICE_RE.match(p) else p for p in parts]
+    return parts
 
 
 def scan_gitleaks(

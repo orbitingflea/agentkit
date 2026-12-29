@@ -13,6 +13,12 @@ sources:
   - id: builtin
     resource: "../src/agentkit/agent/_builtin.py"
     title: "Built-in runner launch code"
+  - id: sandbox-windows
+    resource: "../src/agentkit/agent/_sandbox_windows.py"
+    title: "Windows sandbox"
+  - id: mxc
+    resource: "../src/agentkit/agent/_mxc.py"
+    title: "MXC program lookup and request"
   - id: allowlist
     resource: "../src/agentkit/agent/_allowlist.py"
     title: "Tool allowlist flags"
@@ -36,7 +42,7 @@ sources:
     title: "Local runs with bubblewrap 0.9.0, codex-cli 0.180.0 and agy 1.6.4"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-28T22:12:15+00:00
+  at: 2026-12-29T01:41:46+00:00
 status: stable
 ---
 
@@ -44,7 +50,7 @@ status: stable
 
 ## Start with hooks
 
-Needs Linux or macOS, Rust (`cargo`) to build the native runner, and Node 22.18 or newer for `setup`, `check`, `teardown`, and `sync`.
+Needs Linux or macOS, Rust (`cargo`) to build the native runner, and Node 22.18 or newer for `setup`, `check`, `teardown`, and `sync`. On [Windows](#windows), only `agentkit sync` and `agentkit check` work, without hooks.
 
 ```bash
 cargo install --locked --path hooks-rs/program
@@ -119,7 +125,7 @@ Other programs use `SyncConfig` and `CheckConfig` from `agentkit/sync`. Their ty
 
 ## Headless launcher (Python)
 
-Needs Python 3.11 or newer on POSIX with no third-party runtime dependencies, plus Linux with `bwrap` (bubblewrap) for `SandboxWorkspace` and `memrun` with a running `memgated` daemon on Linux cgroup v2 (`systemd --user >= 254`) when using `memory_limit_mb > 0`.[^memgate] `agentkit view` and the functions that read sessions need the native `agentkit-session-reader` on `PATH` or at `AGENTKIT_SESSION_READER_BIN` ([how to build it](development.md)).[^reader] Install locally with `pip install -e .` to expose the `agentkit` package and CLI.
+Needs Python 3.11 or newer with no third-party runtime dependencies, plus Linux with `bwrap` (bubblewrap) for `SandboxWorkspace` and `memrun` with a running `memgated` daemon on Linux cgroup v2 (`systemd --user >= 254`) when using `memory_limit_mb > 0`.[^memgate] [Windows](#windows) has other requirements. `agentkit view` and the functions that read sessions need the native `agentkit-session-reader` on `PATH` or at `AGENTKIT_SESSION_READER_BIN` ([how to build it](development.md)).[^reader] Install locally with `pip install -e .` to expose the `agentkit` package and CLI.
 
 ```bash
 agentkit run --runner claude --model claude-haiku-5-5 \
@@ -155,9 +161,21 @@ agentkit prune --older-than-days 90
 - **`bwrap 0.9.0` symlinked workspace paths:** `bwrap --bind <workspace> <workspace>` can fail with `Can't mkdir ...: No such file or directory` when the destination path crosses an absolute symlink whose target does not exist inside the sandbox. `agentkit` resolves only the host source of workspace mounts with `os.path.realpath`; the sandbox destination reaches `bwrap` unchanged.[^repro]
 - **Codex upward `.codex/config.toml` lookup:** outside an empty-root sandbox, `codex` walks upward to the nearest git repository and exits `1` if a sandbox denies reading parent `.codex/config.toml`; `-c project_root_markers=[]` disables upward search.[^repro]
 
+## Windows
+
+`agentkit run`, `calls`, `show`, `prune`, `review`, `sync` and `check` work on Windows. Every other command prints that it is not supported on Windows and exits with code `1`.
+
+- **Sandbox:** A `SandboxWorkspace` runs in a Microsoft MXC process container instead of `bwrap`. It needs Windows 11 and a desktop session. Install `@microsoft/mxc-sdk` 1.3 or later and set `MXC_BIN_DIR` to its `bin` folder.[^mxc] Without a working MXC, the run fails.
+- **Paths in the sandbox:** MXC cannot rename a folder. The agent sees each mount at its host path, not at a name such as `/code`.[^sandbox-windows]
+- **Programs:** `claude`, `codex` and `agy` must be `.exe` files, because a script launcher such as `claude.cmd` cannot be used. If `PATH` has only a script launcher, set `AGENTKIT_CLAUDE_BIN`, `AGENTKIT_CODEX_BIN` or `AGENTKIT_AGY_BIN` to the `.exe` file.[^builtin] The agents run commands in PowerShell.
+- **Memory cap:** `memory_limit_mb` uses a Windows Job Object and needs no `memrun`.
+- **Sync:** `agentkit sync` makes symbolic links, so Windows needs Developer Mode. It covers skills and instructions, not hooks.[^sync-readme]
+
 [^hooks-readme]: Hook setup reference
 [^sync-readme]: Sync contract
 [^builtin]: Built-in runner launch code
+[^sandbox-windows]: Windows sandbox
+[^mxc]: MXC program lookup and request
 [^allowlist]: Tool allowlist flags
 [^argv]: Command line of each CLI
 [^limits]: Input-token limits
