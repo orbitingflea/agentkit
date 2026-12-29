@@ -184,7 +184,11 @@ const stateFolderExists = (paths: RunnerPaths, folder: string): boolean => {
 
 export const readStateFile = (paths: RunnerPaths, file: string): string | null => {
   if (!stateFolderExists(paths, NodePath.dirname(file))) return null;
-  const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = NodeFS.constants;
+  const stat = NodeFS.lstatSync(file, { throwIfNoEntry: false });
+  if (stat === undefined) return null;
+  if (stat.isSymbolicLink()) throw new Error(`${file} is a link`);
+  if (!stat.isFile()) throw new Error(`${file} is not a regular file`);
+  const { O_NOFOLLOW = 0, O_NONBLOCK = 0, O_RDONLY } = NodeFS.constants;
   let fd: number;
   try {
     // Without O_NONBLOCK, the open of a FIFO waits until another process opens its other end.

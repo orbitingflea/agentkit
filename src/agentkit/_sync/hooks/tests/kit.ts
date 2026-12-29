@@ -20,6 +20,7 @@ export const recorded = {
 const NodeChildProcess = process.getBuiltinModule("node:child_process");
 const NodeCrypto = process.getBuiltinModule("node:crypto");
 const NodeFS = process.getBuiltinModule("node:fs");
+const NodeOS = process.getBuiltinModule("node:os");
 const NodePath = process.getBuiltinModule("node:path");
 
 const HOOKS_DIR = NodePath.resolve(import.meta.dirname, "..");
@@ -44,6 +45,24 @@ const DEFAULT_INBOX_DEADLINE_MS = 60_000;
 export const MESSAGE_RE =
   /^(\d{15})-(\d{6})-[0-9a-f]{12}(?:-(\d{15}|none)(?:-(\d{15}|none))?)?\.msg$/;
 
+const makeTempDir = (prefix: string): string => {
+  if (process.platform !== "win32") return NodeFS.mkdtempSync(NodePath.join("/tmp", prefix));
+  const tmpdir = NodeOS.tmpdir();
+  const candidates = [
+    tmpdir,
+    ...(process.env.SystemRoot ? [NodePath.join(process.env.SystemRoot, "Temp")] : []),
+    ...(process.env.ProgramData ? [process.env.ProgramData] : []),
+  ];
+  for (const dir of candidates) {
+    if (/\s/.test(dir)) continue;
+    try {
+      return NodeFS.mkdtempSync(NodePath.join(dir, prefix));
+    } catch {
+    }
+  }
+  return NodeFS.mkdtempSync(NodePath.join(tmpdir, prefix));
+};
+
 /** Makes temp folders under /tmp, so walks upward never hit the user home folder, and removes them in a Vitest hook. */
 export const useTempFolder = (
   registerCleanup: (fn: () => void) => void = afterAll,
@@ -60,7 +79,7 @@ export const useTempFolder = (
     }
   });
   return (prefix) => {
-    const folder = NodeFS.realpathSync(NodeFS.mkdtempSync(`/tmp/${prefix}`));
+    const folder = NodeFS.realpathSync(makeTempDir(prefix));
     folders.push(folder);
     return folder;
   };

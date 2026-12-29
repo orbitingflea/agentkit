@@ -144,6 +144,9 @@ const judgeImport = (
     if (/\s/.test(want.line)) {
       return conflict(`the line ${want.line} would hold white space, where Claude Code ends an import`);
     }
+    if (want.line.includes("\\")) {
+      return conflict(`the line ${want.line} would hold a backslash, where Claude Code ends an import`);
+    }
     return [
       fix(
         claim,
