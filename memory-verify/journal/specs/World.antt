@@ -1,17 +1,20 @@
 from RattleGenerated.Prelude use List, Option, Some, ℕ, ◌≡◌
 from Rattle.journal.specs.Base use
-    InOp, MatchesPost, Store, StepsValue, replay, update
+    InOp, MatchesPost, StepsVisible, Store, replay, update
 from Rattle.journal.types use JournalOp
 
 pub data Phase : Type 0 where
   Idle : Phase
+  JournalVisible : Phase
   Committed : Phase
+  Unlinking : Phase
   Done : Phase
 
 pub record World : Type 0 where
   pub pre : Store
   pub ops : List JournalOp
   pub disk : Store
+  pub durable : Store
   pub phase : Phase
 
 pub data Step (world after : World) : Type 0 where
@@ -19,39 +22,87 @@ pub data Step (world after : World) : Type 0 where
     world.phase ≡ Idle
     → after ≡ world
     → Step world after
-  commit_journal :
+  power_loss_before_commit :
     world.phase ≡ Idle
+    → after ≡ record world { disk = world.durable }
+    → Step world after
+  stage_journal :
+    world.phase ≡ Idle
+    → after ≡ record world { phase = JournalVisible }
+    → Step world after
+  crash_journal_visible :
+    world.phase ≡ JournalVisible
+    → after ≡ world
+    → Step world after
+  power_loss_journal_visible :
+    world.phase ≡ JournalVisible
+    → after ≡ record world { disk = world.durable; phase = Idle }
+    → Step world after
+  sync_journal :
+    world.phase ≡ JournalVisible
     → after ≡ record world { phase = Committed }
     → Step world after
   apply_op :
     (op : JournalOp) (next_val : Option ℕ)
     → world.phase ≡ Committed
     → InOp op world.ops
-    → StepsValue (world.disk op.key) op (Some next_val)
+    → StepsVisible (world.disk op.key) op (Some next_val)
     → after ≡ record world { disk = update world.disk op.key next_val }
+    → Step world after
+  sync_key :
+    (k : ℕ)
+    → world.phase ≡ Committed
+    → after ≡ record world { durable = update world.durable k (world.disk k) }
     → Step world after
   crash_with_journal :
     world.phase ≡ Committed
     → after ≡ world
     → Step world after
-  finish_and_unlink :
+  power_loss_with_journal :
+    world.phase ≡ Committed
+    → after ≡ record world { disk = world.durable }
+    → Step world after
+  begin_unlink :
     world.phase ≡ Committed
     → MatchesPost world.disk world.ops
+    → MatchesPost world.durable world.ops
+    → after ≡ record world { phase = Unlinking }
+    → Step world after
+  crash_during_unlink :
+    world.phase ≡ Unlinking
+    → after ≡ world
+    → Step world after
+  power_loss_unlink_reverted :
+    world.phase ≡ Unlinking
+    → after ≡ record world { disk = world.durable; phase = Committed }
+    → Step world after
+  power_loss_unlink_persisted :
+    world.phase ≡ Unlinking
+    → after ≡ record world { disk = world.durable; phase = Done }
+    → Step world after
+  finish_unlink :
+    world.phase ≡ Unlinking
     → after ≡ record world { phase = Done }
     → Step world after
   crash_after_unlink :
     world.phase ≡ Done
     → after ≡ world
     → Step world after
+  power_loss_after_unlink :
+    world.phase ≡ Done
+    → after ≡ record world { disk = world.durable }
+    → Step world after
 
 pub data Run (first : World) : World → Type 0 where
   start : Run first first
   next : {world after : World} → Run first world → Step world after → Run first after
 
-abbrev pub recover_world : World → Option Store
+abbrev pub recover_world : World → Option (Store × Store)
 recover_world w =
   elim w.phase [
-    | Idle ↦ Some w.disk
-    | Committed ↦ replay w.disk w.ops
-    | Done ↦ Some w.disk
+    | Idle ↦ Some (w.disk, w.durable)
+    | JournalVisible ↦ replay w.disk w.durable w.ops
+    | Committed ↦ replay w.disk w.durable w.ops
+    | Unlinking ↦ Some (w.disk, w.durable)
+    | Done ↦ Some (w.disk, w.durable)
   ]

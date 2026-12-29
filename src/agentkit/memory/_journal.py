@@ -87,10 +87,12 @@ def apply_committed_journal_locked(committed_path: Path) -> bool:
     journal = json.loads(raw.decode("utf-8"))
     if not isinstance(journal, dict):
         raise AgentKitMemoryError(f"corrupt committed journal: {committed_path}")
+    fsync_dir(committed_path.parent)
     pool_root = Path(journal["pool_root"])
     tmp_dir = pool_root / TMP_DIRNAME
     ensure_safe_dir(tmp_dir)
 
+    dirs_to_sync: set[Path] = set()
     for op in journal.get("ops", []):
         rel_path = str(op["rel_path"])
         target = _safe_pool_target(pool_root, rel_path)
@@ -98,6 +100,7 @@ def apply_committed_journal_locked(committed_path: Path) -> bool:
         new_sha: str | None = op["new_sha256"]
         current_sha = sha256_file_if_exists(target)
         if current_sha == new_sha:
+            dirs_to_sync.add(target.parent)
             continue
         if current_sha != old_sha:
             raise ExternalMutationError(
@@ -106,7 +109,7 @@ def apply_committed_journal_locked(committed_path: Path) -> bool:
             )
         if new_sha is None:
             target.unlink()
-            fsync_dir(target.parent)
+            dirs_to_sync.add(target.parent)
         else:
             content = base64.b64decode(op["content_b64"])
             atomic_write_bytes(
@@ -116,6 +119,10 @@ def apply_committed_journal_locked(committed_path: Path) -> bool:
                 mode=0o644,
                 create_only=bool(op.get("create_only", False)),
             )
+
+    for parent in sorted(dirs_to_sync):
+        if parent.is_dir():
+            fsync_dir(parent)
 
     committed_path.unlink(missing_ok=True)
     fsync_dir(committed_path.parent)

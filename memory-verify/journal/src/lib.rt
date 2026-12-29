@@ -8,6 +8,12 @@ pub struct JournalOp {
     pub new_val: Option<u64>,
 }
 
+#[derive(Clone, Copy, Drop)]
+pub struct KeyState {
+    pub visible: Option<u64>,
+    pub durable: Option<u64>,
+}
+
 #[derive(Clone, Copy, Drop, PartialEq, Eq)]
 pub enum OpAction {
     SkipAlreadyApplied,
@@ -35,13 +41,22 @@ pub fn decide_op(
     }
 }
 
-pub fn step_value(current: Option<u64>, op: JournalOp) -> Option<Option<u64>>
-    ensures { specs.StepsValue current op result }
+pub fn step_value(state: KeyState, op: JournalOp) -> Option<KeyState>
+    ensures { specs.StepsValue state op result }
 {
-    match decide_op(current, op.old_val, op.new_val) {
-        OpAction::SkipAlreadyApplied => Some(current),
-        OpAction::ApplyWrite { value } => Some(Some(value)),
-        OpAction::ApplyDelete => Some(None),
+    match decide_op(state.visible, op.old_val, op.new_val) {
+        OpAction::SkipAlreadyApplied => Some(KeyState {
+            visible: state.visible,
+            durable: state.visible,
+        }),
+        OpAction::ApplyWrite { value } => Some(KeyState {
+            visible: Some(value),
+            durable: Some(value),
+        }),
+        OpAction::ApplyDelete => Some(KeyState {
+            visible: None,
+            durable: None,
+        }),
         OpAction::RejectExternalMutation => None,
     }
 }

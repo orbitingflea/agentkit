@@ -18,9 +18,10 @@ Models `OpState._is_live_winner` and `OpState.apply_resolve_conflict` in `src/ag
 
 Models `commit_and_apply_journal_locked`, `apply_committed_journal_locked`, and `recover_pending_tx` in `src/agentkit/memory/_journal.py` together with the distinct-path journal construction in `src/agentkit/memory/_publish.py`:
 
-- For any transaction of unbounded length with distinct target paths matching the pre-transaction store, every reachable execution with arbitrary crashes before commit, between file updates, during replay, or before journal unlink preserves the partial-application invariant.
-- Running `recover_pending_tx` from any reachable state succeeds without raising a spurious external-mutation error and yields either the exact pre-transaction store (if the journal was not committed) or the exact post-transaction store (if the journal was committed).
-- Replaying the committed journal again after all operations are applied is idempotent and yields the exact post-transaction store.
+- Tracks both visible (`disk`) and durable (`durable`) store states across `Idle`, `JournalVisible`, `Committed`, `Unlinking`, and `Done` phases, separating volatile file mutations (`apply_op`) from parent-directory syncs (`sync_key`), process crashes, and sudden power losses (which revert `disk` to `durable`).
+- For any transaction of unbounded length with distinct target paths matching the pre-transaction store, every reachable execution with arbitrary process crashes and power losses before journal sync, between file updates and `fsync_dir`, during replay, during journal unlink, or after journal unlink preserves `ValidWorld`.
+- `step_value` and `replay` model syncing `target.parent` even on `SkipAlreadyApplied` ops (before unlinking the committed journal), so `recover_world` succeeds without a spurious external-mutation error and yields either the exact pre-transaction store or the exact post-transaction store in both `disk` and `durable` (`crash_recovery_atomicity`, `delete_crash_recovery_survives_power_loss`).
+- Replaying the committed journal again after all operations are applied is idempotent and yields the exact post-transaction store in both `disk` and `durable`.
 
 ### Extraction bookmark and drainer wakeup liveness (`drain/`)
 
@@ -35,7 +36,7 @@ Models `_drain_transcript` and `drain_all` in `src/agentkit/memory/_drain.py`, `
 - Python callers translate real pool snapshots, redirect tables, SHA-256 digests, and receipt logs faithfully into these decision rules.
 - `publish()` holds `LOCK_EX` on the target pool (and `LOCK_SH` on `synced` for cross-pool `local` writes), deduplicates `FileOp.rel_path`, and verifies CAS preconditions before writing the journal.
 - Every pending bookmark has a marker file that `drain_all` lists, so `drain_all` reaches it on each run. The model does not cover the marker or the turn through settled bookmarks.
-- `atomic_write_json` and `atomic_write_bytes` perform atomic file replacement with file and parent-directory `fsync`, and no external writer mutates pool files concurrently while a journal is pending.
+- `atomic_write_json` and `atomic_write_bytes` fsync temp file contents before `os.replace`/`os.link`, `apply_committed_journal_locked` fsyncs the journal parent directory before applying ops and every skipped or deleted op's parent directory before unlinking the journal, and no external writer mutates pool files concurrently while a journal is pending.
 - SHA-256 digests identify distinct file contents without collision.
 - Rattle and AnTT are sound.
 
