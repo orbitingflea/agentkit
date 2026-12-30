@@ -113,6 +113,26 @@ helper = "light"
 }
 
 #[test]
+fn a_name_too_long_for_the_index_is_refused() {
+    let home = Home::new(
+        "agentkit-helper-long-name",
+        r#"
+[helper.light]
+launches = ["t3-thread"]
+when = [{ events = ["Stop"] }]
+work_tokens = 100
+
+[plugin.a]
+helper = "light"
+"#,
+    );
+    let sid = "s".repeat(125);
+    let stderr = home.error(&stop_event(&sid));
+    assert!(stderr.contains("longer than 255 bytes"), "got: {stderr:?}");
+    assert!(!home.root(&sid, "light").exists());
+}
+
+#[test]
 fn a_broken_config_is_reported() {
     let home = Home::new("agentkit-helper-broken", "\nenv = { TOKEN = \"hidden }\n");
     let stderr = home.error(&stop_event("s"));

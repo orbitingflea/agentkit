@@ -57,7 +57,7 @@ class ActiveRoots:
     def is_complete(self, now: float, max_age: float) -> bool:
         try:
             completed_at = os.lstat(self._dir / _COMPLETE).st_mtime
-        except FileNotFoundError:
+        except OSError:
             return False
         return abs(now - completed_at) <= max_age
 

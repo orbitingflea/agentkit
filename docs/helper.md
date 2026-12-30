@@ -27,7 +27,7 @@ sources:
     title: "Example helper configuration"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-30T13:13:04+00:00
+  at: 2026-12-30T13:32:19+00:00
 status: stable
 ---
 
@@ -51,13 +51,15 @@ The hook checks `launches` and `when` before loading plugins or the agent launch
 
 Workers use `systemd-run --user` for an independent service; the `setsid` fallback stays in the caller's cgroup. Progress is saved before removing queued events once every plugin finishes or its skip is logged, decided by `agentkit-session-reader` (unreadable reader retries the batch). Sweep retries pending work and prunes stale files.
 
-`active/` in the state folder holds one empty file `<session>:<helper>` for each helper folder with queued events or with state saved in the last six hours. Sweep visits only these folders. Once an hour it visits every folder instead, to prune stale files and to add folders that `active/` lacks.[^sweep] Removing `active/` is safe. The next sweep builds it again.
+`active/` in the state folder holds one empty file `<session>:<helper>` for each helper folder with queued events or with state saved in the last six hours. Sweep visits only these folders. Once an hour it visits every folder instead, to prune stale files and to add folders that `active/` lacks.[^sweep] To rebuild the index, remove only `active/.complete`; the next sweep then visits every folder. The hook refuses an event when `<session>:<helper>` is longer than 255 bytes, the limit for a file name.
 
 ## Recent helper sessions
 
 A program that deletes transcripts can ask which agent sessions the helpers used recently.[^talks]
 
 ```python
+import time
+
 from agentkit.helper.talks import recent_resume_ids
 
 in_use = recent_resume_ids(time.time() - 7200)

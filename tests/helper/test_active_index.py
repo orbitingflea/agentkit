@@ -232,3 +232,13 @@ def test_index_is_invisible_to_a_scan_of_session_folders(
     assert not [p for p in index.iterdir() if p.is_dir()]
     state = json.loads((tree.root_for("s", "light") / "state.json").read_text("utf-8"))
     assert state == {"talk": _talk("a", clock.now)}
+
+
+def test_sweep_and_reader_visit_every_folder_when_index_is_unusable(
+    tree: Any, clock: Any, saved: Any, spawner: Any
+) -> None:
+    root = saved("s", {"talk": _talk("a", clock.now)})
+    (root / "queue" / "1.json").write_text("{}", "utf-8")
+    (tree.state_root / "active").write_text("not a folder", "utf-8")
+    assert _cli.sweep(tree.state_root) == [root]
+    assert recent_resume_ids(clock.now - WINDOW_S, state_root=tree.state_root) == {"a"}
