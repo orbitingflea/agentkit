@@ -371,3 +371,24 @@ def test_iter_added_diff_lf_splitting_crlf_anchors_and_patch_regex(
     with freeze_workspace(PathTarget(patch_dir), staging_dir=tmp_path / "stage") as ws:
         hits = scan_workspace_regex(ws, cfg.privacy_check.regex_rules)
         assert hits == ("file:anchored-merge", "file:keep-plus")
+
+
+def test_proxy_allowed_pr_head_owners_config(
+    host_config_writer: Any,
+) -> None:
+    valid_toml = host_config_writer.privacy(
+        extra_toml='[privacy_check]\nproxy_allowed_pr_head_owners = ["Alice", "bob-1"]\n'
+    )
+    cfg = load_host_config(valid_toml)
+    assert cfg.privacy_check.proxy_allowed_pr_head_owners == frozenset(
+        {"alice", "bob-1"}
+    )
+
+    for bad_owner in ("alice/repo", "alice:branch", "-alice", "alice-", "a--b", ""):
+        bad_toml = host_config_writer.privacy(
+            extra_toml=(
+                f'[privacy_check]\nproxy_allowed_pr_head_owners = ["{bad_owner}"]\n'
+            )
+        )
+        with pytest.raises(ConfigError, match="proxy_allowed_pr_head_owners"):
+            load_host_config(bad_toml)

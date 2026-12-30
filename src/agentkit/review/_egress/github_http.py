@@ -14,10 +14,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, unquote
 
-from agentkit.review._git import parse_repo_slug
+from agentkit.review._egress.graphql import (
+    is_graphql_mutation,
+    single_create_pr_input_var,
+)
+from agentkit.review._git import parse_github_owner, parse_repo_slug
 
 _READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 _REST_REPO_RE = re.compile(r"^/repos/([^/]+)/([^/]+)(?:/|$)")
+_REST_PR_CREATE_RE = re.compile(r"^/repos/([^/]+)/([^/]+)/pulls/?$")
+_BAD_BRANCH_CHARS = frozenset(":~^?*[\\")
 _GITHUB_HTML_URL_RE = re.compile(
     r"^https://github\.com/([^/]+)/([^/]+?)(?:\.git)?(?:/.*)?$", re.IGNORECASE
 )
@@ -47,6 +53,8 @@ class InspectionPlan:
 
     repo_slug: str | None
     canonical_payload: bytes
+    pr_head_owner: str | None = None
+    pr_head_redacted_payload: bytes | None = None
 
 
 def extract_rest_repo_slug(path: str) -> str | None:
@@ -164,115 +172,81 @@ class RepoNodeCache:
                 self._walk_json(val, slug, out, depth=depth + 1)
 
 
-def is_graphql_mutation(query: str) -> bool:
-    """Return True if a GraphQL document contains any mutation/subscription or invalid syntax."""
-    n = len(query)
-    i = 0
+def _is_valid_git_branch(branch: str) -> bool:
+    if (
+        not branch
+        or branch == "@"
+        or branch.startswith(("/", "."))
+        or branch.endswith(("/", "."))
+        or ".." in branch
+        or "//" in branch
+        or "@{" in branch
+    ):
+        return False
+    for ch in branch:
+        if ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() or ch in _BAD_BRANCH_CHARS:
+            return False
+    for segment in branch.split("/"):
+        if not segment or segment.startswith(".") or segment.endswith(".lock"):
+            return False
+    return True
 
-    def _skip_ws_and_comments(pos: int) -> int:
-        while pos < n:
-            ch = query[pos]
-            if ch in " \t\r\n,\ufeff":
-                pos += 1
-            elif ch == "#":
-                nl = query.find("\n", pos)
-                pos = n if nl == -1 else nl + 1
-            else:
-                break
-        return pos
 
-    def _skip_string(pos: int) -> int:
-        if query.startswith('"""', pos):
-            pos += 3
-            while pos < n:
-                if query.startswith('\\"""', pos):
-                    pos += 4
-                elif query.startswith('"""', pos):
-                    return pos + 3
-                else:
-                    pos += 1
-            return -1
-        pos += 1
-        while pos < n:
-            ch = query[pos]
-            if ch == "\\":
-                pos += 2
-            elif ch == '"':
-                return pos + 1
-            elif ch in "\r\n":
-                return -1
-            else:
-                pos += 1
-        return -1
+def _parse_pr_head_ref(raw: object) -> tuple[str, str] | None:
+    if not isinstance(raw, str) or ":" not in raw:
+        return None
+    raw_owner, _, branch = raw.partition(":")
+    try:
+        owner = parse_github_owner(raw_owner)
+    except ValueError:
+        return None
+    if not _is_valid_git_branch(branch):
+        return None
+    return owner, branch
 
-    def _skip_balanced(pos: int, open_ch: str, close_ch: str) -> int:
-        depth = 0
-        while pos < n:
-            pos = _skip_ws_and_comments(pos)
-            if pos >= n:
-                return -1
-            ch = query[pos]
-            if ch == '"':
-                pos = _skip_string(pos)
-                if pos == -1:
-                    return -1
-            elif ch == open_ch:
-                depth += 1
-                pos += 1
-            elif ch == close_ch:
-                depth -= 1
-                pos += 1
-                if depth == 0:
-                    return pos
-            else:
-                pos += 1
-        return -1
 
-    saw_operation = False
-    while True:
-        i = _skip_ws_and_comments(i)
-        if i >= n:
-            return not saw_operation
-        ch = query[i]
-        if ch == "{":
-            saw_operation = True
-            i = _skip_balanced(i, "{", "}")
-            if i == -1:
-                return True
-            continue
-        if not (ch.isalpha() or ch == "_"):
-            return True
-        start = i
-        while i < n and (query[i].isalnum() or query[i] == "_"):
-            i += 1
-        kw = query[start:i]
-        if kw not in ("query", "fragment"):
-            return True
-        if kw == "query":
-            saw_operation = True
-        # Advance past operation/fragment header, variables (...), and directives to '{'.
-        while True:
-            i = _skip_ws_and_comments(i)
-            if i >= n:
-                return True
-            cur = query[i]
-            if cur == "{":
-                i = _skip_balanced(i, "{", "}")
-                if i == -1:
-                    return True
-                break
-            if cur == "(":
-                i = _skip_balanced(i, "(", ")")
-                if i == -1:
-                    return True
-            elif cur == '"':
-                i = _skip_string(i)
-                if i == -1:
-                    return True
-            elif cur in "}])":
-                return True
-            else:
-                i += 1
+def _redact_pr_head_owner(
+    *,
+    method: str,
+    path: str,
+    is_graphql: bool,
+    body_field: object,
+) -> tuple[str, object] | None:
+    if not isinstance(body_field, dict):
+        return None
+    if is_graphql:
+        query = body_field.get("query")
+        variables = body_field.get("variables")
+        if not isinstance(query, str) or not isinstance(variables, dict):
+            return None
+        var_name = single_create_pr_input_var(query)
+        if var_name is None:
+            return None
+        inp = variables.get(var_name)
+        if not isinstance(inp, dict):
+            return None
+        parsed = _parse_pr_head_ref(inp.get("headRefName"))
+        if parsed is None:
+            return None
+        owner, branch = parsed
+        new_inp = dict(inp)
+        new_inp["headRefName"] = branch
+        new_vars = dict(variables)
+        new_vars[var_name] = new_inp
+        new_body = dict(body_field)
+        new_body["variables"] = new_vars
+        return owner, new_body
+
+    if method == "POST" and _REST_PR_CREATE_RE.fullmatch(path) is not None:
+        parsed = _parse_pr_head_ref(body_field.get("head"))
+        if parsed is None:
+            return None
+        owner, branch = parsed
+        new_body = dict(body_field)
+        new_body["head"] = branch
+        return owner, new_body
+
+    return None
 
 
 def decode_body(body: bytes, content_encoding: str | None, max_bytes: int) -> bytes:
@@ -362,22 +336,33 @@ def canonical_plan(
     query: str,
     repo_slug: str | None,
     content: Mapping[str, object],
+    pr_head_owner: str | None = None,
+    pr_head_redacted_content: Mapping[str, object] | None = None,
 ) -> InspectionPlan:
     """Build the plan for one write from its request line and inspected content."""
-    payload_obj: dict[str, object] = {
-        **content,
-        "host": host.lower(),
-        "method": method,
-        "path": path,
-    }
-    if query:
-        payload_obj["query"] = sorted(parse_qsl(query, keep_blank_values=True))
-    canonical = (
-        json.dumps(payload_obj, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
-    ).encode("utf-8")
+
+    def _serialize(body_map: Mapping[str, object]) -> bytes:
+        payload_obj: dict[str, object] = {
+            **body_map,
+            "host": host.lower(),
+            "method": method,
+            "path": path,
+        }
+        if query:
+            payload_obj["query"] = sorted(parse_qsl(query, keep_blank_values=True))
+        return (
+            json.dumps(payload_obj, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+        ).encode("utf-8")
+
     return InspectionPlan(
         repo_slug=repo_slug,
-        canonical_payload=canonical,
+        canonical_payload=_serialize(content),
+        pr_head_owner=pr_head_owner,
+        pr_head_redacted_payload=(
+            _serialize(pr_head_redacted_content)
+            if pr_head_redacted_content is not None
+            else None
+        ),
     )
 
 
@@ -435,6 +420,12 @@ def inspect_github_request(
         else:
             body_field = decoded.decode("utf-8", "replace")
 
+    pr_head = _redact_pr_head_owner(
+        method=upper_method,
+        path=clean_path,
+        is_graphql=is_graphql,
+        body_field=body_field,
+    )
     return canonical_plan(
         method=upper_method,
         host=host,
@@ -442,6 +433,8 @@ def inspect_github_request(
         query=query,
         repo_slug=repo_slug,
         content={"body": body_field},
+        pr_head_owner=pr_head[0] if pr_head is not None else None,
+        pr_head_redacted_content={"body": pr_head[1]} if pr_head is not None else None,
     )
 
 

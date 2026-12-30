@@ -24,7 +24,7 @@ from agentkit.review._config.values import (
     _parse_indexed_set,
     _reject_unknown,
 )
-from agentkit.review._git import parse_repo_slug
+from agentkit.review._git import parse_github_owner, parse_repo_slug
 
 PRIVACY_PASS_CHOICE = "clean"
 PRIVACY_RECHECK_DIR_NAME = "privacy-recheck"
@@ -82,6 +82,7 @@ class PrivacyCheckConfig:
     regex_rules: tuple[PrivacyRegexRule, ...] = ()
     gitleaks: bool = False
     proxy_allowed_hosts: tuple[str, ...] = DEFAULT_PROXY_ALLOWED_HOSTS
+    proxy_allowed_pr_head_owners: frozenset[str] = field(default_factory=frozenset)
     git_gated_hosts: tuple[str, ...] = DEFAULT_GIT_GATED_HOSTS
     gate_all_git_remotes: bool = False
 
@@ -240,6 +241,7 @@ def _parse_privacy_check(
             "regex_rules",
             "gitleaks",
             "proxy_allowed_hosts",
+            "proxy_allowed_pr_head_owners",
             "git_gated_hosts",
             "gate_all_git_remotes",
         },
@@ -349,6 +351,9 @@ def _parse_privacy_check(
         if "proxy_allowed_hosts" in pt
         else DEFAULT_PROXY_ALLOWED_HOSTS
     )
+    proxy_allowed_pr_head_owners = _parse_indexed_set(
+        pt, "proxy_allowed_pr_head_owners", pwhere, parse_github_owner
+    )
     git_gated_hosts = (
         _parse_host_list(pt["git_gated_hosts"], f"{pwhere}.git_gated_hosts")
         if "git_gated_hosts" in pt
@@ -369,6 +374,7 @@ def _parse_privacy_check(
         regex_rules=regex_rules,
         gitleaks=_as_bool(pt.get("gitleaks", False), f"{pwhere}.gitleaks"),
         proxy_allowed_hosts=proxy_allowed_hosts,
+        proxy_allowed_pr_head_owners=proxy_allowed_pr_head_owners,
         git_gated_hosts=git_gated_hosts,
         gate_all_git_remotes=gate_all_git_remotes,
     )

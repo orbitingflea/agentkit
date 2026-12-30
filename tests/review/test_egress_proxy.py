@@ -522,3 +522,399 @@ def test_chunked_request_rejects_trailer_eof_and_lf_only_chunk_terminator() -> N
         with pytest.raises(BadHttpRequest) as exc_info:
             read_chunked(bad_body)
         assert exc_info.value.status == 400
+
+
+_CREATE_PR_QUERY = (
+    "mutation PullRequestCreate($input: CreatePullRequestInput!) { "
+    "createPullRequest(input: $input) { pullRequest { id url } } }"
+)
+
+
+def test_inspect_pr_head_owner_redaction_graphql_and_rest() -> None:
+    gql_plan = inspect_github_request(
+        method="POST",
+        host="api.github.com",
+        path="/graphql",
+        query="",
+        content_type="application/json",
+        content_encoding=None,
+        body=json.dumps(
+            {
+                "query": _CREATE_PR_QUERY,
+                "variables": {
+                    "input": {
+                        "baseRefName": "main",
+                        "body": "Clean body",
+                        "headRefName": "Alice:contrib/drivers",
+                        "repositoryId": "R_1",
+                        "title": "Add drivers",
+                    }
+                },
+            }
+        ).encode("utf-8"),
+    )
+    assert gql_plan is not None
+    assert gql_plan.pr_head_owner == "alice"
+    assert gql_plan.pr_head_redacted_payload is not None
+    raw_doc = json.loads(gql_plan.canonical_payload.decode("utf-8"))
+    redacted_doc = json.loads(gql_plan.pr_head_redacted_payload.decode("utf-8"))
+    assert (
+        raw_doc["body"]["variables"]["input"]["headRefName"] == "Alice:contrib/drivers"
+    )
+    assert (
+        redacted_doc["body"]["variables"]["input"]["headRefName"] == "contrib/drivers"
+    )
+    assert redacted_doc["body"]["variables"]["input"]["body"] == "Clean body"
+    assert redacted_doc["body"]["variables"]["input"]["title"] == "Add drivers"
+
+    aliased_plan = inspect_github_request(
+        method="POST",
+        host="api.github.com",
+        path="/graphql",
+        query="",
+        content_type="application/json",
+        content_encoding=None,
+        body=json.dumps(
+            {
+                "query": (
+                    "fragment PrOut on PullRequest { id url } "
+                    "mutation ($pr: CreatePullRequestInput!) { "
+                    "p: createPullRequest(input: $pr) { pullRequest { ...PrOut } } }"
+                ),
+                "variables": {"pr": {"headRefName": "Alice:feat/v2"}},
+            }
+        ).encode("utf-8"),
+    )
+    assert aliased_plan is not None
+    assert aliased_plan.pr_head_owner == "alice"
+    assert aliased_plan.pr_head_redacted_payload is not None
+    assert (
+        json.loads(aliased_plan.pr_head_redacted_payload.decode("utf-8"))["body"][
+            "variables"
+        ]["pr"]["headRefName"]
+        == "feat/v2"
+    )
+
+    rest_plan = inspect_github_request(
+        method="POST",
+        host="api.github.com",
+        path="/repos/upstream/project/pulls",
+        query="",
+        content_type="application/json",
+        content_encoding=None,
+        body=json.dumps(
+            {
+                "base": "main",
+                "body": "Clean REST body",
+                "head": "Alice:contrib/drivers",
+                "title": "REST PR",
+            }
+        ).encode("utf-8"),
+    )
+    assert rest_plan is not None
+    assert rest_plan.pr_head_owner == "alice"
+    assert rest_plan.pr_head_redacted_payload is not None
+    assert (
+        json.loads(rest_plan.canonical_payload.decode("utf-8"))["body"]["head"]
+        == "Alice:contrib/drivers"
+    )
+    assert (
+        json.loads(rest_plan.pr_head_redacted_payload.decode("utf-8"))["body"]["head"]
+        == "contrib/drivers"
+    )
+
+    rejected_gql_bodies = (
+        {
+            "query": (
+                "mutation ($input: CreatePullRequestInput!, $c: AddCommentInput!) { "
+                "createPullRequest(input: $input) { pullRequest { id } } "
+                "addComment(input: $c) { clientMutationId } }"
+            ),
+            "variables": {"input": {"headRefName": "alice:contrib/drivers"}},
+        },
+        {
+            "query": (
+                "mutation ($input: AddCommentInput!) { "
+                "addComment(input: $input) { clientMutationId } }"
+            ),
+            "variables": {"input": {"headRefName": "alice:contrib/drivers"}},
+        },
+        {
+            "query": (
+                "mutation ($input: CreatePullRequestInput!) { "
+                "createPullRequest(input: $input) { pullRequest(ref: $input) { id } } }"
+            ),
+            "variables": {"input": {"headRefName": "alice:contrib/drivers"}},
+        },
+        {
+            "query": (
+                "fragment F on PullRequest { id(arg: $input) } "
+                "mutation ($input: CreatePullRequestInput!) { "
+                "createPullRequest(input: $input) { pullRequest { ...F } } }"
+            ),
+            "variables": {"input": {"headRefName": "alice:contrib/drivers"}},
+        },
+        {
+            "query": (
+                "query Q { viewer { login } } "
+                "mutation ($input: CreatePullRequestInput!) { "
+                "createPullRequest(input: $input) { pullRequest { id } } }"
+            ),
+            "variables": {"input": {"headRefName": "alice:contrib/drivers"}},
+        },
+        {
+            "query": _CREATE_PR_QUERY,
+            "variables": {"input": {"headRefName": "contrib/drivers"}},
+        },
+        {
+            "query": _CREATE_PR_QUERY,
+            "variables": {"input": {"headRefName": "alice:bad branch"}},
+        },
+        {
+            "query": _CREATE_PR_QUERY,
+            "variables": {"input": {"headRefName": "alice:extra:colon"}},
+        },
+        {
+            "query": _CREATE_PR_QUERY,
+            "variables": {"input": {"headRefName": "alice:../secret"}},
+        },
+        {
+            "query": _CREATE_PR_QUERY,
+            "variables": {"input": {"headRefName": "-alice:main"}},
+        },
+        {
+            "query": _CREATE_PR_QUERY,
+            "variables": {"input": {"headRefName": "alice--1:main"}},
+        },
+    )
+    for bad_gql in rejected_gql_bodies:
+        plan = inspect_github_request(
+            method="POST",
+            host="api.github.com",
+            path="/graphql",
+            query="",
+            content_type="application/json",
+            content_encoding=None,
+            body=json.dumps(bad_gql).encode("utf-8"),
+        )
+        assert plan is not None
+        assert plan.pr_head_owner is None
+        assert plan.pr_head_redacted_payload is None
+
+    comment_plan = inspect_github_request(
+        method="POST",
+        host="api.github.com",
+        path="/repos/upstream/project/pulls/12/comments",
+        query="",
+        content_type="application/json",
+        content_encoding=None,
+        body=json.dumps({"head": "alice:contrib/drivers", "body": "note"}).encode(
+            "utf-8"
+        ),
+    )
+    assert comment_plan is not None
+    assert comment_plan.pr_head_owner is None
+    assert comment_plan.pr_head_redacted_payload is None
+
+
+def test_proxy_allowed_pr_head_owners_end_to_end(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    runs_db = tmp_path / "runs.sqlite"
+    base_rules = (
+        INLINE_CHECK
+        + "[[privacy_check.regex_rules]]\n"
+        + 'name = "host-account"\n'
+        + 'pattern = "(?i)\\\\bprivateacct\\\\b|\\\\balice\\\\b(?!/)"\n'
+    )
+    host_without = host_config_writer.privacy(
+        runs_database=runs_db,
+        extra_toml=base_rules,
+    )
+
+    seen_prompts: list[str] = []
+
+    def fake_runner(req: SeatRequest) -> SeatResult:
+        seen_prompts.append(req.prompt)
+        return SeatResult(reply='{"choice": "clean", "reason": "clean"}')
+
+    forwarded: list[UpstreamRequest] = []
+
+    def forwarder(req: UpstreamRequest) -> UpstreamResponse:
+        forwarded.append(req)
+        return UpstreamResponse(
+            200, "OK", (("Content-Type", "application/json"),), b'{"ok":true}'
+        )
+
+    clean_gql = json.dumps(
+        {
+            "query": _CREATE_PR_QUERY,
+            "variables": {
+                "input": {
+                    "baseRefName": "main",
+                    "body": "Clean PR description",
+                    "headRefName": "alice:contrib/drivers",
+                    "repositoryId": "R_1",
+                    "title": "Add drivers",
+                }
+            },
+        }
+    ).encode("utf-8")
+
+    with tempfile.TemporaryDirectory(prefix="ak-pr-head-1-") as sock_dir:
+        sock_path = Path(sock_dir) / "gh.sock"
+        srv = PrivacyProxyServer(
+            sock_path,
+            host_config=host_without,
+            forwarder=forwarder,
+            runner_override={"fake": fake_runner},
+        )
+        with serving(srv):
+            r, body = ask(sock_path, "POST", "/graphql", body=clean_gql, headers=_JSON)
+            assert r.status == 403
+            assert "file:host-account" in body.decode()
+            assert seen_prompts == []
+            assert forwarded == []
+
+    host_with = host_config_writer.privacy(
+        runs_database=runs_db,
+        extra_toml=(
+            '[privacy_check]\nproxy_allowed_pr_head_owners = ["Alice"]\n'
+            + base_rules.removeprefix("[privacy_check]\n")
+        ),
+    )
+
+    with tempfile.TemporaryDirectory(prefix="ak-pr-head-2-") as sock_dir:
+        sock_path = Path(sock_dir) / "gh.sock"
+        srv = PrivacyProxyServer(
+            sock_path,
+            host_config=host_with,
+            forwarder=forwarder,
+            runner_override={"fake": fake_runner},
+        )
+        with serving(srv):
+            r, _ = ask(sock_path, "POST", "/graphql", body=clean_gql, headers=_JSON)
+            assert r.status == 200
+            assert len(seen_prompts) == 1
+            assert '"headRefName": "contrib/drivers"' in seen_prompts[0]
+            assert "alice:contrib/drivers" not in seen_prompts[0]
+            assert len(forwarded) == 1
+            assert isinstance(forwarded[0].body, bytes)
+            assert b"alice:contrib/drivers" in forwarded[0].body
+
+            clean_rest = json.dumps(
+                {
+                    "base": "main",
+                    "body": "Clean REST description",
+                    "head": "alice:contrib/drivers",
+                    "title": "Add drivers",
+                }
+            ).encode("utf-8")
+            r, _ = ask(
+                sock_path,
+                "POST",
+                "/repos/upstream/project/pulls",
+                body=clean_rest,
+                headers=_JSON,
+            )
+            assert r.status == 200
+            assert len(seen_prompts) == 2
+            assert '"head": "contrib/drivers"' in seen_prompts[1]
+            assert len(forwarded) == 2
+            assert isinstance(forwarded[1].body, bytes)
+            assert b"alice:contrib/drivers" in forwarded[1].body
+
+            blocked_cases: list[tuple[str, bytes, str]] = [
+                (
+                    "/graphql",
+                    json.dumps(
+                        {
+                            "query": _CREATE_PR_QUERY,
+                            "variables": {
+                                "input": {
+                                    "body": "Clean body",
+                                    "headRefName": "alice:fix-privateacct",
+                                    "title": "Add drivers",
+                                }
+                            },
+                        }
+                    ).encode("utf-8"),
+                    "file:host-account",
+                ),
+                (
+                    "/graphql",
+                    json.dumps(
+                        {
+                            "query": _CREATE_PR_QUERY,
+                            "variables": {
+                                "input": {
+                                    "body": "Clean body",
+                                    "headRefName": "alice:alice-branch",
+                                    "title": "Add drivers",
+                                }
+                            },
+                        }
+                    ).encode("utf-8"),
+                    "file:host-account",
+                ),
+                (
+                    "/graphql",
+                    json.dumps(
+                        {
+                            "query": _CREATE_PR_QUERY,
+                            "variables": {
+                                "input": {
+                                    "body": 'leak alice:secret or "headRefName": "alice:contrib/drivers"',
+                                    "headRefName": "alice:contrib/drivers",
+                                    "title": "Add drivers",
+                                }
+                            },
+                        }
+                    ).encode("utf-8"),
+                    "file:host-account",
+                ),
+                (
+                    "/graphql",
+                    json.dumps(
+                        {
+                            "query": _CREATE_PR_QUERY,
+                            "variables": {
+                                "input": {
+                                    "body": "Clean body",
+                                    "headRefName": "alice:contrib/drivers",
+                                    "title": "alice:contrib/drivers",
+                                }
+                            },
+                        }
+                    ).encode("utf-8"),
+                    "file:host-account",
+                ),
+                (
+                    "/graphql",
+                    json.dumps(
+                        {
+                            "query": _CREATE_PR_QUERY,
+                            "variables": {
+                                "input": {
+                                    "body": "Clean body",
+                                    "headRefName": "privateacct:contrib/drivers",
+                                    "title": "Add drivers",
+                                }
+                            },
+                        }
+                    ).encode("utf-8"),
+                    "file:host-account",
+                ),
+            ]
+            for path, payload, expected_rule in blocked_cases:
+                r, body = ask(sock_path, "POST", path, body=payload, headers=_JSON)
+                assert r.status == 403
+                assert expected_rule in body.decode()
+            assert len(seen_prompts) == 2
+            assert len(forwarded) == 2
+
+            host_config_writer.privacy(runs_database=runs_db, extra_toml=base_rules)
+            r, body = ask(sock_path, "POST", "/graphql", body=clean_gql, headers=_JSON)
+            assert r.status == 403
+            assert "file:host-account" in body.decode()
+            assert len(forwarded) == 2

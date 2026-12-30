@@ -244,7 +244,7 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
         target = f"{path}?{query}" if query else path
 
         try:
-            allowed_hosts = proxy.effective_allowed_hosts()
+            allowed_hosts, allowed_pr_head_owners = proxy.effective_proxy_policy()
         except AgentKitReviewError as exc:
             self._send_json_error(
                 503,
@@ -310,7 +310,14 @@ class _ProxyHandler(socketserver.StreamRequestHandler):
             return
 
         if plan is not None:
-            blocked = proxy.check_payload(plan.canonical_payload, plan.repo_slug)
+            inspect_payload = (
+                plan.pr_head_redacted_payload
+                if plan.pr_head_owner is not None
+                and plan.pr_head_redacted_payload is not None
+                and plan.pr_head_owner in allowed_pr_head_owners
+                else plan.canonical_payload
+            )
+            blocked = proxy.check_payload(inspect_payload, plan.repo_slug)
             if blocked is not None:
                 self._send_json_error(*blocked, is_graphql=is_graphql)
                 return
@@ -504,9 +511,9 @@ class PrivacyProxyServer(_ThreadingUnixServer):
         self.max_body_bytes = max_body_bytes
         self.client_timeout = client_timeout
         self.node_cache = RepoNodeCache()
-        self._allowed_hosts_lock = threading.Lock()
-        self._allowed_hosts_cache: (
-            tuple[Path, _StatSig | None, frozenset[str]] | None
+        self._policy_lock = threading.Lock()
+        self._policy_cache: (
+            tuple[Path, _StatSig | None, frozenset[str], frozenset[str]] | None
         ) = None
         _prepare_socket_path(self.socket_path)
         try:
@@ -525,25 +532,31 @@ class PrivacyProxyServer(_ThreadingUnixServer):
         path = Path(expanded)
         return path if path.is_absolute() else None
 
-    def effective_allowed_hosts(self) -> frozenset[str]:
+    def effective_proxy_policy(self) -> tuple[frozenset[str], frozenset[str]]:
+        """Return effective allowed upstream hosts and PR head owners from host config."""
         target = self._host_config_path()
         if target is None:
-            return self.extra_allowed_hosts
+            return self.extra_allowed_hosts, frozenset()
         sig = _path_stat_sig(target)
-        cached = self._allowed_hosts_cache
+        cached = self._policy_cache
         if cached is not None and cached[0] == target and cached[1] == sig:
-            return cached[2]
-        with self._allowed_hosts_lock:
+            return cached[2], cached[3]
+        with self._policy_lock:
             sig = _path_stat_sig(target)
-            cached = self._allowed_hosts_cache
+            cached = self._policy_cache
             if cached is not None and cached[0] == target and cached[1] == sig:
-                return cached[2]
-            result = self.extra_allowed_hosts
+                return cached[2], cached[3]
+            hosts = self.extra_allowed_hosts
+            pr_head_owners: frozenset[str] = frozenset()
             if sig is not None:
                 cfg = load_host_config(target)
-                result = result.union(cfg.privacy_check.proxy_allowed_hosts)
-            self._allowed_hosts_cache = (target, sig, result)
-            return result
+                hosts = hosts.union(cfg.privacy_check.proxy_allowed_hosts)
+                pr_head_owners = cfg.privacy_check.proxy_allowed_pr_head_owners
+            self._policy_cache = (target, sig, hosts, pr_head_owners)
+            return hosts, pr_head_owners
+
+    def effective_allowed_hosts(self) -> frozenset[str]:
+        return self.effective_proxy_policy()[0]
 
     def check_payload(
         self, canonical_payload: bytes, repo_slug: str | None

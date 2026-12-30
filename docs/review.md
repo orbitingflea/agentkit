@@ -263,6 +263,8 @@ agentkit review privacy-check --path ./docs
 
 `agentkit review privacy-proxy --socket PATH` serves an HTTP proxy on a Unix socket, for example for the `http_unix_socket` setting of `gh`. It runs the privacy check on each GitHub API write and forwards the write only if the check passes. Reads go through without a check.[^proxy]
 
+Set `[privacy_check].proxy_allowed_pr_head_owners` to a list of public GitHub account or organization logins to strip only the `<owner>:` prefix of valid cross-repo pull request head references (`variables.input.headRefName` on a single `createPullRequest` GraphQL mutation, or `head` on `POST /repos/{owner}/{repo}/pulls`) from the proxy inspection copy while forwarding the original request unchanged. The branch name, title, body, other fields, and unlisted owners are still inspected unchanged.
+
 The proxy accepts a request body of up to 16 MiB, inspects all of it, and answers 413 to a larger one. The exception is a release asset, that is, a `POST` to `uploads.github.com/repos/{owner}/{repo}/releases/{release_id}/assets`. An asset can have up to 2 GiB, the limit of GitHub.
 
 The proxy writes an asset above 16 MiB to a temporary file and checks a description of it instead of its content:[^release-asset]
