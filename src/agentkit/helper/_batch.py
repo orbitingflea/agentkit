@@ -99,6 +99,7 @@ def _retain_state(
     *,
     drop_talk: bool = False,
     reset_line: bool = True,
+    ttl_s: int = _config.BATCH_TTL_S,
 ) -> bool:
     log.warning("retain batch for %s: %s", root.helper, reason)
     if drop_talk:
@@ -108,7 +109,7 @@ def _retain_state(
     remaining: list[Path] = []
     for f in files:
         ts = first_fail.setdefault(f.name, finish_now)
-        if finish_now - ts >= _config.BATCH_TTL_S:
+        if finish_now - ts >= ttl_s:
             log.warning("dead-letter %s: reason=expired_ttl", f)
             try:
                 f.rename(f.with_suffix(".dead"))
@@ -497,7 +498,7 @@ def admit(
     state["crashes"] = {f.name: old_crashes.get(f.name, 0) + 1 for f in files}
     root.save(state)
 
-    def _early_retain(reason: str) -> bool:
+    def _early_retain(reason: str, ttl_s: int = _config.BATCH_TTL_S) -> bool:
         return _retain_state(
             root,
             state,
@@ -507,6 +508,7 @@ def admit(
             False,
             log,
             reset_line=not scheduled_stateful,
+            ttl_s=ttl_s,
         )
 
     if lease.error is not None:
@@ -550,7 +552,12 @@ def admit(
             snap = work
         except (OSError, ValueError, SessionViewError) as exc:
             if required:
-                return _early_retain(f"transcript unreadable: {exc}")
+                ttl_s = (
+                    _config.MISSING_TRANSCRIPT_TTL_S
+                    if target.check() == "missing"
+                    else _config.BATCH_TTL_S
+                )
+                return _early_retain(f"transcript unreadable: {exc}", ttl_s)
             log.exception("transcript delta extraction failed for %s", target.origin)
 
     end, old_end = snap.checkpoint() if snap else None, state.get("handled_tx")
