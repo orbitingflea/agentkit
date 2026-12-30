@@ -83,22 +83,21 @@ pub(super) fn newest_compaction_is_audio_eviction(path: Option<&str>) -> Result<
     let Some(path) = path else {
         return Ok(false);
     };
-    let Some((file, mut end)) = open_transcript(path).map_err(|e| e.to_string())? else {
+    let Some((file, size)) = open_transcript(path).map_err(|e| e.to_string())? else {
         return Ok(false);
     };
+    // A last line without a newline is still being written, so it is left out.
+    let mut end = line_start(&file, size).map_err(|e| e.to_string())?;
     while end > 0 {
-        let start = line_start(&file, end).map_err(|e| e.to_string())?;
+        let start = line_start(&file, end - 1).map_err(|e| e.to_string())?;
         let mut line = vec![0; (end - start) as usize];
         file.read_exact_at(&mut line, start)
             .map_err(|e| e.to_string())?;
-        end = start.saturating_sub(1);
-        if line.is_empty() {
-            continue;
-        }
         let record: RolloutRecord = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
         if record.kind == "compacted" {
             return Ok(record.payload.is_audio_eviction());
         }
+        end = start;
     }
     Ok(false)
 }

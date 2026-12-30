@@ -80,6 +80,8 @@ fn codex_audio_eviction_fires_no_postcompact() {
     // The run is empty when no PostCompact hook fired.
     let restores = |lines: &[Value]| {
         let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        // Codex can still be writing a later record.
+        let text = text + r#"{"type":"response_i"#;
         fs::write(&transcript, text).unwrap();
         let mut start = recorded_payloads()["codex"]["sessionStartAfterCompaction"].clone();
         start["transcript_path"] = json!(transcript);
