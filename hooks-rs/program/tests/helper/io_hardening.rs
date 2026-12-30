@@ -3,18 +3,10 @@ use std::os::unix::fs::symlink;
 use std::os::unix::io::AsRawFd;
 use std::time::{Duration, Instant};
 
-use crate::common::{stop_event, wait_for_file, Home};
+use crate::common::{mkfifo, stop_event, wait_for_file, Home};
 use crate::shared::temp_dir;
 use agentkit_helper_hook::{atomic_write_bytes, enqueue_bytes, load_state, try_probe_lock};
 use agentkit_hook_common::files::open_regular;
-
-fn mkfifo(path: &std::path::Path) {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let cpath = CString::new(path.as_os_str().as_bytes()).unwrap();
-    let rc = unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) };
-    assert_eq!(rc, 0, "mkfifo failed for {}", path.display());
-}
 
 #[test]
 fn open_regular_and_try_probe_lock_reject_fifos_symlinks_and_dirs() {

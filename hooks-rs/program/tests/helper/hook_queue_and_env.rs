@@ -53,7 +53,7 @@ helper = "light"
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(marks, [format!("{}:light", hex_encode(b"sess-run"))]);
+    assert_eq!(marks, [hex_encode(b"sess-run")]);
     let logged = wait_for_file(&spawn_log, |s| !s.trim().is_empty());
     assert!(
         logged.contains(&format!("helper run {}", root.display())),

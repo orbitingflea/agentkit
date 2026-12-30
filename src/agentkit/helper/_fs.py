@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import json
 import os
 import stat
+from collections.abc import Generator
+from contextlib import contextmanager
 from operator import methodcaller
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -42,6 +45,28 @@ def open_regular(
     except BaseException:
         os.close(fd)
         raise
+
+
+@contextmanager
+def try_lock(path: Path, mode: int) -> Generator[bool]:
+    """Lock a regular file, made if missing. Yield whether path still names the locked file."""
+    fd = -1
+    try:
+        try:
+            fd, st_fd = open_regular(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+            st_path = os.lstat(path)
+            got = (
+                stat.S_ISREG(st_path.st_mode)
+                and st_path.st_ino == st_fd.st_ino
+                and st_path.st_dev == st_fd.st_dev
+            )
+        except OSError:
+            got = False
+        yield got
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def read_regular_text(path: Path) -> str:

@@ -8,6 +8,14 @@ use std::time::Duration;
 use crate::shared::temp_dir;
 use agentkit_hook_common::files::hex_encode;
 
+pub fn mkfifo(path: &Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let cpath = CString::new(path.as_os_str().as_bytes()).unwrap();
+    let rc = unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo failed for {}", path.display());
+}
+
 /// A home folder with a helper config, and a `systemd-run` that fails, so that workers start directly.
 pub struct Home {
     pub tmp: PathBuf,

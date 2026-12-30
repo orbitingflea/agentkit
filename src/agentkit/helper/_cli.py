@@ -10,14 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from agentkit.helper import Config
-from agentkit.helper._active import RESERVED, ActiveRoots, subdirs
+from agentkit.helper._active import RESERVED, ActiveSessions, helper_folders, subdirs
 from agentkit.helper._config import (
     FULL_SWEEP_S,
     forward_env_names,
     max_concurrency,
 )
 from agentkit.helper._fs import home, open_regular
-from agentkit.helper._root import Root, sweep_path
+from agentkit.helper._root import Root, retire_session, sweep_path
 
 _UNIT = ["--user", "--no-block", "--collect", "--quiet", "--working-directory=/"]
 _XDG = ("XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME")
@@ -114,43 +114,44 @@ def sweep(
     now = time.time()
     extra = tuple(extra_env)
     spawned: list[Path] = []
-    index = ActiveRoots(base)
-    full = not index.is_complete(now, FULL_SWEEP_S)
-    indexed = full
-    paths: list[Path | str] = []
-    if full:
-        for session in subdirs(base, RESERVED):
-            try:
-                paths += subdirs(session)
-            except OSError:
-                log.exception("cannot inspect session %s", session)
-                indexed = False
-    else:
-        paths += index.roots()
-    for path in paths:
-        queued, active = sweep_path(path, now)
-        root = Path(path)
+    index = ActiveSessions(base)
+    sessions = index.sessions(now, FULL_SWEEP_S)
+    full = indexed = sessions is None
+    if sessions is None:
+        sessions = subdirs(base, RESERVED)
+    for session in sessions:
         try:
-            if full and active:
-                index.add(root)
-            elif not full and not active:
-                Root(root).retire(now)
+            paths = helper_folders(session)
         except OSError:
-            log.exception("cannot index %s", root)
+            log.exception("cannot inspect session %s", session)
             indexed = False
-        if not queued:
             continue
-        r = Root(root)
-        try:
-            if r.retry_at() > now:
+        session_active = False
+        for path in paths:
+            queued, active = sweep_path(path, now)
+            session_active |= active
+            if not queued:
                 continue
-            with r.lock() as got:
-                pass
-            if got:
-                spawn(root, extra_env=extra)
-                spawned.append(root)
-        except Exception:
-            log.exception("sweep spawn failed for %s", root)
+            root = Path(path)
+            r = Root(root)
+            try:
+                if r.retry_at() > now:
+                    continue
+                with r.lock() as got:
+                    pass
+                if got:
+                    spawn(root, extra_env=extra)
+                    spawned.append(root)
+            except Exception:
+                log.exception("sweep spawn failed for %s", root)
+        try:
+            if full and session_active:
+                index.add(session)
+            elif not full and not session_active:
+                retire_session(session, now)
+        except OSError:
+            log.exception("cannot index %s", session)
+            indexed = False
     if indexed:
         try:
             index.set_complete(now)
