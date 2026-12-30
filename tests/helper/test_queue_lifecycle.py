@@ -76,6 +76,42 @@ def test_m2_per_file_ttl_expires_old_keeps_fresh_and_healthy_sibling_commits(
     assert Root(root).load()["retry_at"] == 0.0
 
 
+def test_deleted_transcript_expires_early_and_other_read_errors_keep_batch_ttl(
+    tree: Any, clock: Any, spawner: Any, plugin: Any
+) -> None:
+    mod = plugin.register(Plugin(lambda c: "pre", lambda c: "go", lambda c, r: ()))
+    conf = tree.conf({"p": mod}, workspace="transcript")
+    unreadable = tree.tmp / "directory.jsonl"
+    unreadable.mkdir()
+    roots = {
+        session: tree.enqueue_root(
+            session,
+            "light",
+            tree.event(session_id=session, transcript_path=str(path)),
+            name="1.1.aaaaaaaa.json",
+        )
+        for session, path in (
+            ("deleted", tree.tmp / "deleted-container" / "session.jsonl"),
+            ("unreadable", unreadable),
+        )
+    }
+
+    spawned = []
+    for minute in range(10):
+        for root in _cli.sweep(tree.state_root):
+            _cli.run(root, conf)
+            spawned.append(root)
+        if minute == 0:
+            assert all(tree.queue_files(root) for root in roots.values())
+        clock.advance(_config.RETRY_S)
+
+    assert spawned.count(roots["deleted"]) == 3
+    assert tree.queue_files(roots["deleted"]) == []
+    assert tree.dead_files(roots["deleted"]) == ["1.1.aaaaaaaa.dead"]
+    assert spawned.count(roots["unreadable"]) == 10
+    assert tree.dead_files(roots["unreadable"]) == []
+
+
 def test_m2_sweep_nonblocking_pruning(tree: Any, clock: Any, spawner: Any) -> None:
     clock.set(2_000_000.0)
     r_due = tree.state_root / "11" / "light"

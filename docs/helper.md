@@ -27,7 +27,7 @@ sources:
     title: "Example helper configuration"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-30T14:01:24+00:00
+  at: 2026-12-30T21:24:58+00:00
 status: stable
 ---
 
@@ -49,7 +49,7 @@ The hook checks `launches` and `when` before loading plugins or the agent launch
 
 `work_tokens` needs a positive `idle_s`. With both, optional `min_work_tokens` (`0 < min_work_tokens <= work_tokens`) keeps short sessions silent even after `idle_s`; once reached, normal `work_tokens` and `idle_s` tail checks apply.[^config]
 
-Workers use `systemd-run --user` for an independent service; the `setsid` fallback stays in the caller's cgroup. Progress is saved before removing queued events once every plugin finishes or its skip is logged, decided by `agentkit-session-reader` (unreadable reader retries the batch). Sweep retries pending work and prunes stale files.
+Workers use `systemd-run --user` for an independent service; the `setsid` fallback stays in the caller's cgroup. Progress is saved before removing queued events once every plugin finishes or its skip is logged, decided by `agentkit-session-reader` (unreadable reader retries the batch). Sweep retries pending work and prunes stale files. A failed batch is retried for 55 minutes, or for two minutes when its transcript file does not exist, and its events then become `.dead` files in the queue folder.[^config]
 
 `active/` in the state folder holds one empty file for each active session folder, with the name of that folder. A session is active when one of its helpers has queued events or state saved in the last six hours, or cannot be read. Sweep visits only these sessions. Once an hour, or when it cannot list `active/`, it visits every session instead, to prune stale files and to add sessions that `active/` lacks.[^sweep] To rebuild the index, remove only `active/.all-sessions`; the next sweep then visits every folder.
 
