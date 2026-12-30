@@ -81,6 +81,111 @@ def test_json_runners_reject_bad_output(runner: str, stdout: bytes) -> None:
     assert parse_output(runner, stdout).error_kind == "invalid_output"
 
 
+def test_claude_stream_json_connected_and_failed_mcp_servers() -> None:
+    ok_stream = "\n".join(
+        json.dumps(ev)
+        for ev in (
+            {
+                "type": "system",
+                "subtype": "init",
+                "session_id": "s-stream",
+                "mcp_servers": [{"name": "review", "status": "connected"}],
+            },
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "result": "verified",
+                "session_id": "s-stream",
+                "num_turns": 2,
+                "usage": CLAUDE_USAGE,
+            },
+        )
+    ).encode()
+    ok = parse_output("claude", ok_stream)
+    assert ok.reply == "verified" and ok.error_kind is None
+    assert ok.session_id == "s-stream"
+    assert ok.usage == TokenUsage(2, 100, 30, 4, 71)
+
+    failed_stream = "\n".join(
+        json.dumps(ev)
+        for ev in (
+            {
+                "type": "system",
+                "subtype": "init",
+                "session_id": "s-fail",
+                "mcp_servers": [
+                    {"name": "review", "status": "failed"},
+                    {"name": "aux", "status": "connected"},
+                ],
+            },
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "result": "cannot read file",
+                "session_id": "s-fail",
+                "num_turns": 1,
+                "usage": CLAUDE_USAGE,
+            },
+        )
+    ).encode()
+    failed = parse_output("claude", failed_stream)
+    assert failed.reply is None
+    assert failed.error_kind == "setup_failed"
+    assert "review (failed)" in failed.error_message
+    assert failed.session_id == "s-fail"
+
+    cli_err_stream = "\n".join(
+        json.dumps(ev)
+        for ev in (
+            {
+                "type": "system",
+                "subtype": "init",
+                "session_id": "s-err",
+                "mcp_servers": [{"name": "review", "status": "failed"}],
+            },
+            {
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": True,
+                "result": "Not logged in",
+                "session_id": "s-err",
+            },
+        )
+    ).encode()
+    cli_err = parse_output("claude", cli_err_stream)
+    assert cli_err.error_kind == "cli_reported_error"
+    assert "Not logged in" in cli_err.error_message
+
+    init_only_failed = json.dumps(
+        {
+            "type": "system",
+            "subtype": "init",
+            "session_id": "s-init-only",
+            "mcp_servers": [{"name": "review", "status": "failed"}],
+        }
+    ).encode()
+    init_only = parse_output("claude", init_only_failed)
+    assert init_only.error_kind == "setup_failed"
+    assert "review (failed)" in init_only.error_message
+
+
+def test_classify_error_marks_mcp_init_failures_as_setup_failed() -> None:
+    from agentkit.agent._builtin import classify_error
+
+    assert (
+        classify_error(
+            "Error: thread/start: required MCP servers failed to initialize: review: Access is denied"
+        )
+        == "setup_failed"
+    )
+    assert (
+        classify_error("claude MCP servers failed to connect: review (failed)")
+        == "setup_failed"
+    )
+
+
 def _codex(*events: dict[str, Any], sep: str = "\n") -> bytes:
     return sep.join(json.dumps(e) for e in events).encode()
 

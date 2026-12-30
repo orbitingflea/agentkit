@@ -177,6 +177,71 @@ def test_tool_server_starts_by_full_path(
     assert str(server) in request["filesystem"]["readonlyPaths"]
 
 
+def test_codex_allowlist_bridges_mcp_servers_over_loopback_http(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wxc_log: Path,
+    write_exe: Callable[..., Path],
+) -> None:
+    mcp_server = write_exe(
+        tmp_path / "server" / "tool",
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        "    if 'id' in msg and msg['id'] is not None:\n"
+        "        reply = {'jsonrpc': '2.0', 'id': msg['id'], 'result': {'tok': os.environ.get('MCP_SECRET')}}\n"
+        "        sys.stdout.write(json.dumps(reply) + '\\n')\n"
+        "        sys.stdout.flush()\n",
+    )
+    codex = write_exe(
+        tmp_path / "bin" / "codex",
+        f"#!{sys.executable}\n"
+        "import json, os, sys, urllib.request\n"
+        "args = sys.argv[1:]\n"
+        "url = None\n"
+        "token_env = None\n"
+        "for i, a in enumerate(args):\n"
+        "    if a == '-c' and i + 1 < len(args):\n"
+        "        if args[i+1].startswith('mcp_servers.files.url='):\n"
+        "            url = json.loads(args[i+1].split('=', 1)[1])\n"
+        "        elif args[i+1].startswith('mcp_servers.files.bearer_token_env_var='):\n"
+        "            token_env = json.loads(args[i+1].split('=', 1)[1])\n"
+        "req = urllib.request.Request(\n"
+        "    url,\n"
+        "    data=json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'read'}).encode(),\n"
+        "    headers={'Authorization': f'Bearer {os.environ[token_env]}', 'Content-Type': 'application/json'},\n"
+        ")\n"
+        "with urllib.request.urlopen(req, timeout=5) as resp:\n"
+        "    mcp_reply = json.loads(resp.read())\n"
+        "payload = json.dumps({'argv': args, 'reply': mcp_reply['result']})\n"
+        "print(json.dumps({'type': 'thread.started', 'thread_id': 't-1'}))\n"
+        "print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': payload}}))\n"
+        "print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 1, 'output_tokens': 1}}))\n",
+    )
+    monkeypatch.setenv("PATH", str(mcp_server.parent))
+    tools = AllowlistTools(
+        mcp_servers={
+            "files": McpServer(("tool",), {"MCP_SECRET": "mcp-secret-987654"})
+        },
+        allowed_mcp_tools=("files/read",),
+    )
+    record = _launch("codex", codex, tmp_path, tools=tools)
+    assert record.ok, record.error_message
+    assert "mcp-secret-987654" not in (record.reply or "")
+    out = json.loads(record.reply or "")
+    assert "mcp_servers.files.required=true" in out["argv"]
+    assert not any(a.startswith("mcp_servers.files.command=") for a in out["argv"])
+    assert any(
+        a.startswith('mcp_servers.files.url="http://127.0.0.1:') for a in out["argv"]
+    )
+    request = json.loads(wxc_log.read_text("utf-8"))["request"]
+    readonly = request["filesystem"]["readonlyPaths"]
+    assert str(mcp_server) in readonly
+    assert os.path.realpath(sys.base_prefix) in readonly
+    assert request["network"] == {"egress": {"default": "allow"}}
+
+
 def test_mxc_timeout_and_error_are_reported(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

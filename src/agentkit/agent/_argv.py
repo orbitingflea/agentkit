@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 
 from agentkit.agent._allowlist import (
+    active_server_tools,
     agy_allowlist_args,
     claude_allowlist_args,
     codex_allowlist_args,
@@ -44,6 +45,7 @@ def _build_argv(
     resume_id: str | None = None,
     tools: Tools = FULL_TOOLS,
     allowlist_dir: Path | None = None,
+    bridged_mcp_servers: Collection[str] = (),
     system_prompt_file: Path | str | None = None,
     extra_args: Sequence[str] = (),
 ) -> tuple[list[str], tuple[str, ...]]:
@@ -53,11 +55,13 @@ def _build_argv(
         if clean_resume is None:
             raise ConfigError(f"invalid resume_id: {resume_id!r}")
     if runner == "claude":
+        has_mcp = isinstance(tools, AllowlistTools) and bool(active_server_tools(tools))
         argv = [
             program,
             "-p",
             "--output-format",
-            "json",
+            "stream-json" if has_mcp else "json",
+            *(("--verbose",) if has_mcp else ()),
             "--model",
             model,
             "--effort",
@@ -118,7 +122,9 @@ def _build_argv(
         if sandboxed:
             argv += ["--ephemeral", "--dangerously-bypass-approvals-and-sandbox"]
             if isinstance(tools, AllowlistTools):
-                allow_argv, secrets = codex_allowlist_args(tools)
+                allow_argv, secrets = codex_allowlist_args(
+                    tools, bridged_servers=bridged_mcp_servers
+                )
                 argv += allow_argv
         else:
             # Global exec flags (including -C) must precede the resume subcommand.
@@ -182,6 +188,7 @@ def builtin_argv(
     *,
     tools: Tools = FULL_TOOLS,
     allowlist_dir: Path | None = None,
+    bridged_mcp_servers: Collection[str] = (),
     system_prompt_file: str | None = None,
     extra_args: Sequence[str] = (),
 ) -> list[str]:
@@ -193,6 +200,7 @@ def builtin_argv(
         sandboxed=True,
         tools=tools,
         allowlist_dir=allowlist_dir,
+        bridged_mcp_servers=bridged_mcp_servers,
         system_prompt_file=system_prompt_file,
         extra_args=extra_args,
     )

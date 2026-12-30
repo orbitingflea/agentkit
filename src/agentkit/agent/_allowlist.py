@@ -7,7 +7,7 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
 from pathlib import Path, PurePath
 from typing import Any
 
@@ -336,7 +336,11 @@ def claude_allowlist_args(
     return argv
 
 
-def codex_allowlist_args(tools: AllowlistTools) -> tuple[list[str], tuple[str, ...]]:
+def codex_allowlist_args(
+    tools: AllowlistTools,
+    *,
+    bridged_servers: Collection[str] = (),
+) -> tuple[list[str], tuple[str, ...]]:
     argv = [
         "--ignore-user-config",
         "--ignore-rules",
@@ -352,18 +356,22 @@ def codex_allowlist_args(tools: AllowlistTools) -> tuple[list[str], tuple[str, .
     for srv, names in active_server_tools(tools).items():
         server = tools.mcp_servers[srv]
         prefix = f"mcp_servers.{srv}"
-        argv += [
-            "-c",
-            f"{prefix}.command={toml_str(server.command[0])}",
-            "-c",
-            f"{prefix}.args={_toml_array(server.command[1:])}",
-        ]
         if server.env:
-            argv += ["-c", f"{prefix}.env={_toml_inline_table(server.env)}"]
             secrets.extend(server.env.values())
+        if srv not in bridged_servers:
+            argv += [
+                "-c",
+                f"{prefix}.command={toml_str(server.command[0])}",
+                "-c",
+                f"{prefix}.args={_toml_array(server.command[1:])}",
+            ]
+            if server.env:
+                argv += ["-c", f"{prefix}.env={_toml_inline_table(server.env)}"]
         argv += [
             "-c",
             f"{prefix}.enabled=true",
+            "-c",
+            f"{prefix}.required=true",
             "-c",
             f"{prefix}.enabled_tools={_toml_array(names)}",
         ]
