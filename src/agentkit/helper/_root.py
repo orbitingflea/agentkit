@@ -9,8 +9,7 @@ import math
 import os
 import stat
 import time
-from collections.abc import Generator
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import AbstractContextManager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +29,8 @@ from agentkit.helper._fs import (
     clamp_past_ts,
     is_int,
     is_num,
-    open_regular,
     read_regular_text,
+    try_lock,
 )
 
 
@@ -261,11 +260,8 @@ def _session_active(session: str, now: float) -> bool:
 def retire_session(session: str, now: float) -> None:
     """Drop an idle session from the index. The last check catches an event queued meanwhile."""
     index = ActiveSessions(Path(session).parent)
-    with ExitStack() as locks:
-        for path in helper_folders(session):
-            if not locks.enter_context(Root(Path(path)).lock()):
-                return
-        if _session_active(session, now):
+    with index.try_lock(session) as got:
+        if not got or _session_active(session, now):
             return
         index.discard(session)
         if _session_active(session, now):
@@ -315,27 +311,8 @@ class Root:
     def worker_log(self) -> Path:
         return self.path / "worker.log"
 
-    @contextmanager
-    def lock(self) -> Generator[bool]:
-        fd = -1
-        try:
-            try:
-                fd, st_fd = open_regular(
-                    self.lock_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND
-                )
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                st_path = os.lstat(self.lock_path)
-                got = (
-                    stat.S_ISREG(st_path.st_mode)
-                    and st_path.st_ino == st_fd.st_ino
-                    and st_path.st_dev == st_fd.st_dev
-                )
-            except OSError:
-                got = False
-            yield got
-        finally:
-            if fd >= 0:
-                os.close(fd)
+    def lock(self) -> AbstractContextManager[bool]:
+        return try_lock(self.lock_path, fcntl.LOCK_EX)
 
     def save(self, state: State) -> None:
         if posted := state.get("posted"):
@@ -343,8 +320,8 @@ class Root:
             state["posted"] = {
                 k: v for k, v in posted.items() if math.isfinite(v) and v >= cutoff
             }
-        ActiveSessions(self.state_root).add(str(self._path.parent))
-        atomic_write_json(self.state_path, state)
+        with ActiveSessions(self.state_root).hold(str(self._path.parent)):
+            atomic_write_json(self.state_path, state)
 
     def _read_raw_state(self) -> dict[str, Any]:
         try:

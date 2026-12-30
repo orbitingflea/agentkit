@@ -51,7 +51,7 @@ The hook checks `launches` and `when` before loading plugins or the agent launch
 
 Workers use `systemd-run --user` for an independent service; the `setsid` fallback stays in the caller's cgroup. Progress is saved before removing queued events once every plugin finishes or its skip is logged, decided by `agentkit-session-reader` (unreadable reader retries the batch). Sweep retries pending work and prunes stale files.
 
-`active/` in the state folder holds one empty file for each active session folder, with the name of that folder. A session is active when one of its helpers has queued events or state saved in the last six hours, or cannot be read. Sweep visits only these sessions. Once an hour, or when it cannot list `active/`, it visits every session instead, to prune stale files and to add sessions that `active/` lacks.[^sweep] To rebuild the index, remove only `active/.complete`; the next sweep then visits every folder.
+`active/` in the state folder holds one empty file for each active session folder, with the name of that folder. A session is active when one of its helpers has queued events or state saved in the last six hours, or cannot be read. Sweep visits only these sessions. Once an hour, or when it cannot list `active/`, it visits every session instead, to prune stale files and to add sessions that `active/` lacks.[^sweep] To rebuild the index, remove only `active/.all-sessions`; the next sweep then visits every folder.
 
 ## Recent helper sessions
 

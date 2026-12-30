@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from agentkit.helper import Talk, _cli, _config, _root
+from agentkit.helper import Talk, _active, _cli, _config, _root
 from agentkit.helper._active import ActiveSessions
 from agentkit.helper._root import Root, retire_session
 from agentkit.helper.talks import recent_resume_ids
@@ -19,7 +20,7 @@ WINDOW_S = 7200.0
 
 def _indexed(tree: Any) -> set[str]:
     names = {path.name for path in (tree.state_root / "active").iterdir()}
-    return names - {".complete"}
+    return names - {".all-sessions"}
 
 
 def _talk(resume_id: str, at: Any) -> dict[str, Any]:
@@ -131,18 +132,62 @@ def test_session_stays_indexed_while_one_helper_is_active(
     assert _indexed(tree) == {root.parent.name}
 
 
-def test_retire_keeps_session_of_running_worker(
-    tree: Any, clock: Any, saved: Any
+def test_retire_keeps_session_that_saves_state_for_a_new_helper(
+    tree: Any, clock: Any, saved: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = saved("s", {}, age=_config.ACTIVE_S + 60.0)
     session = str(root.parent)
     ActiveSessions(tree.state_root).add(session)
-    with Root(root).lock() as got:
-        assert got
+    new = root.parent / "new"
+    new.mkdir()
+    seen: list[set[str]] = []
+    real = _root.atomic_write_json
+
+    def retire_then_write(path: Path, payload: Any) -> None:
         retire_session(session, clock.now)
+        seen.append(_indexed(tree))
+        real(path, payload)
+
+    monkeypatch.setattr(_root, "atomic_write_json", retire_then_write)
+    Root(new).save(Root(new).load())
+    assert seen == [{root.parent.name}]
+
+
+def test_save_adds_session_again_when_retire_wins(
+    tree: Any, clock: Any, saved: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = saved("s", {}, age=_config.ACTIVE_S + 60.0)
+    index = ActiveSessions(tree.state_root)
+    real = _active.try_lock
+    raced: list[bool] = []
+
+    def discard_then_lock(path: Path, mode: int) -> Any:
+        if not raced:
+            raced.append(True)
+            with real(path, mode) as got:
+                assert got
+                index.discard(str(root.parent))
+                return nullcontext(False)
+        return real(path, mode)
+
+    monkeypatch.setattr(_active, "try_lock", discard_then_lock)
+    Root(root).save(Root(root).load())
     assert _indexed(tree) == {root.parent.name}
-    retire_session(session, clock.now)
-    assert _indexed(tree) == set()
+
+
+def test_index_of_the_older_format_is_rebuilt(
+    tree: Any, clock: Any, saved: Any, spawner: Any
+) -> None:
+    root = saved("s", {"talk": _talk("a", clock.now)})
+    index = tree.state_root / "active"
+    index.mkdir()
+    for name in (f"{root.parent.name}:light", ".complete"):
+        (index / name).touch()
+        os.utime(index / name, (clock.now, clock.now))
+    assert recent_resume_ids(clock.now - WINDOW_S, state_root=tree.state_root) == {"a"}
+    for _ in range(2):
+        _cli.sweep(tree.state_root)
+    assert _indexed(tree) == {root.parent.name}
 
 
 def test_retire_keeps_event_queued_before_discard(
