@@ -1,6 +1,9 @@
+use super::codex::newest_compaction_is_audio_eviction;
 use super::tools::{resolved_path, tool_call};
 use super::{EventKind, EventWithoutLaunch, InboxEvent, Parsed, SessionEvent};
-use crate::shapes::{string_or, Agent, Decision, HookEventName, JsonObject, RunnerPaths};
+use crate::shapes::{
+    or_logged, string_or, Agent, Decision, HookEventName, JsonObject, RunnerPaths,
+};
 use agentkit_hook_common::t3::try_current_dir_string;
 use serde_json::{json, Value};
 
@@ -76,8 +79,24 @@ pub(super) fn parse_claude_like(
         "SessionStart" => {
             let source = string_or(raw.get("source"), "");
             if source == "compact" {
+                let audio_eviction = agent == Agent::Codex
+                    && or_logged(
+                        paths,
+                        JsonObject::from_iter([
+                            ("agent".to_string(), json!("codex")),
+                            ("native_event".to_string(), json!(native_event)),
+                            ("session_id".to_string(), json!(session_id)),
+                        ]),
+                        "the Codex rollout could not be read",
+                        || newest_compaction_is_audio_eviction(transcript_path.as_deref()),
+                        false,
+                    );
                 return Ok(Parsed {
-                    events: vec![make_event(EventKind::PostCompact)],
+                    events: if audio_eviction {
+                        Vec::new()
+                    } else {
+                        vec![make_event(EventKind::PostCompact)]
+                    },
                     agy_cursor: None,
                     inbox: Some(make_inbox(None, false, false)),
                 });

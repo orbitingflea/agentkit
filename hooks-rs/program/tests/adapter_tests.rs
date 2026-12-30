@@ -70,9 +70,7 @@ fn codex_audio_eviction_fires_no_postcompact() {
             "command": ["/bin/sh", "-c", r#"printf '%s' '{"context":"restored"}'"#]
         }),
     );
-    let record = |kind: &str, payload: Value| {
-        json!({"timestamp": "2026-12-29T22:44:26.745Z", "type": kind, "payload": payload})
-    };
+    let record = |kind: &str, payload: Value| json!({"timestamp": "2026-12-29T22:44:26.745Z", "type": kind, "payload": payload});
     let compacted = |response_id: Value, history: &[&Value]| {
         record(
             "compacted",
@@ -101,7 +99,8 @@ fn codex_audio_eviction_fires_no_postcompact() {
         {"type": "input_audio", "audio_url": "A".repeat(200_000)}
     ]});
     let summary = json!({"type": "compaction", "encrypted_content": "summary"});
-    let call = json!({"type": "function_call", "name": "shell", "call_id": "c1", "arguments": "{}"});
+    let call =
+        json!({"type": "function_call", "name": "shell", "call_id": "c1", "arguments": "{}"});
     let output = json!({"type": "function_call_output", "call_id": "c1", "output": "ok"});
     let answer = json!({"type": "message", "role": "assistant", "content": []});
     let after = record("world_state", json!({"full": true}));
@@ -115,10 +114,25 @@ fn codex_audio_eviction_fires_no_postcompact() {
     let new_window = compacted(Value::Null, &[&clip]);
 
     assert!(restores(&[real.clone(), after.clone()]));
-    assert!(!restores(&[real.clone(), after.clone(), eviction.clone(), after.clone()]));
+    assert!(!restores(&[
+        real.clone(),
+        after.clone(),
+        eviction.clone(),
+        after.clone()
+    ]));
     assert!(!restores(&[answered, after.clone()]));
-    assert!(restores(&[eviction.clone(), after.clone(), real.clone(), after.clone()]));
-    assert!(restores(&[real, after.clone(), eviction_before_reply, after.clone()]));
+    assert!(restores(&[
+        eviction.clone(),
+        after.clone(),
+        real.clone(),
+        after.clone()
+    ]));
+    assert!(restores(&[
+        real,
+        after.clone(),
+        eviction_before_reply,
+        after.clone()
+    ]));
     assert!(restores(&[eviction, new_window, after.clone()]));
     assert!(restores(&[after]));
     let _ = fs::remove_dir_all(&root);

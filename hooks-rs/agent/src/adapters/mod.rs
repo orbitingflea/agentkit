@@ -1,5 +1,6 @@
 mod agy;
 mod claude_like;
+mod codex;
 mod tools;
 
 pub use agy::is_agy_compact_command;
