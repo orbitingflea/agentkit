@@ -9,21 +9,18 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from agentkit.helper._active import RESERVED, ActiveRoots, subdirs
+from agentkit.helper._active import RESERVED, ActiveSessions, helper_folders, subdirs
 from agentkit.helper._config import ACTIVE_S, FULL_SWEEP_S
 from agentkit.helper._fs import finite_nonneg, home, read_regular_text
 
 
-def _roots(state_root: Path, since: float) -> Iterator[Path | str]:
-    index = ActiveRoots(state_root)
-    if index.is_complete(time.time(), 2 * FULL_SWEEP_S):
-        roots = index.roots()
-        listed_at = time.time()
-        if since >= listed_at - ACTIVE_S:
-            yield from roots
-            return
-    for session in subdirs(state_root, RESERVED):
-        yield from subdirs(session)
+def _roots(state_root: Path, since: float) -> Iterator[str]:
+    sessions = ActiveSessions(state_root).sessions(time.time(), 2 * FULL_SWEEP_S)
+    listed_at = time.time()
+    if sessions is None or since < listed_at - ACTIVE_S:
+        sessions = subdirs(state_root, RESERVED)
+    for session in sessions:
+        yield from helper_folders(session)
 
 
 def _resume_ids(state: Any, since: float) -> Iterator[str]:

@@ -9,12 +9,17 @@ from typing import Any
 
 import pytest
 
-from agentkit.helper import _cli, _config, _root
-from agentkit.helper._active import ActiveRoots
-from agentkit.helper._root import Root
+from agentkit.helper import Talk, _cli, _config, _root
+from agentkit.helper._active import ActiveSessions
+from agentkit.helper._root import Root, retire_session
 from agentkit.helper.talks import recent_resume_ids
 
 WINDOW_S = 7200.0
+
+
+def _indexed(tree: Any) -> set[str]:
+    names = {path.name for path in (tree.state_root / "active").iterdir()}
+    return names - {".complete"}
 
 
 def _talk(resume_id: str, at: Any) -> dict[str, Any]:
@@ -88,59 +93,75 @@ def test_full_pass_finds_event_missing_from_index(
     _cli.sweep(tree.state_root)
     tree.enqueue("lost", "light", tree.event())
     root = tree.root_for("lost", "light")
-    ActiveRoots(tree.state_root).discard(root)
+    ActiveSessions(tree.state_root).discard(str(root.parent))
     assert _cli.sweep(tree.state_root) == []
     clock.advance(_config.FULL_SWEEP_S + 1)
     assert _cli.sweep(tree.state_root) == [root]
 
 
-def test_sweep_retires_idle_and_missing_roots(
+def test_sweep_retires_idle_and_missing_sessions(
     tree: Any, clock: Any, saved: Any, spawner: Any
 ) -> None:
-    index = ActiveRoots(tree.state_root)
-    root = saved("s", {})
-    gone = tree.root_for("gone", "light")
+    session = saved("s", {}).parent
+    gone = tree.root_for("gone", "light").parent
     _cli.sweep(tree.state_root)
-    index.add(gone)
-    assert set(index.roots()) == {root, gone}
+    ActiveSessions(tree.state_root).add(str(gone))
+    assert _indexed(tree) == {session.name, gone.name}
     clock.advance(60)
     _cli.sweep(tree.state_root)
-    assert index.roots() == [root]
+    assert _indexed(tree) == {session.name}
     clock.advance(_config.ACTIVE_S)
     _cli.sweep(tree.state_root)
     clock.advance(60)
     _cli.sweep(tree.state_root)
-    assert index.roots() == []
+    assert _indexed(tree) == set()
 
 
-def test_retire_keeps_root_of_running_worker(tree: Any, clock: Any, saved: Any) -> None:
-    index = ActiveRoots(tree.state_root)
+def test_session_stays_indexed_while_one_helper_is_active(
+    tree: Any, clock: Any, saved: Any, spawner: Any
+) -> None:
+    root = saved("s", {}, age=60.0)
+    idle = root.parent / "idle"
+    tree.write_state(idle, {})
+    old = clock.now - _config.ACTIVE_S - 60.0
+    os.utime(idle / "state.json", (old, old))
+    for _ in range(3):
+        _cli.sweep(tree.state_root)
+        clock.advance(60)
+    assert _indexed(tree) == {root.parent.name}
+
+
+def test_retire_keeps_session_of_running_worker(
+    tree: Any, clock: Any, saved: Any
+) -> None:
     root = saved("s", {}, age=_config.ACTIVE_S + 60.0)
-    index.add(root)
+    session = str(root.parent)
+    ActiveSessions(tree.state_root).add(session)
     with Root(root).lock() as got:
         assert got
-        Root(root).retire(clock.now)
-    assert index.roots() == [root]
+        retire_session(session, clock.now)
+    assert _indexed(tree) == {root.parent.name}
+    retire_session(session, clock.now)
+    assert _indexed(tree) == set()
 
 
 def test_retire_keeps_event_queued_before_discard(
     tree: Any, clock: Any, saved: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    index = ActiveRoots(tree.state_root)
-    root = saved("s", {}, age=_config.ACTIVE_S + 60.0)
-    index.add(root)
-    real = ActiveRoots.discard
+    session = str(saved("s", {}, age=_config.ACTIVE_S + 60.0).parent)
+    ActiveSessions(tree.state_root).add(session)
+    real = ActiveSessions.discard
 
-    def queue_then_discard(self: ActiveRoots, path: Path) -> None:
+    def queue_then_discard(self: ActiveSessions, path: str) -> None:
         tree.enqueue("s", "light", tree.event())
         real(self, path)
 
-    monkeypatch.setattr(ActiveRoots, "discard", queue_then_discard)
-    Root(root).retire(clock.now)
-    assert index.roots() == [root]
+    monkeypatch.setattr(ActiveSessions, "discard", queue_then_discard)
+    retire_session(session, clock.now)
+    assert _indexed(tree) == {Path(session).name}
 
 
-def test_save_indexes_root_before_state_is_visible(
+def test_save_indexes_session_before_state_is_visible(
     tree: Any, clock: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tree.root_for("s", "light")
@@ -149,7 +170,7 @@ def test_save_indexes_root_before_state_is_visible(
     real = _root.atomic_write_json
 
     def write(path: Path, payload: Any) -> None:
-        order.append(root in ActiveRoots(tree.state_root).roots())
+        order.append(root.parent.name in _indexed(tree))
         real(path, payload)
 
     monkeypatch.setattr(_root, "atomic_write_json", write)
@@ -210,16 +231,17 @@ def test_unlisted_session_leaves_index_incomplete(
     tree: Any, clock: Any, saved: Any, spawner: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     session = saved("s", {}).parent
-    real = _cli.subdirs
+    real = _cli.helper_folders
 
-    def fail(parent: Path | str, *args: Any) -> list[str]:
-        if Path(parent) == session:
-            raise PermissionError(parent)
-        return real(parent, *args)
+    def fail(path: str) -> list[str]:
+        if Path(path) == session:
+            raise PermissionError(path)
+        return real(path)
 
-    monkeypatch.setattr(_cli, "subdirs", fail)
+    monkeypatch.setattr(_cli, "helper_folders", fail)
     _cli.sweep(tree.state_root)
-    assert not ActiveRoots(tree.state_root).is_complete(clock.now, _config.FULL_SWEEP_S)
+    index = ActiveSessions(tree.state_root)
+    assert index.sessions(clock.now, _config.FULL_SWEEP_S) is None
 
 
 def test_index_is_invisible_to_a_scan_of_session_folders(
@@ -303,9 +325,9 @@ def test_sweep_and_reader_visit_every_folder_when_index_cannot_be_listed(
     index.chmod(0o300)
     try:
         assert _cli.sweep(tree.state_root) == [root]
-        assert recent_resume_ids(
-            clock.now - WINDOW_S, state_root=tree.state_root
-        ) == {"a"}
+        assert recent_resume_ids(clock.now - WINDOW_S, state_root=tree.state_root) == {
+            "a"
+        }
     finally:
         index.chmod(0o700)
 
@@ -316,7 +338,9 @@ def test_longest_folder_names_can_be_saved_and_indexed(
     root = tree.root_for("s" * 127, "h" * 255)
     root.mkdir(parents=True)
     _cli.sweep(tree.state_root)
-    Root(root).save({**Root(root).load(), "talk": _talk("a", clock.now)})
+    state = Root(root).load()
+    state["talk"] = Talk(fingerprint="f", resume_id="a", turns=1, at=clock.now)
+    Root(root).save(state)
     assert recent_resume_ids(clock.now - WINDOW_S, state_root=tree.state_root) == {"a"}
 
 

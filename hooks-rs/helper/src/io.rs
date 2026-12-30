@@ -77,19 +77,15 @@ where
     ))
 }
 
-/// Longest file name that Linux file systems accept, in bytes.
-pub(crate) const MAX_NAME_BYTES: usize = 255;
-
-/// Adds a helper folder to the index of folders that `agentkit helper sweep` visits.
-pub(crate) fn mark_active(state_home: &Path, entry: &str) -> io::Result<()> {
+/// Adds a session folder to the index of folders that `agentkit helper sweep` visits.
+pub(crate) fn mark_active(state_home: &Path, session: &str) -> io::Result<()> {
     let index = state_home.join("active");
     fs::create_dir_all(&index)?;
-    OpenOptions::new()
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(index.join(entry))
-        .map(drop)
+    open_regular(
+        index.join(session),
+        OpenOptions::new().append(true).create(true).mode(0o600),
+    )
+    .map(drop)
 }
 
 /// Enqueue raw event JSON into `queue_dir`, retrying once on `ENOENT` against concurrent prune.

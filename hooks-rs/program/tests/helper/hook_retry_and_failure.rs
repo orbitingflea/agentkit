@@ -3,7 +3,7 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::common::{queued, stop_event, wait_for_file, Home};
+use crate::common::{mkfifo, queued, stop_event, wait_for_file, Home};
 
 #[test]
 fn an_event_that_queues_nothing_wakes_a_kept_queue_only_after_the_retry_delay() {
@@ -113,9 +113,9 @@ helper = "light"
 }
 
 #[test]
-fn a_name_too_long_for_the_index_is_refused() {
+fn a_named_pipe_in_the_index_is_reported_and_keeps_the_event() {
     let home = Home::new(
-        "agentkit-helper-long-name",
+        "agentkit-helper-index-pipe",
         r#"
 [helper.light]
 launches = ["t3-thread"]
@@ -126,10 +126,17 @@ work_tokens = 100
 helper = "light"
 "#,
     );
-    let sid = "s".repeat(125);
-    let stderr = home.error(&stop_event(&sid));
-    assert!(stderr.contains("longer than 255 bytes"), "got: {stderr:?}");
-    assert!(!home.root(&sid, "light").exists());
+    let root = home.root("s", "light");
+    let index = home.state.join("agentkit-helper/active");
+    fs::create_dir_all(&index).unwrap();
+    mkfifo(&index.join(root.parent().unwrap().file_name().unwrap()));
+
+    let stderr = home.error(&stop_event("s"));
+    assert!(
+        stderr.contains(&format!("{} not marked active", root.display())),
+        "got: {stderr:?}"
+    );
+    assert_eq!(queued(&root), 1);
 }
 
 #[test]

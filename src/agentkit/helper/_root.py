@@ -10,12 +10,12 @@ import os
 import stat
 import time
 from collections.abc import Generator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
 from agentkit.helper import Checkpoint, HookEvent, Mark, PartialTurn, State, Talk
-from agentkit.helper._active import ActiveRoots
+from agentkit.helper._active import ActiveSessions, helper_folders
 from agentkit.helper._config import (
     ACTIVE_S,
     DEAD_PRUNE_S,
@@ -167,9 +167,9 @@ def _restore_missing_file(src: Path, dst: Path) -> None:
 class _Sweep:
     __slots__ = ("active", "archive", "dead", "queued", "remove")
 
-    def __init__(self) -> None:
+    def __init__(self, *, active: bool = False) -> None:
         self.queued = False
-        self.active = False
+        self.active = active
         self.archive = False
         self.remove: list[Path] = []
         self.dead: list[Path] = []
@@ -177,7 +177,8 @@ class _Sweep:
 
 def _inspect_path(
     path: Path | str, now: float, root_mtime: float | None = None
-) -> _Sweep | None:
+) -> _Sweep:
+    """Classify a helper folder. One that cannot be read is active and has nothing to clean."""
     result = _Sweep()
     keep = False
     state = queue = None
@@ -192,12 +193,15 @@ def _inspect_path(
         with os.scandir(path) as entries:
             for entry in entries:
                 name = entry.name
+                folder = entry.is_dir(follow_symlinks=False)
+                if name == "queue":
+                    if not folder:
+                        return _Sweep(active=True)
+                    queue = entry
+                    continue
+                keep |= folder
                 if name == "state.json":
                     state = entry
-                elif name == "queue":
-                    if not entry.is_dir(follow_symlinks=False):
-                        return None
-                    queue = entry
                 elif name in ("lock", ".lock", "worker.log"):
                     continue
                 elif name.endswith(".tmp"):
@@ -234,18 +238,38 @@ def _inspect_path(
                 root_mtime = os.lstat(path).st_mtime
             result.archive = now - root_mtime > IDLE_STATE_PRUNE_S
     except OSError:
-        return None
+        return _Sweep(active=True)
     return result
 
 
 def sweep_path(path: Path | str, now: float) -> tuple[bool, bool]:
     """Report pending work and activity. Only cleanup candidates need a locked second look."""
     found = _inspect_path(path, now)
-    if found is None:
-        return False, os.path.lexists(path)
     if found.archive or found.remove or found.dead:
         Root(path if isinstance(path, Path) else Path(path)).prune(now)
     return found.queued, found.active
+
+
+def _session_active(session: str, now: float) -> bool:
+    try:
+        folders = helper_folders(session)
+    except OSError:
+        return True
+    return any(_inspect_path(path, now).active for path in folders)
+
+
+def retire_session(session: str, now: float) -> None:
+    """Drop an idle session from the index. The last check catches an event queued meanwhile."""
+    index = ActiveSessions(Path(session).parent)
+    with ExitStack() as locks:
+        for path in helper_folders(session):
+            if not locks.enter_context(Root(Path(path)).lock()):
+                return
+        if _session_active(session, now):
+            return
+        index.discard(session)
+        if _session_active(session, now):
+            index.add(session)
 
 
 class Root:
@@ -319,7 +343,7 @@ class Root:
             state["posted"] = {
                 k: v for k, v in posted.items() if math.isfinite(v) and v >= cutoff
             }
-        ActiveRoots(self.state_root).add(self._path)
+        ActiveSessions(self.state_root).add(str(self._path.parent))
         atomic_write_json(self.state_path, state)
 
     def _read_raw_state(self) -> dict[str, Any]:
@@ -466,7 +490,7 @@ class Root:
             return None
         return state, files, evs
 
-    def _inspect(self, now: float, root_mtime: float | None = None) -> _Sweep | None:
+    def _inspect(self, now: float, root_mtime: float | None = None) -> _Sweep:
         return _inspect_path(self._path, now, root_mtime)
 
     def _restore_staging(self, staging: Path) -> None:
@@ -491,22 +515,6 @@ class Root:
             (staging / ".lock").unlink(missing_ok=True)
             os.rmdir(staging)
 
-    def _is_active(self, now: float) -> bool:
-        found = self._inspect(now)
-        return os.path.lexists(self._path) if found is None else found.active
-
-    def retire(self, now: float) -> None:
-        """Drop an idle root from the index. The last check catches an event queued meanwhile."""
-        index = ActiveRoots(self.state_root)
-        with self.lock() as got:
-            if not got and os.path.lexists(self._path):
-                return
-            if self._is_active(now):
-                return
-            index.discard(self._path)
-            if self._is_active(now):
-                index.add(self._path)
-
     def prune(self, now: float) -> None:
         if not math.isfinite(now):
             return
@@ -521,8 +529,6 @@ class Root:
             if not got:
                 return
             found = self._inspect(now, root_st.st_mtime)
-            if found is None:
-                return
             if not found.archive:
                 found.remove.extend(found.dead)
             for path in found.remove:
