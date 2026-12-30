@@ -162,6 +162,7 @@ def test_load_config_defaults_and_validation(tmp_path: Path) -> None:
         ({"token": "x"}, "secrets"),
         ({"t3code": {"base_url": "http://h", "token": "x"}}, "secrets"),
         ({"t3code": {"base_url": "http://h", "project_id": "p"}}, "unknown"),
+        ({"t3code": {"base_url": "http://h", "hidden": False}}, "unknown"),
         ({"t3code": {}}, "base_url"),
         ({"t3code": {"base_url": "http://h", "timeout": 0}}, "timeout"),
         ({"port": 70000}, "port"),

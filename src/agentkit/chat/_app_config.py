@@ -22,6 +22,7 @@ T3_SPAWN_KEYS = frozenset(
         "title_prefix",
         "timeout",
         "tags",
+        "hidden",
     }
 )
 AUTOTITLE_BASE_KEYS = frozenset(
@@ -125,6 +126,8 @@ def parse_t3code(
         raise TypeError(f"{where}.model_options must map names to strings or booleans")
     if "timeout" in value:
         check_seconds(value["timeout"], f"{where}.timeout", allow_zero=False)
+    if "hidden" in value and not isinstance(value["hidden"], bool):
+        raise TypeError(f"{where}.hidden must be a boolean")
     return dict(value)
 
 

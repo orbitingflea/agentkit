@@ -206,7 +206,10 @@ def test_cli_errors_and_no_secret_leak(
 
 @pytest.mark.parametrize(
     ("t3_overrides", "expected_mode"),
-    [({}, "approval-required"), ({"runtime_mode": "full-access"}, "full-access")],
+    [
+        ({}, "approval-required"),
+        ({"runtime_mode": "full-access", "hidden": False}, "full-access"),
+    ],
 )
 def test_cli_wires_core_router_bridge_watcher_and_adapter(
     tmp_path: Path,
@@ -262,6 +265,9 @@ def test_cli_wires_core_router_bridge_watcher_and_adapter(
     assert seen["watcher_states"] == ["entered", "closed"]
     assert seen["socket_live"] is True
     assert seen["runtime_kwargs"]["runtime_mode"] == expected_mode
+    assert seen["runtime_kwargs"].get("hidden") == (
+        False if "hidden" in t3_overrides else None
+    )
     expected_prompt = zulip_system_prompt(cfg["socket_path"])
     assert seen["runtime_kwargs"]["system_prompt"] == expected_prompt
     assert seen["router_kwargs"]["system_prompt"] == expected_prompt

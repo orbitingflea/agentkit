@@ -49,6 +49,7 @@ class T3Runtime:
         reply_hint: str = "",
         retry_delays: Sequence[float] = (1.0, 3.0, 6.0),
         tags: Sequence[str] = (),
+        hidden: bool = True,
         prompt_cache_cap: int = 4096,
     ) -> None:
         self._client = T3Client(
@@ -76,6 +77,9 @@ class T3Runtime:
             if any(unicodedata.category(ch) == "Cc" for ch in tag):
                 raise ValueError("tags must not contain control characters")
         self._tags = tuple(dict.fromkeys(stripped))
+        if not isinstance(hidden, bool):
+            raise TypeError("hidden must be a boolean")
+        self._hidden = hidden
         self._system_prompt = check_str(system_prompt, "system_prompt")
         self._reply_hint = check_str(reply_hint, "reply_hint")
         self._model_selection: dict[str, Any] = {
@@ -113,7 +117,7 @@ class T3Runtime:
         thread_id = str(uuid.uuid4())
         short_id = thread_id[:8]
         title = f"{self._title_prefix} {short_id}" if self._title_prefix else short_id
-        command = {
+        command: dict[str, Any] = {
             "type": "thread.create",
             "commandId": str(uuid.uuid4()),
             "threadId": thread_id,
@@ -127,6 +131,8 @@ class T3Runtime:
             "createdBy": "user",
             "creationSource": "web",
         }
+        if self._hidden:
+            command["hidden"] = True
         tag_commands = [
             {
                 "type": "thread.tag.set",

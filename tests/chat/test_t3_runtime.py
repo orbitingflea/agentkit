@@ -55,6 +55,7 @@ def test_core_turns_create_t3_thread_and_dispatch_and_return(
         "worktreePath": None,
         "createdBy": "user",
         "creationSource": "web",
+        "hidden": True,
     }
     dispatches = fake.commands("message.dispatch")
     assert [item["text"] for item in dispatches] == [
@@ -215,6 +216,14 @@ def test_invalid_t3_thread_triggers_core_cold_rebuild(
         assert router.session(old_id) is None
 
 
+def test_start_omits_hidden_when_disabled(fake: FakeT3) -> None:
+    thread_id = make_t3_runtime(fake, hidden=False).start("")
+
+    (create,) = fake.commands("thread.create")
+    assert create["threadId"] == thread_id
+    assert "hidden" not in create
+
+
 def test_start_tags_new_thread_on_create_connection(fake: FakeT3) -> None:
     thread_id = make_t3_runtime(fake, tags=(" alpha ", "beta", "alpha")).start("")
 
@@ -294,6 +303,9 @@ def test_start_keeps_created_thread_when_tagging_fails(
         ({"tags": ("a\nb",)}, ValueError),
         ({"tags": ("a\x00b",)}, ValueError),
         ({"tags": ("\u0085a",)}, ValueError),
+        ({"hidden": None}, TypeError),
+        ({"hidden": "true"}, TypeError),
+        ({"hidden": 1}, TypeError),
     ],
 )
 def test_runtime_rejects_invalid_config(
