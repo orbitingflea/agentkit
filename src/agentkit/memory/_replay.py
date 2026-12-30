@@ -1,4 +1,4 @@
-"""Deterministic 3-tier `PostCompact` replay planner."""
+"""Deterministic `PostCompact` replay planner."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 
 from agentkit._markdown import render
 from agentkit.memory._delivery import (
+    MIN_DELIVERY_GRADE,
     DeliveredItemMeta,
     DeliveryChunk,
     _chunk_units,
@@ -51,34 +52,28 @@ def plan_replay(
     snapshot: SelectorSnapshot,
     *,
     session_id: str,
-    injected: Mapping[str, Mapping[str, Any]],
     read_map: Mapping[str, Mapping[str, Any]],
+    unsent: Mapping[str, int],
     host_config: Path | None = None,
 ) -> ReplayPlan:
-    """Plan deterministic 3-tier `PostCompact` replay of the items that the session has seen."""
-    by_member_conflict = build_conflict_groups(snapshot.routing, snapshot.items)
+    """Plan the replay of the items in `read_map` and of `unsent` items with their grades.
 
-    meta_by_id: dict[str, tuple[int, int]] = {
-        iid: (
-            int(meta.get("grade", 2)),
-            int(meta.get("round", 0)),
-        )
-        for iid, meta in injected.items()
-    }
+    Conflict groups come first, then read items from the latest read, then unsent items
+    from the highest grade.
+    """
+    by_member_conflict = build_conflict_groups(snapshot.routing, snapshot.items)
 
     live_candidates: set[str] = set()
     read_seq_live: dict[str, int] = {}
-    live_meta: dict[str, tuple[int, int]] = {}
-    for cid in sorted(set(read_map) | set(meta_by_id), key=item_sort_key):
+    live_grade: dict[str, int] = {}
+    for cid in sorted(set(read_map) | set(unsent), key=item_sort_key):
         for tid in _resolve_live_targets(cid, snapshot, by_member_conflict):
             live_candidates.add(tid)
             if cid in read_map:
                 seq = int(read_map[cid].get("read_seq", 0))
                 read_seq_live[tid] = max(read_seq_live.get(tid, -1), seq)
-            if cid in meta_by_id:
-                cand = meta_by_id[cid]
-                if tid not in live_meta or cand > live_meta[tid]:
-                    live_meta[tid] = cand
+            if cid in unsent:
+                live_grade[tid] = max(live_grade.get(tid, 0), unsent[cid])
 
     tier1_groups: list[ConflictGroupSpec] = []
     seen_cg: set[str] = set()
@@ -100,11 +95,7 @@ def plan_replay(
             for t in live_candidates
             if t in snapshot.items and t not in conflict_members and t not in tier2_set
         ),
-        key=lambda t: (
-            -live_meta.get(t, (2, 0))[0],
-            -live_meta.get(t, (2, 0))[1],
-            item_sort_key(t),
-        ),
+        key=lambda t: (-live_grade[t], item_sort_key(t)),
     )
 
     all_units: list[_RankedUnit] = [
@@ -118,13 +109,13 @@ def plan_replay(
         )
         for idx, g in enumerate(tier1_groups)
     ]
-    for source_key, id_list in (("read", tier2_ids), ("unread", tier3_ids)):
+    for source_key, id_list in (("read", tier2_ids), ("unsent", tier3_ids)):
         for pos, tid in enumerate(id_list):
             it = snapshot.items[tid]
             all_units.append(
                 _RankedUnit(
                     canonical_id=tid,
-                    grade=live_meta.get(tid, (2, 0))[0],
+                    grade=live_grade.get(tid, MIN_DELIVERY_GRADE),
                     source_key=source_key,
                     source_rank=pos,
                     rendered=format_item_line(it),
@@ -141,9 +132,7 @@ def plan_replay(
     shown = all_units
     while not fits_hook_reply(_text(shown)):
         shown = shown[: len(shown) // 2]
-    replayed_items, replayed_conflicts = _extract_delivered(
-        shown, snapshot.items, grade_override=live_meta
-    )
+    replayed_items, replayed_conflicts = _extract_delivered(shown, snapshot.items)
     overflow = _chunk_units(
         all_units[len(shown) :],
         first_header=header,

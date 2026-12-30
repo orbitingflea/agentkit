@@ -162,7 +162,7 @@ def test_corruption_and_normalization_recovery_write_atomically(
     assert f_array.warnings
     assert len(writes) == 2
 
-    # 3. Valid JSON that is normalized on load (extra keys, clamped grade, formatting).
+    # 3. Valid JSON that is normalized on load (extra keys, formatting).
     snap_path.write_text(
         json.dumps(
             {
@@ -187,7 +187,7 @@ def test_corruption_and_normalization_recovery_write_atomically(
     assert "extra" not in normalized
     assert "seen_conflicts" not in normalized
     assert normalized["round"] == 0
-    assert normalized["injected"][0]["grade"] == 3
+    assert "grade" not in normalized["injected"][0]
     assert snap_path.read_bytes().endswith(b"\n")
 
     # Subsequent unchanged call skips write now that bytes are canonical.
@@ -253,12 +253,13 @@ def test_target_change_and_read_freshness_changes_write_atomically(
     assert len(writes) == 1
     assert target1 != target2
 
-    # Updated read writes once and pops S1 from read.
+    # Updated read writes once and clears the read hash of S1.
     _write(synced, S1, "Rule 1 v2.", "Body 1 v2.")
     f_upd = check_read_freshness(synced, None, session=session, state_dir=state)
     assert [e.id for e in f_upd.updated_read] == [S1]
     assert len(writes) == 2
-    assert S1 not in _load_session_state(_session_path(state, session)).read
+    read_after_upd = _load_session_state(_session_path(state, session)).read
+    assert read_after_upd[S1]["sha256"] == ""
 
     # Redirected read writes once and pops S2 from read and injected.
     p2.unlink()

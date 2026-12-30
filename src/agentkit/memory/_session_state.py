@@ -7,7 +7,6 @@ import datetime
 import errno
 import hashlib
 import json
-import math
 import os
 import shlex
 import stat
@@ -203,6 +202,7 @@ class SessionDelivery:
 @dataclass(slots=True)
 class _SessionState:
     injected: dict[str, dict[str, Any]] = field(default_factory=dict)
+    earlier: list[str] = field(default_factory=list)
     read: dict[str, dict[str, Any]] = field(default_factory=dict)
     read_seq: int = 0
     round: int = 0
@@ -210,6 +210,15 @@ class _SessionState:
     delivery: SessionDelivery | None = None
     target: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
+
+    def delivered(self) -> tuple[str, ...]:
+        """Return all items ever shown to or read by the session, the latest one last."""
+        ids = (
+            *self.earlier,
+            *_ordered_seq_ids(self.injected, "seq"),
+            *_ordered_seq_ids(self.read, "read_seq"),
+        )
+        return tuple(reversed(dict.fromkeys(reversed(ids))))
 
     def apply_post(self, post: PendingPost, target_round: int) -> None:
         """Mark the items and conflict groups of one confirmed post as injected."""
@@ -219,7 +228,6 @@ class _SessionState:
             self.injected[item_id] = {
                 "round": target_round,
                 "line_hash": item["line_hash"],
-                "grade": item["grade"],
                 "seq": known["seq"] if known else _next_injected_seq(self.injected),
             }
         for group_key, state_hash in post.seen_conflicts.items():
@@ -233,13 +241,13 @@ class _SessionState:
         replayed_items: Sequence[Any] = (),
         replayed_conflicts: Mapping[str, str] = {},
     ) -> None:
-        """Reset transient session state after `PostCompact` replay."""
+        """Keep only the replayed items as injected, and start a new read table."""
+        self.earlier = list(self.delivered())
         self.read.clear()
         self.injected = {
             m.id: {
                 "round": self.round,
                 "line_hash": m.line_hash,
-                "grade": m.grade,
                 "seq": idx,
             }
             for idx, m in enumerate(replayed_items, start=1)
@@ -248,16 +256,6 @@ class _SessionState:
             k: {"state_hash": h, "round": self.round}
             for k, h in replayed_conflicts.items()
         }
-
-
-def _clamp_grade(value: object) -> int:
-    if isinstance(value, bool):
-        return 2
-    if isinstance(value, int):
-        return max(1, min(3, value))
-    if isinstance(value, float) and math.isfinite(value):
-        return max(1, min(3, round(value)))
-    return 2
 
 
 def _parse_delivery(raw: Any) -> SessionDelivery | None:
@@ -326,11 +324,16 @@ def _load_session_snapshot(state_path: Path) -> tuple[_SessionState, bytes | Non
                 state.injected[item_id] = {
                     "round": nonneg_int(entry.get("round", 0)),
                     "line_hash": lh if isinstance(lh, str) else "",
-                    "grade": _clamp_grade(entry.get("grade")),
                     "seq": nonneg_int(entry.get("seq", idx)) or idx,
                 }
     else:
         state.warnings.append("ignored malformed 'injected' list in session snapshot")
+
+    earlier = data.get("earlier")
+    if isinstance(earlier, list):
+        state.earlier = [
+            iid for iid in earlier if isinstance(iid, str) and ITEM_ID_RE.match(iid)
+        ]
 
     state.round = nonneg_int(data.get("round", 0))
     state.read_seq = nonneg_int(data.get("read_seq", 0))
@@ -399,6 +402,8 @@ def _locked_session(state_dir: Path, session: str) -> Generator[_SessionState]:
             ],
             "read": state.read,
         }
+        if state.earlier:
+            payload["earlier"] = state.earlier
         if state.seen_conflicts:
             payload["seen_conflicts"] = state.seen_conflicts
         if state.delivery is not None:
@@ -424,6 +429,7 @@ def load_session_context(session: str, *, state_dir: Path) -> SessionContext:
         injected=_ordered_seq_ids(state.injected, "seq"),
         target=target,
         read=_ordered_seq_ids(state.read, "read_seq"),
+        delivered=state.delivered(),
     )
 
 

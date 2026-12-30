@@ -18,6 +18,7 @@ from agentkit.memory import (
     format_item,
     init_v3_pool,
     load_session_context,
+    read_item,
     replay_session,
 )
 from agentkit.memory._delivery import plan_delivery
@@ -183,8 +184,9 @@ def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:
     posts2[0].on_delivered()
     assert load_session_context("sess-rot", state_dir=state_dir).injected == (S1, L1)
 
+    read_item(synced, local, L1, session="sess-rot", state_dir=state_dir)
     replayed = replay_session(synced, local, session="sess-rot", state_dir=state_dir)
-    assert {m.id for m in replayed.replayed_items} == {S1, L1}
+    assert [m.id for m in replayed.replayed_items] == [L1]
 
     logs = _read_selector_log(state_dir)
     assert [r.get("unknown_ids") for r in logs] == [[S999], None, [], None]
@@ -338,6 +340,12 @@ def test_every_post_of_a_very_large_batch_is_recorded(tmp_path: Path) -> None:
     assert sorted(injected) == sorted(_delivered_ids(state_dir)) == sorted(ids)
 
 
+def _mark_read(state_dir: Path, ids: list[str]) -> None:
+    with _locked_session(state_dir, "sess-large") as st:
+        for seq, item_id in enumerate(ids, start=1):
+            st.read[item_id] = {"sha256": "", "read_seq": seq}
+
+
 def test_compaction_replays_unsent_posts_instead_of_sending_them(
     tmp_path: Path,
 ) -> None:
@@ -350,15 +358,18 @@ def test_compaction_replays_unsent_posts_instead_of_sending_them(
     replayed = replay_session(
         tmp_path / "synced", None, session="sess-large", state_dir=state_dir
     )
-    assert sorted(m.id for m in replayed.replayed_items) == ids
-    assert all(replayed.text.count(f"- {item_id} ") == 1 for item_id in ids)
+    unread = [item_id for item_id in ids if f"- {item_id} " in posts[0].text]
+    unsent = [item_id for item_id in ids if item_id not in unread]
+    assert unread and sorted(m.id for m in replayed.replayed_items) == unsent
+    assert all(replayed.text.count(f"- {item_id} ") == 1 for item_id in unsent)
     assert "Newest text" in replayed.text
     assert sorted(_delivered_ids(state_dir)) == ids
     assert requests(ctx) == ()
 
-    # The replay counts as delivery, so a new batch does not repeat the changed card.
+    # The replay counts as delivery, so a new batch sends only the cards that it dropped.
     grown = ctx._replace(events=(*ctx.events, {**ctx.events[0], "prompt": "More"}))
-    assert _handle_root(grown, reply) == ()
+    text = "\n".join(post.text for post in _handle_root(grown, reply))
+    assert [item_id for item_id in ids if f"- {item_id} " in text] == unread
 
 
 def test_replay_that_exceeds_one_hook_reply_sends_the_other_cards_as_posts(
@@ -367,6 +378,7 @@ def test_replay_that_exceeds_one_hook_reply_sends_the_other_cards_as_posts(
     ctx, reply, ids, state_dir = _large_batch(tmp_path, 90)
     for post in _handle_root(ctx, reply):
         post.on_delivered()
+    _mark_read(state_dir, ids)
     limit = 12_000
     monkeypatch.setattr("agentkit.memory._replay._MAX_HOOK_REPLY_BYTES", limit)
     replayed = replay_session(
@@ -394,6 +406,7 @@ def test_replay_while_a_batch_is_planned_loses_no_card(
     ctx, reply, ids, state_dir = _large_batch(tmp_path, 90)
     for post in _handle_root(ctx, reply):
         post.on_delivered()
+    _mark_read(state_dir, ids)
     monkeypatch.setattr("agentkit.memory._replay._MAX_HOOK_REPLY_BYTES", 12_000)
     texts: list[str] = []
 
@@ -439,8 +452,7 @@ def test_replay_preserves_unsent_posts_when_pool_is_unavailable(
 
     synced, local = tmp_path / "synced", tmp_path / "local"
     _write_item(local, L1, keywords="local", summary="Local rule")
-    with _locked_session(state_dir, "sess-large") as st:
-        st.injected[L1] = {"round": 0, "line_hash": "", "grade": 2, "seq": 1}
+    _mark_read(state_dir, [L1])
 
     synced.rename(tmp_path / "away")
     with pytest.raises(ValidationError, match="synced pool is unavailable"):

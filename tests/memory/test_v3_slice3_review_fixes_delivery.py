@@ -53,28 +53,20 @@ def test_i03_plan_replay_redirect_metadata_is_deterministic_and_takes_max(
     )
     snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
 
-    # Order A vs Order B: both must pick max((1, 2), (3, 1)) == (3, 1) -> s_tgt before s_mid.
-    meta_a = {
-        s_old1: {"grade": 1, "round": 2},
-        s_old2: {"grade": 3, "round": 1},
-        s_mid: {"grade": 2, "round": 5},
-    }
-    meta_b = {
-        s_old2: {"grade": 3, "round": 1},
-        s_old1: {"grade": 1, "round": 2},
-        s_mid: {"grade": 2, "round": 5},
-    }
+    # Order A vs Order B: both must pick max(1, 3) == 3 -> s_tgt before s_mid.
+    unsent_a = {s_old1: 1, s_old2: 3, s_mid: 2}
+    unsent_b = {s_old2: 3, s_old1: 1, s_mid: 2}
     p_a = plan_replay(
         snap,
         session_id="s-i03",
-        injected=meta_a,
         read_map={},
+        unsent=unsent_a,
     )
     p_b = plan_replay(
         snap,
         session_id="s-i03",
-        injected=meta_b,
         read_map={},
+        unsent=unsent_b,
     )
     assert [m.id for m in p_a.replayed_items] == [s_tgt, s_mid]
     assert [m.grade for m in p_a.replayed_items] == [3, 2]
@@ -118,7 +110,7 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
         snap_v2,
         session_id="sess-i16",
         session_round=1,
-        injected={s_read: {"round": 1, "line_hash": lh_v1, "grade": 2}},
+        injected={s_read: {"round": 1, "line_hash": lh_v1}},
         read_map=read_map,
         seen_conflicts={},
         turn_key="r2",
@@ -130,7 +122,7 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
         snap_v2,
         session_id="sess-i16",
         session_round=2,
-        injected={s_read: {"round": 2, "line_hash": lh_v2, "grade": 3}},
+        injected={s_read: {"round": 2, "line_hash": lh_v2}},
         read_map=read_map,
         seen_conflicts={},
         turn_key="r3",
@@ -193,8 +185,8 @@ def test_i14_orphaned_conflict_member_preserved_in_replay_and_delivery(
     rp = plan_replay(
         snap,
         session_id="sess-i14",
-        injected={s_orph: {"grade": 2, "round": 1}},
-        read_map={},
+        read_map={s_orph: {"sha256": rev_s, "read_seq": 1}},
+        unsent={},
     )
     assert "[CONFLICT" in rp.text
     assert "Orphaned synced claim" in rp.text

@@ -62,11 +62,7 @@ def _load_delivered_catalog_lines(
 ) -> tuple[tuple[str, ...], frozenset[str]]:
     if session is None:
         return (), frozenset()
-    ctx = load_session_context(session, state_dir=state_dir)
-    read_set = frozenset(ctx.read)
-    ordered_ids = tuple(
-        dict.fromkeys([*(i for i in ctx.injected if i not in read_set), *ctx.read])
-    )
+    ordered_ids = load_session_context(session, state_dir=state_dir).delivered
     if not ordered_ids:
         return (), frozenset()
     try:

@@ -18,7 +18,11 @@ from agentkit.memory._selector_format import (
     paginate_channel_requests,
     paginate_root_requests,
 )
-from agentkit.memory._selector_parse import parse_channel_reply, parse_root_reply
+from agentkit.memory._selector_parse import (
+    _clamp_grade,
+    parse_channel_reply,
+    parse_root_reply,
+)
 from agentkit.memory._selector_runtime import (
     _MAX_RUN_CACHE,
     SelectorRunState,
@@ -27,7 +31,6 @@ from agentkit.memory._selector_runtime import (
     cache_put,
 )
 from agentkit.memory._session_state import (
-    _clamp_grade,
     _load_session_state,
     _session_path,
 )

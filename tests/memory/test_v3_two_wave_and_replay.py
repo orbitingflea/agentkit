@@ -18,6 +18,8 @@ from agentkit.memory import (
     replay_session,
 )
 from agentkit.memory._session_state import (
+    PendingPost,
+    SessionDelivery,
     _load_session_state,
     _locked_session,
     _session_path,
@@ -213,13 +215,14 @@ def test_postcompact_replay_tiers_and_conflict_exclusion(
     tmp_path: Path,
 ) -> None:
     synced, state = tmp_path / "synced", tmp_path / "state"
-    c1, c2, r_old, r_new, u_hi, u_lo = (
+    c1, c2, r_old, r_new, u_hi, u_lo, ignored = (
         synced_id(1),
         synced_id(2),
         synced_id(3),
         synced_id(4),
         synced_id(5),
         synced_id(6),
+        synced_id(7),
     )
     _, rev_c1 = write_item(
         synced, c1, keywords="kc " * 25, summary="Conflict A " + "a" * 90
@@ -229,8 +232,9 @@ def test_postcompact_replay_tiers_and_conflict_exclusion(
     )
     write_item(synced, r_old, summary="Read earlier")
     write_item(synced, r_new, summary="Read most recent")
-    write_item(synced, u_hi, summary="Unread high grade")
-    write_item(synced, u_lo, summary="Unread low grade")
+    write_item(synced, u_hi, summary="Unsent high grade")
+    write_item(synced, u_lo, summary="Unsent low grade")
+    write_item(synced, ignored, summary="Shown but not read")
     id_a, id_b = canonical_conflict_pair(c1, c2)
     (synced / "v3" / "conflicts.json").write_text(
         format_conflicts_json(
@@ -244,9 +248,13 @@ def test_postcompact_replay_tiers_and_conflict_exclusion(
     )
 
     session = "sess-replay"
-    record_injected(state, session, [c1, r_old, r_new, u_lo, u_hi])
+    record_injected(state, session, [c1, r_old, r_new, ignored])
+    unsent = [
+        {"id": u_lo, "line_hash": "", "grade": 2},
+        {"id": u_hi, "line_hash": "", "grade": 3},
+    ]
     with _locked_session(state, session) as st:
-        st.injected[u_hi]["grade"] = 3
+        st.delivery = SessionDelivery("b", 1, {}, [PendingPost("k", "", unsent, {})])
     read_item(synced, None, c1, session=session, state_dir=state)
     read_item(synced, None, r_old, session=session, state_dir=state)
     read_item(synced, None, r_new, session=session, state_dir=state)

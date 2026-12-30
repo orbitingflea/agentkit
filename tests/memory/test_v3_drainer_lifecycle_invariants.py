@@ -503,8 +503,9 @@ def test_check_read_freshness_and_hook_trim_with_host_config_budget(
     rendered = format_read_freshness(trimmed, host_config=long_hc)
     assert len(trimmed.updated_read) < 4 and len(trimmed.updated_read) >= 1
     assert fits_hook_reply(rendered)
-    # Untrimmed remainder stays in state.read for the next check!
-    remaining = _load_session_state(_session_path(state, "sess-hc")).read
+    # Untrimmed remainder keeps its read hash for the next check!
+    read = _load_session_state(_session_path(state, "sess-hc")).read
+    remaining = [iid for iid in ids if read[iid]["sha256"]]
     assert len(remaining) == 4 - len(trimmed.updated_read)
 
     # 2. End-to-end hook dispatch passes host_config and never exceeds _MAX_HOOK_REPLY_BYTES.

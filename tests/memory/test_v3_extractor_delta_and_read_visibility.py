@@ -26,10 +26,12 @@ from agentkit.memory import (
     load_session_context,
     mint_repo_source,
     read_item,
+    replay_session,
 )
 from agentkit.memory._extract_io import (
     _load_delivered_catalog_lines,
 )
+from agentkit.memory._stats_signals import find_delivered_session_items
 from tests.memory._support import append_nocommit, host_config, write_transcript
 from tests.memory.conftest import record_injected
 
@@ -160,6 +162,30 @@ def test_proactively_read_items_visible_to_extractor_and_valid_for_revises(
     )
     assert ids_both == frozenset({injected_only_id, read_only_id})
     assert len(lines_both) == 2
+
+
+def test_extraction_after_a_compaction_still_sees_the_cards_that_the_replay_dropped(
+    tmp_path: Path,
+) -> None:
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    unread, read = (
+        _append_seed(synced, Pool.SYNCED, state, summary=f"Item {i}") for i in range(2)
+    )
+    record_injected(state, "sess-drop", [read, unread])
+    read_item(synced, None, read, session="sess-drop", state_dir=state)
+
+    for in_context in ((read,), ()):
+        replay_session(synced, None, session="sess-drop", state_dir=state)
+        ctx = load_session_context("sess-drop", state_dir=state)
+        assert ctx.injected == in_context
+    pairs = {("sess-drop", unread), ("sess-drop", read)}
+    assert find_delivered_session_items(state, pairs) == pairs
+    lines, ids = _load_delivered_catalog_lines(
+        StoreLayout(synced=synced), session="sess-drop", state_dir=state
+    )
+    assert [line.split()[1] for line in lines] == [unread, read]
+    assert ids == {unread, read}
 
 
 def test_delivered_catalog_dedups_orders_and_prioritizes_read_items_under_cap(

@@ -147,7 +147,7 @@ def test_agentkit_lifecycle_freshness_replay_and_stop(
 
     compact = _context(call("PostCompact"))
     assert f"- {S1} [new 2026-12-13]: test | Synced retries v2." in compact
-    assert f"- {L1} [new 2026-12-13]: test | Local tool." in compact
+    assert L1 not in compact
 
     assert _stop(env.paths, session, agent=agent, cwd=str(env.ws)) is None
     assert [q["transcripts"] for q in _pending(env.state)] == [
@@ -363,7 +363,7 @@ def test_cli_hook_agentkit_stdio_reads_host_toml(
         encoding="utf-8",
     )
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
-    record_injected(state, "cli-s1", [S1])
+    read_item(synced, None, S1, session="cli-s1", state_dir=state)
 
     event = {
         "event": "PostCompact",
