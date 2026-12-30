@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
+from fakes import claude_tool_call
 
 import agentkit.agent
 from agentkit.agent import (
@@ -163,7 +164,7 @@ def test_inline_mode_builtin_runner_uses_tool_free_sandbox_and_escalates_oversiz
             native_session_id=None,
             prompt=prompt,
             reply='{"choice": "clean", "reason": "ok"}',
-            transcript=b"",
+            transcript=claude_tool_call("read_file").encode(),
         )
         return CallResult(record=rec)
 

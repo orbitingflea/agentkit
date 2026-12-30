@@ -376,6 +376,7 @@ TOOL_SPECS: tuple[McpToolSpec, ...] = (
     ),
 )
 TOOL_NAMES: tuple[str, ...] = tuple(spec.name for spec in TOOL_SPECS)
+CONTENT_TOOL_NAMES = ("read_file", "search_text", "git_diff", "git_show")
 _SCHEMAS = {spec.name: spec.input_schema for spec in TOOL_SPECS}
 
 
