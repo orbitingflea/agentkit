@@ -1,4 +1,4 @@
-# Strict parsing of claude stream-json, codex NDJSON, and agy JSON/stream-json stdout.
+# Strict parsing of claude JSON, codex NDJSON, and agy JSON/stream-json stdout.
 
 from __future__ import annotations
 
@@ -104,21 +104,10 @@ def _claude_usage(data: Mapping[str, Any]) -> TokenUsage:
 
 
 def _parse_claude(text: str) -> ParsedOutput:
-    data: Mapping[str, Any] | None = None
-    for line in _split_ascii_lines(text):
-        if not line.strip():
-            continue
-        event = _json_object(line)
-        if event is None:
-            return ParsedOutput(
-                error_kind="invalid_output", error_message="claude: bad JSON event line"
-            )
-        if event.get("type") == "result":
-            data = event
+    data = _json_object(text)
     if data is None:
         return ParsedOutput(
-            error_kind="invalid_output",
-            error_message="claude output has no result event",
+            error_kind="invalid_output", error_message="claude: bad JSON"
         )
     sid, bad_sid = _session_id_field(data, "session_id")
     usage = _claude_usage(data)

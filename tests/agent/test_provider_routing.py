@@ -262,7 +262,7 @@ def test_eligible_sandbox_claude_call_routes_to_agy(
     assert info["claude_bwrap"] is None
     assert info["gemini_cred"] == "agy-sandbox-token"
     assert info["claude_cred_present"] is False
-    assert info["argv"][info["argv"].index("--output-format") + 1] == "stream-json"
+    assert info["argv"][info["argv"].index("--output-format") + 1] == "json"
     assert info["argv"][info["argv"].index("--model") + 1] == "claude-sonnet-5-5"
     assert info["argv"][info["argv"].index("--effort") + 1] == "medium"
 

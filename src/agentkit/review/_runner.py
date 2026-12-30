@@ -44,7 +44,6 @@ from agentkit.review import (
     SeatResult,
 )
 from agentkit.review._inspect import (
-    CONTENT_TOOL_NAMES,
     SERVER_NAME,
     TOOL_NAMES,
     server_launch,
@@ -213,14 +212,6 @@ def inspection_tools(
         allow_readonly_builtins=False,
     )
     return tools, extra_mounts
-
-
-def read_no_content(record: CallRecord) -> bool:
-    """Return whether an attempt with the review tools got no file content or diff."""
-    if record.tools_kind != "allowlist":
-        return False
-    reads = (f"{SERVER_NAME}/{name}" for name in CONTENT_TOOL_NAMES)
-    return not agentkit.agent.completed_mcp_tools(record.transcript or b"", reads)
 
 
 def _setup_failed_result(

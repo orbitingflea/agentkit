@@ -11,7 +11,6 @@ import pytest
 
 from agentkit.agent._platform import find_program, split_command
 from agentkit.agent._proc import ProcOutcome, run_process, spawn_process
-from agentkit.agent._sandbox_windows import _private_box_dir
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
 
@@ -85,17 +84,6 @@ def test_split_command_uses_windows_quoting() -> None:
         "--k",
         "v w",
     ]
-
-
-def test_private_box_with_paths_over_the_windows_limit_is_removed(
-    tmp_path: Path,
-) -> None:
-    with _private_box_dir(tmp_path) as box:
-        deep = "\\\\?\\" + os.path.join(box, "a" * 100, "b" * 100)
-        os.makedirs(deep)
-        with open(os.path.join(deep, "c" * 100), "wb"):
-            pass
-    assert not box.exists()
 
 
 def test_create_private_dir_blocks_inherited_permissions(tmp_path: Path) -> None:

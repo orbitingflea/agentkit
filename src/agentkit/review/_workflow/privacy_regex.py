@@ -94,7 +94,7 @@ def privacy_rules_digest(
     raw = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
     ).encode("ascii")
-    h = hashlib.sha256(b"agentkit-review-privacy-rules/5\n")
+    h = hashlib.sha256(b"agentkit-review-privacy-rules/4\n")
     h.update(raw)
     return h.hexdigest()
 

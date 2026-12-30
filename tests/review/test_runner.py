@@ -11,7 +11,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
-from fakes import claude_tool_call
 from fakes import write_exe as _write_exec
 from workspace_support import freeze_workspace
 
@@ -365,7 +364,6 @@ def test_review_and_privacy_seats_pass_short_lane_to_launch_hook_and_work_withou
         fake_bin / "claude",
         "#!/bin/sh\n"
         'prompt="$(cat)"\n'
-        f"printf '%s\\n' {shlex.quote(claude_tool_call('git_diff'))}\n"
         'case "$prompt" in\n'
         '  *"Report only problems"*) printf \'{"type":"result","subtype":"success","is_error":false,"result":"{\\\\"issues\\\\": []}"}\\n\' ;;\n'
         '  *) printf \'{"type":"result","subtype":"success","is_error":false,"result":"{\\\\"choice\\\\": \\\\"clean\\\\", \\\\"reason\\\\": \\\\"ok\\\\"}"}\\n\' ;;\n'
