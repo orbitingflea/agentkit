@@ -20,7 +20,6 @@ if _typing.TYPE_CHECKING:
         estimate_input_tokens,
         resolve_max_input_tokens,
     )
-    from agentkit.agent._mcp_calls import completed_mcp_tools
     from agentkit.agent._mounts import (
         DEFAULT_SANDBOX_CWD,
         build_mounts_map,
@@ -160,7 +159,6 @@ _EXPORTS: dict[str, str] = {
                 "resolve_max_input_tokens",
             ),
         ),
-        ("._mcp_calls", ("completed_mcp_tools",)),
         (
             "._mounts",
             ("DEFAULT_SANDBOX_CWD", "build_mounts_map", "validate_mounts"),
@@ -362,7 +360,6 @@ __all__ = [
     "auth_file_secrets",
     "build_mounts_map",
     "check_input_limit",
-    "completed_mcp_tools",
     "decode_jsonl_session_view",
     "decode_t3_session_view",
     "decode_transcript_bytes",

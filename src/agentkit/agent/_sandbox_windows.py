@@ -169,15 +169,6 @@ def _make_private_dir(path: Path) -> None:
     os.mkdir(path, 0o700)
 
 
-def _long_path(path: Path) -> str:
-    full = os.path.abspath(path)
-    if sys.platform != "win32" or full.startswith("\\\\?\\"):
-        return full
-    if full.startswith("\\\\"):
-        return "\\\\?\\UNC" + full[1:]
-    return "\\\\?\\" + full
-
-
 def _remove_tree(root: Path) -> None:
     def retry(func: Any, path: str, exc: BaseException) -> None:
         if isinstance(exc, FileNotFoundError):
@@ -189,9 +180,9 @@ def _remove_tree(root: Path) -> None:
         raise exc
 
     if sys.version_info >= (3, 12):
-        shutil.rmtree(_long_path(root), onexc=retry)
+        shutil.rmtree(root, onexc=retry)
     else:
-        shutil.rmtree(_long_path(root), onerror=lambda f, p, info: retry(f, p, info[1]))
+        shutil.rmtree(root, onerror=lambda f, p, info: retry(f, p, info[1]))
 
 
 @contextlib.contextmanager

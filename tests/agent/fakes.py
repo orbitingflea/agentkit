@@ -212,18 +212,6 @@ def write_exe(path: Path, body: str = NOOP_SH) -> Path:
     return path
 
 
-def claude_tool_call(name: str, *, is_error: bool = False) -> str:
-    """Return the Claude event lines of one call of the review tool ``name``."""
-    use = {"type": "tool_use", "id": "toolu_1", "name": f"mcp__review__{name}"}
-    result: dict[str, Any] = {"type": "tool_result", "tool_use_id": "toolu_1"}
-    if is_error:
-        result["is_error"] = True
-    return "\n".join(
-        json.dumps({"type": kind, "message": {"role": kind, "content": [block]}})
-        for kind, block in (("assistant", use), ("user", result))
-    )
-
-
 def write_text(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

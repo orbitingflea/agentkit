@@ -233,7 +233,7 @@ def test_shared_argv_parity_and_mode_differences(tmp_path: Path) -> None:
     a_sb = builtin_argv("agy", "/bin/agy", "m", "low")
     assert a_sec == ()
     assert a_host[a_host.index("--output-format") + 1] == "stream-json"
-    assert a_sb[a_sb.index("--output-format") + 1] == "stream-json"
+    assert a_sb[a_sb.index("--output-format") + 1] == "json"
 
     with pytest.raises(InvalidResumeError):
         _build_argv(

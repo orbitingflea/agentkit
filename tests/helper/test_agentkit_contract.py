@@ -258,7 +258,7 @@ def test_open_session_uses_short_lane_and_run_once_uses_call_lane(
     cli.write_text(
         f"#!{sys.executable}\n"
         "import json\n"
-        "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, "
+        "print(json.dumps({'subtype': 'success', 'is_error': False, "
         "'session_id': 's-1', 'result': 'ok'}))\n",
         encoding="utf-8",
     )
