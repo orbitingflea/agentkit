@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from agentkit.helper import _cli
+from agentkit.helper._active import ActiveRoots
 from tests.helper._support import helper_conf
 
 _UNSET: Any = object()
@@ -109,6 +110,7 @@ class FakeTree:
         q.mkdir(parents=True, exist_ok=True)
         path = q / name
         path.write_text(raw, "utf-8")
+        ActiveRoots(self.state_root).add(q.parent)
         return path
 
     @staticmethod

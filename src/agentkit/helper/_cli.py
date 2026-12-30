@@ -10,11 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from agentkit.helper import Config
-from agentkit.helper._config import forward_env_names, max_concurrency
+from agentkit.helper._active import RESERVED, ActiveRoots, subdirs
+from agentkit.helper._config import (
+    FULL_SWEEP_S,
+    forward_env_names,
+    max_concurrency,
+)
 from agentkit.helper._fs import home, open_regular
 from agentkit.helper._root import Root, sweep_path
-
-_SKIP_SESSIONS = frozenset(("archive", "slots", "empty"))
 
 _UNIT = ["--user", "--no-block", "--collect", "--quiet", "--working-directory=/"]
 _XDG = ("XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME")
@@ -101,18 +104,6 @@ def run(root: Path, conf: Config) -> None:
         before = after
 
 
-def _subdirs(parent: Path | str, skip: frozenset[str] = frozenset()) -> list[str]:
-    try:
-        with os.scandir(parent) as entries:
-            return sorted(
-                e.path
-                for e in entries
-                if e.name not in skip and e.is_dir(follow_symlinks=False)
-            )
-    except FileNotFoundError:
-        return []
-
-
 def sweep(
     state_root: Path | None = None,
     *,
@@ -123,27 +114,48 @@ def sweep(
     now = time.time()
     extra = tuple(extra_env)
     spawned: list[Path] = []
-    for session in _subdirs(base, _SKIP_SESSIONS):
-        try:
-            paths = _subdirs(session)
-        except OSError:
-            log.exception("cannot inspect session %s", session)
-            continue
-        for path in paths:
-            if not sweep_path(path, now):
-                continue
-            root = Path(path)
-            r = Root(root)
+    index = ActiveRoots(base)
+    full = not index.is_complete(now, FULL_SWEEP_S)
+    indexed = full
+    paths: list[Path | str] = []
+    if full:
+        for session in subdirs(base, RESERVED):
             try:
-                if r.retry_at() > now:
-                    continue
-                with r.lock() as got:
-                    pass
-                if got:
-                    spawn(root, extra_env=extra)
-                    spawned.append(root)
-            except Exception:
-                log.exception("sweep spawn failed for %s", root)
+                paths += subdirs(session)
+            except OSError:
+                log.exception("cannot inspect session %s", session)
+                indexed = False
+    else:
+        paths += index.roots()
+    for path in paths:
+        queued, active = sweep_path(path, now)
+        root = Path(path)
+        try:
+            if full and active:
+                index.add(root)
+            elif not full and not active:
+                Root(root).retire(now)
+        except OSError:
+            log.exception("cannot index %s", root)
+            indexed = False
+        if not queued:
+            continue
+        r = Root(root)
+        try:
+            if r.retry_at() > now:
+                continue
+            with r.lock() as got:
+                pass
+            if got:
+                spawn(root, extra_env=extra)
+                spawned.append(root)
+        except Exception:
+            log.exception("sweep spawn failed for %s", root)
+    if indexed:
+        try:
+            index.set_complete(now)
+        except OSError:
+            log.exception("cannot complete the index in %s", base)
     return spawned
 
 

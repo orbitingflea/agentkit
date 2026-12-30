@@ -15,6 +15,7 @@ use agentkit_hook_common::modules::load_disabled_modules;
 use agentkit_hook_common::t3::{decode_t3_target, js_trim, T3_TOKEN_PREFIX};
 use serde_json::{Map, Value};
 
+use io::{mark_active, MAX_NAME_BYTES};
 pub use io::{atomic_write_bytes, enqueue_bytes, try_probe_lock};
 use spawn::spawn_workers;
 pub use state::{due, load_state, HelperState};
@@ -190,6 +191,13 @@ pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
         let Some(h_cfg) = h_val.as_table() else {
             continue;
         };
+        let entry = format!("{bucket}:{h_name}");
+        if entry.len() > MAX_NAME_BYTES {
+            lost.push(format!(
+                "event not queued: {entry} is longer than {MAX_NAME_BYTES} bytes"
+            ));
+            continue;
+        }
         let root = state_home.join(&bucket).join(h_name);
         let now = now_epoch_secs();
         let st = load_state(&root, now);
@@ -197,6 +205,8 @@ pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
         if due(h_cfg, ev_map, &st, transcript_sz, now) {
             if let Err(err) = enqueue_bytes(&q, raw.as_bytes()) {
                 lost.push(format!("event not queued in {}: {err}", q.display()));
+            } else if let Err(err) = mark_active(&state_home, &entry) {
+                lost.push(format!("{} not marked active: {err}", root.display()));
             }
         }
         if h_cfg.contains_key("work_tokens") {

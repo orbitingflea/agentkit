@@ -2,6 +2,8 @@ use std::fs::{self, OpenOptions};
 use std::os::unix::io::AsRawFd;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use agentkit_hook_common::files::hex_encode;
+
 use crate::common::{queued, stop_event, wait_for_file, Home};
 
 #[test]
@@ -47,6 +49,11 @@ helper = "light"
     home.run(&due, &[("AGENTKIT_HELPER_BIN", "")]);
     let root = home.root("sess-run", "light");
     assert_eq!(queued(&root), 1);
+    let marks: Vec<_> = fs::read_dir(home.state.join("agentkit-helper/active"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(marks, [format!("{}:light", hex_encode(b"sess-run"))]);
     let logged = wait_for_file(&spawn_log, |s| !s.trim().is_empty());
     assert!(
         logged.contains(&format!("helper run {}", root.display())),
