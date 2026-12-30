@@ -19,6 +19,9 @@ sources:
   - id: inspect
     resource: "../src/agentkit/review/_inspect.py"
     title: "Read-only review tools"
+  - id: seats
+    resource: "../src/agentkit/review/_workflow/seats.py"
+    title: "Reviewer attempts and retries"
   - id: sandbox
     resource: "../src/agentkit/agent/_sandbox.py"
     title: "Sandbox and secret masking"
@@ -80,6 +83,8 @@ choices = [
 Install `agentkit` from the repository root with `pip install .`. Put each configured CLI runner (`claude`, `codex`, or `agy`) on the host `PATH`. If the one on `PATH` is a wrapper script, [name the real program](agent.md#linux-cli-and-sandbox-constraints-agy-codex-bwrap). Log in once interactively on the host so its login file exists. Built-in runners also need `git` in a system folder such as `/usr/bin`, and [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`). `agentkit review pr` also requires an authenticated GitHub CLI (`gh`) on `PATH`. `agentkit review` runs each built-in runner through `agentkit`'s empty-root `bwrap` sandbox with a throwaway `$HOME` directory. The sandbox clears the inherited environment, then sets the host `PATH`, a `HOME` that points at the throwaway home, locale, a few fixed git variables, a few runner-specific variables, and the variables in `pass_env` and `secret_env`. Code mounts stay read-only.
 
 Every built-in runner gets the same read-only tools[^inspect] and no shell, which keeps reviewers from running tests or copying the repository. This tool list is a [mistake guard](guardrails.md), and `bwrap` is the security boundary. The tools read files, list folders, match paths, search text with `rg`, and run `git diff`, `git show`, `git log` and `git status`. They open only the files under review and the attachments. `codex` and `agy` also keep [a few tools of their own](agent.md#limits-of-the-tool-allowlist), none of which runs shell commands. Custom runners choose their own tools.
+
+A built-in reviewer that has these tools must read a file or get a non-empty diff in at least one call. Lists of names and search results do not count. Otherwise its reply is discarded, whatever it says, and the attempt is retried. If no attempt reads anything, the step fails: a privacy check or recheck then blocks without a verdict, and the recheck can run again.[^seats]
 
 Example `~/.config/agentkit-review/host.toml`:
 
@@ -300,6 +305,7 @@ Check the content of a large asset before you upload it, because the proxy does 
 [^review-md]: REVIEW.md loader
 [^proc]: Runner process and memory cap
 [^inspect]: Read-only review tools
+[^seats]: Reviewer attempts and retries
 [^sandbox]: Sandbox and secret masking
 [^gitleaks]: gitleaks pre-scan
 [^proxy]: GitHub write proxy

@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
+from fakes import claude_tool_call
 
 import agentkit.agent
 from agentkit.agent import (
@@ -163,7 +164,7 @@ def test_inline_mode_builtin_runner_uses_tool_free_sandbox_and_escalates_oversiz
             native_session_id=None,
             prompt=prompt,
             reply='{"choice": "clean", "reason": "ok"}',
-            transcript=b"",
+            transcript=claude_tool_call("read_file").encode(),
         )
         return CallResult(record=rec)
 
@@ -285,7 +286,7 @@ def test_every_sandbox_run_mounts_untruncated_commits(
     assert "/commits.txt" in seen[-1].prompt
 
 
-def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> None:
+def test_privacy_rules_digest_pins_sandbox_v5_and_separates_inline() -> None:
     spec = ClassifierSpec(
         name="privacy-check",
         question="Q",
@@ -296,7 +297,7 @@ def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> N
     sandbox_digest = privacy_rules_digest(
         spec, secrets_only=False, classifiers=((seat,),), mode="sandbox"
     )
-    legacy_sandbox_payload = json.dumps(
+    sandbox_payload = json.dumps(
         {
             "choices": [["clean", "ok"], ["leak", "no"]],
             "classifiers": [["s", "fake", "m", "high"]],
@@ -314,7 +315,7 @@ def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> N
         ensure_ascii=True,
     ).encode("ascii")
     expected_sandbox = hashlib.sha256(
-        b"agentkit-review-privacy-rules/4\n" + legacy_sandbox_payload
+        b"agentkit-review-privacy-rules/5\n" + sandbox_payload
     ).hexdigest()
     assert sandbox_digest == expected_sandbox
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import claude_tool_call
 
 import agentkit.agent
 import agentkit.review._workspace.frozen as frozen_mod
@@ -76,7 +77,7 @@ def _fake_call_result(
             native_session_id=None,
             prompt=prompt,
             reply=reply,
-            transcript=b"",
+            transcript=claude_tool_call("read_file").encode(),
         )
     )
 

@@ -45,6 +45,14 @@ def test_claude_success_usage_and_context() -> None:
     assert parsed.usage == TokenUsage(2, 100, 30, 4, 71)
 
 
+def test_claude_reply_comes_from_the_result_event() -> None:
+    before = b'{"type":"system","subtype":"init"}\n{"type":"assistant"}\n'
+    parsed = parse_output("claude", before + _claude() + b"\n")
+    assert parsed.reply == "hi" and parsed.error_kind is None
+    for stdout in (before, b"", _claude() + b"\nnot json"):
+        assert parse_output("claude", stdout).error_kind == "invalid_output"
+
+
 def test_claude_context_from_single_turn_or_unknown() -> None:
     usage = {k: v for k, v in CLAUDE_USAGE.items() if k != "iterations"}
     single = parse_output("claude", _claude(usage=usage, num_turns=1))
@@ -202,11 +210,14 @@ def test_agy_failures(fields: dict[str, Any], kind: str, message: str) -> None:
 
 def test_lone_surrogates_are_replaced() -> None:
     parsed = parse_output(
-        "claude", b'{"subtype":"success","is_error":false,"result":"a\\ud800"}'
+        "claude",
+        b'{"type":"result","subtype":"success","is_error":false,"result":"a\\ud800"}',
     )
     assert parsed.reply == "a?"
     parsed.reply.encode("utf-8")
-    bad_utf8 = b'{"subtype":"success","is_error":false,"result":"hi\xff"}'
+    bad_utf8 = (
+        b'{"type":"result","subtype":"success","is_error":false,"result":"hi\xff"}'
+    )
     assert parse_output("claude", bad_utf8).error_kind == "invalid_output"
 
 

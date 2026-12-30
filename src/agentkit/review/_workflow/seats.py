@@ -21,10 +21,11 @@ from agentkit.review import (
 from agentkit.review._config import HostConfig
 from agentkit.review._runner import (
     check_prompt_size,
+    read_no_content,
     run_attempt,
     runner_mounts_workspace,
 )
-from agentkit.review._workflow.prompts import _with_retry_feedback
+from agentkit.review._workflow.prompts import _commits_truncated, _with_retry_feedback
 from agentkit.review._workspace import FrozenWorkspace, StageBusy
 
 # A retry cannot fix these: missing CLI or login, bad model or option, no bwrap, oversized input.
@@ -147,6 +148,8 @@ class SeatRunner:
         seat: SeatProfile,
         base_prompt: str,
         parser: Callable[[str], _T],
+        *,
+        must_read: bool,
     ) -> SeatReport[_T]:
         waits = self.host.retry_waits_seconds
         total_attempts = 1 + len(waits)
@@ -193,7 +196,16 @@ class SeatRunner:
             outcome: Ok[_T] | None = None
             ledger_rec = rec
 
-            if rec.ok and rec.reply is not None and rec.reply.strip():
+            if rec.ok and must_read and read_no_content(rec):
+                last_reply = None
+                last_error = "input_unread: no review tool returned file content"
+                ledger_rec = replace(
+                    rec,
+                    status="error",
+                    error_kind="invalid_output",
+                    error_message=last_error,
+                )
+            elif rec.ok and rec.reply is not None and rec.reply.strip():
                 try:
                     outcome = Ok(parser(rec.reply))
                 except (TypeError, ValueError) as exc:
@@ -263,10 +275,12 @@ class SeatRunner:
         chain: Sequence[SeatProfile],
         base_prompt: str,
         parser: Callable[[str], _T],
+        *,
+        must_read: bool,
     ) -> list[SeatReport[_T]]:
         reports: list[SeatReport[_T]] = []
         for seat in chain:
-            rep = self._ask_one(stage, seat, base_prompt, parser)
+            rep = self._ask_one(stage, seat, base_prompt, parser, must_read=must_read)
             reports.append(rep)
             if isinstance(rep.outcome, Ok) or self._cancel.is_set():
                 break
@@ -279,7 +293,10 @@ class SeatRunner:
         prompt: str,
         parser: Callable[[str], _T],
     ) -> list[list[SeatReport[_T]]]:
-        """Run all seat chains in parallel and merge immutable SeatReports in slot order."""
+        """Run all seat chains in parallel and merge immutable SeatReports in slot order.
+
+        A built-in seat counts only if it read some of the change.
+        """
         if (err := self._check_stage_prompt(prompt)) is not None:
             return [[SeatReport(chain[0], Failed(err), (), ())] for chain in seats]
 
@@ -292,8 +309,15 @@ class SeatRunner:
             self._pool = ThreadPoolExecutor(
                 max_workers=max(1, self.host.limits.max_parallel)
             )
+        must_read = not self.tool_free and bool(
+            self.ws.changed_paths
+            or self.ws.inspected_attachments
+            or _commits_truncated(self.ws.commits)
+        )
         futs: list[Future[list[SeatReport[_T]]]] = [
-            self._pool.submit(self._ask_chain, stage, chain, prompt, parser)
+            self._pool.submit(
+                self._ask_chain, stage, chain, prompt, parser, must_read=must_read
+            )
             for chain in seats
         ]
         slot_reports: list[list[SeatReport[_T]]] = []
@@ -315,6 +339,6 @@ class SeatRunner:
             return [SeatReport(seat, Failed(err), (), ()) for seat in seats]
 
         self._started = True
-        reports = self._ask_chain(stage, seats, prompt, parser)
+        reports = self._ask_chain(stage, seats, prompt, parser, must_read=False)
         self._record_reports(reports)
         return reports

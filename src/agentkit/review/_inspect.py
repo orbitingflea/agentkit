@@ -38,6 +38,7 @@ PAGE_BYTES = 9_000
 _CHUNK_BYTES = 65_536
 _BINARY_PROBE_BYTES = 8_192
 _ERROR_BYTES = 4_000
+_NO_OUTPUT = "(no output)"
 
 _STR = {"type": "string"}
 _BOOL = {"type": "boolean"}
@@ -65,7 +66,7 @@ def _page(chunks: Iterable[bytes], cursor: int) -> str:
         if len(buf) > PAGE_BYTES:
             break
     if len(buf) <= PAGE_BYTES:
-        return buf.decode("utf-8", "replace") or "(no output)"
+        return buf.decode("utf-8", "replace") or _NO_OUTPUT
     cut = buf.rfind(b"\n", 0, PAGE_BYTES) + 1
     if not cut:
         # Step back to the start of a UTF-8 character, which is at most 4 bytes long.
@@ -171,7 +172,7 @@ class Inspector:
             errors.seek(0)
             detail = errors.read(_ERROR_BYTES).decode("utf-8", "replace").strip()
         # Keep partial results: rg also fails when only some files are unreadable.
-        partial = "" if text == "(no output)" else f"{text}\n"
+        partial = "" if text == _NO_OUTPUT else f"{text}\n"
         raise _ToolError(f"{partial}{detail or f'exit status {proc.returncode}'}")
 
     def _rg(self, args: list[str], path: str, glob: str | None, cursor: int) -> str:
@@ -207,6 +208,20 @@ class Inspector:
                 raise _ToolError(f"not a revision: {rev}")
             argv.append(rev)
         return self._run([*argv, "--", *paths], cursor, cwd=self.code)
+
+    def _patch(
+        self,
+        command: str,
+        options: list[str],
+        cursor: int,
+        *,
+        revs: Iterable[str | None],
+        paths: Iterable[str],
+    ) -> str:
+        text = self._git(command, options, cursor, revs=revs, paths=paths)
+        if text == _NO_OUTPUT:
+            raise _ToolError("no changes found")
+        return text
 
     def read_file(
         self,
@@ -268,10 +283,10 @@ class Inspector:
         # --unified would add the patch to the summary.
         options += ["--stat"] if stat else [f"--unified={context_lines}"]
         options += ["--cached"] if target is None else []
-        return self._git("diff", options, cursor, revs=(base, target), paths=paths)
+        return self._patch("diff", options, cursor, revs=(base, target), paths=paths)
 
     def git_show(self, object: str, paths: Iterable[str] = (), cursor: int = 0) -> str:
-        return self._git("show", _PATCH_OPTIONS, cursor, revs=(object,), paths=paths)
+        return self._patch("show", _PATCH_OPTIONS, cursor, revs=(object,), paths=paths)
 
     def git_log(
         self,
@@ -376,6 +391,7 @@ TOOL_SPECS: tuple[McpToolSpec, ...] = (
     ),
 )
 TOOL_NAMES: tuple[str, ...] = tuple(spec.name for spec in TOOL_SPECS)
+CONTENT_TOOL_NAMES = ("read_file", "git_diff", "git_show")
 _SCHEMAS = {spec.name: spec.input_schema for spec in TOOL_SPECS}
 
 

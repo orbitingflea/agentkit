@@ -29,6 +29,7 @@ def _cli_reply(runner: str, sid: str, reply: str) -> bytes:
     if runner == "claude":
         rows: list[dict[str, Any]] = [
             {
+                "type": "result",
                 "subtype": "success",
                 "is_error": False,
                 "session_id": sid,

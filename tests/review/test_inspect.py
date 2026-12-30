@@ -84,6 +84,8 @@ def test_git_tools_show_the_staged_change_and_the_base(inspector: Inspector) -> 
     assert "-x = 1\n+x = 2\n" in diff and "+needle one\n" in diff
     assert "needle" not in _ok(inspector, "git_diff", paths=["src/a.py"])
     assert _ok(inspector, "git_show", object="HEAD:src/a.py") == "x = 1\n"
+    for name, args in (("git_diff", {}), ("git_show", {"object": "HEAD"})):
+        assert _error(inspector, name, paths=["absent"], **args) == "no changes found"
     assert "base" in _ok(inspector, "git_log", max_count=1)
     assert "M  src/a.py\n" in _ok(inspector, "git_status")
     summary = _ok(inspector, "git_diff", stat=True)
