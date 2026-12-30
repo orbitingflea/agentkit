@@ -61,6 +61,7 @@ _SAFE_CONFIG: tuple[str, ...] = tuple(
     for arg in ("-c", kv)
 )
 COMMIT_HEX = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+_GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 _REPO_OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _REPO_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _GITHUB_REMOTE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -77,6 +78,13 @@ _GITHUB_REMOTE_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
 )
+
+
+def parse_github_owner(raw: str) -> str:
+    """Validate and lowercase a GitHub account or organization login."""
+    if "\0" in raw or "--" in raw or not _GITHUB_OWNER_RE.fullmatch(raw):
+        raise ValueError(f"expected GitHub owner login: {raw!r}")
+    return raw.lower()
 
 
 def parse_repo_slug(raw: str) -> str:
