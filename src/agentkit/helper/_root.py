@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from agentkit.helper import Checkpoint, HookEvent, Mark, PartialTurn, State, Talk
+from agentkit.helper._active import ActiveRoots
 from agentkit.helper._config import (
+    ACTIVE_S,
     DEAD_PRUNE_S,
     IDLE_STATE_PRUNE_S,
     MAX_TRIES,
@@ -163,10 +165,11 @@ def _restore_missing_file(src: Path, dst: Path) -> None:
 
 
 class _Sweep:
-    __slots__ = ("archive", "dead", "queued", "remove")
+    __slots__ = ("active", "archive", "dead", "queued", "remove")
 
     def __init__(self) -> None:
         self.queued = False
+        self.active = False
         self.archive = False
         self.remove: list[Path] = []
         self.dead: list[Path] = []
@@ -195,7 +198,7 @@ def _inspect_path(
                     if not entry.is_dir(follow_symlinks=False):
                         return None
                     queue = entry
-                elif name in ("lock", "worker.log"):
+                elif name in ("lock", ".lock", "worker.log"):
                     continue
                 elif name.endswith(".tmp"):
                     if expired(entry, TMP_PRUNE_S):
@@ -222,10 +225,12 @@ def _inspect_path(
                             keep = True
                     else:
                         keep = True
+        result.active = result.queued
+        if state:
+            root_mtime = state.stat(follow_symlinks=False).st_mtime
+            result.active |= now - root_mtime <= ACTIVE_S
         if not result.queued and not keep:
-            if state:
-                root_mtime = state.stat(follow_symlinks=False).st_mtime
-            elif root_mtime is None:
+            if root_mtime is None:
                 root_mtime = os.lstat(path).st_mtime
             result.archive = now - root_mtime > IDLE_STATE_PRUNE_S
     except OSError:
@@ -233,14 +238,14 @@ def _inspect_path(
     return result
 
 
-def sweep_path(path: Path | str, now: float) -> bool:
-    """Report pending work. Only cleanup candidates need a locked second look."""
+def sweep_path(path: Path | str, now: float) -> tuple[bool, bool]:
+    """Report pending work and activity. Only cleanup candidates need a locked second look."""
     found = _inspect_path(path, now)
     if found is None:
-        return False
+        return False, os.path.lexists(path)
     if found.archive or found.remove or found.dead:
         Root(path if isinstance(path, Path) else Path(path)).prune(now)
-    return found.queued
+    return found.queued, found.active
 
 
 class Root:
@@ -314,6 +319,7 @@ class Root:
             state["posted"] = {
                 k: v for k, v in posted.items() if math.isfinite(v) and v >= cutoff
             }
+        ActiveRoots(self.state_root).add(self._path)
         atomic_write_json(self.state_path, state)
 
     def _read_raw_state(self) -> dict[str, Any]:
@@ -482,7 +488,24 @@ class Root:
             _restore_missing_file(staging / name, self.path / name)
         with suppress(OSError):
             (staging / "lock").unlink(missing_ok=True)
+            (staging / ".lock").unlink(missing_ok=True)
             os.rmdir(staging)
+
+    def _is_active(self, now: float) -> bool:
+        found = self._inspect(now)
+        return os.path.lexists(self._path) if found is None else found.active
+
+    def retire(self, now: float) -> None:
+        """Drop an idle root from the index. The last check catches an event queued meanwhile."""
+        index = ActiveRoots(self.state_root)
+        with self.lock() as got:
+            if not got and os.path.lexists(self._path):
+                return
+            if self._is_active(now):
+                return
+            index.discard(self._path)
+            if self._is_active(now):
+                index.add(self._path)
 
     def prune(self, now: float) -> None:
         if not math.isfinite(now):
@@ -528,7 +551,7 @@ class Root:
                 try:
                     with os.scandir(staging) as entries:
                         unexpected = any(
-                            e.name not in ("state.json", "worker.log", "lock")
+                            e.name not in ("state.json", "worker.log", "lock", ".lock")
                             for e in entries
                         )
                 except OSError:
@@ -540,5 +563,6 @@ class Root:
                 _archive_file(staging / "state.json", archive_dir)
                 _archive_file(staging / "worker.log", archive_dir)
                 (staging / "lock").unlink(missing_ok=True)
+                (staging / ".lock").unlink(missing_ok=True)
                 os.rmdir(staging)
                 os.rmdir(self.path.parent)

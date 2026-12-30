@@ -15,6 +15,7 @@ use agentkit_hook_common::modules::load_disabled_modules;
 use agentkit_hook_common::t3::{decode_t3_target, js_trim, T3_TOKEN_PREFIX};
 use serde_json::{Map, Value};
 
+use io::mark_active;
 pub use io::{atomic_write_bytes, enqueue_bytes, try_probe_lock};
 use spawn::spawn_workers;
 pub use state::{due, load_state, HelperState};
@@ -197,6 +198,8 @@ pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
         if due(h_cfg, ev_map, &st, transcript_sz, now) {
             if let Err(err) = enqueue_bytes(&q, raw.as_bytes()) {
                 lost.push(format!("event not queued in {}: {err}", q.display()));
+            } else if let Err(err) = mark_active(&state_home, &bucket, h_name) {
+                lost.push(format!("{} not marked active: {err}", root.display()));
             }
         }
         if h_cfg.contains_key("work_tokens") {

@@ -87,6 +87,32 @@ helper = "working"
 }
 
 #[test]
+fn a_failed_index_write_is_reported_and_keeps_the_event() {
+    let home = Home::new(
+        "agentkit-helper-unmarked",
+        r#"
+[helper.light]
+launches = ["t3-thread"]
+when = [{ events = ["Stop"] }]
+work_tokens = 100
+
+[plugin.a]
+helper = "light"
+"#,
+    );
+    fs::create_dir_all(home.state.join("agentkit-helper")).unwrap();
+    fs::write(home.state.join("agentkit-helper/active"), "not a folder").unwrap();
+
+    let root = home.root("s", "light");
+    let stderr = home.error(&stop_event("s"));
+    assert!(
+        stderr.contains(&format!("{} not marked active", root.display())),
+        "got: {stderr:?}"
+    );
+    assert_eq!(queued(&root), 1);
+}
+
+#[test]
 fn a_broken_config_is_reported() {
     let home = Home::new("agentkit-helper-broken", "\nenv = { TOKEN = \"hidden }\n");
     let stderr = home.error(&stop_event("s"));

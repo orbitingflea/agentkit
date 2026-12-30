@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 MODULE_LAYERS: dict[str, int] = {
     "__init__": 0,
     "_fs": 0,
+    "_active": 1,
     "_config": 1,
     "_launch": 1,
     "_reply": 1,
@@ -19,6 +20,7 @@ MODULE_LAYERS: dict[str, int] = {
     "_root": 2,
     "_slots": 2,
     "_agent": 2,
+    "talks": 2,
     "_deliver": 2,
     "_batch": 3,
     "_stateful": 4,

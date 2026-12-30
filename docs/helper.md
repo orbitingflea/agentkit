@@ -16,12 +16,18 @@ sources:
   - id: reply
     resource: "../src/agentkit/helper/_reply.py"
     title: "Plugin reply handling"
+  - id: sweep
+    resource: "../src/agentkit/helper/_cli.py"
+    title: "Sweep"
+  - id: talks
+    resource: "../src/agentkit/helper/talks.py"
+    title: "Recent talk reader"
   - id: example
     resource: "../examples/helper.toml"
     title: "Example helper configuration"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T09:33:17+00:00
+  at: 2026-12-30T13:13:04+00:00
 status: stable
 ---
 
@@ -45,6 +51,20 @@ The hook checks `launches` and `when` before loading plugins or the agent launch
 
 Workers use `systemd-run --user` for an independent service; the `setsid` fallback stays in the caller's cgroup. Progress is saved before removing queued events once every plugin finishes or its skip is logged, decided by `agentkit-session-reader` (unreadable reader retries the batch). Sweep retries pending work and prunes stale files.
 
+`active/` in the state folder holds one empty file `<session>:<helper>` for each helper folder with queued events or with state saved in the last six hours. Sweep visits only these folders. Once an hour it visits every folder instead, to prune stale files and to add folders that `active/` lacks.[^sweep] Removing `active/` is safe. The next sweep builds it again.
+
+## Recent helper sessions
+
+A program that deletes transcripts can ask which agent sessions the helpers used recently.[^talks]
+
+```python
+from agentkit.helper.talks import recent_resume_ids
+
+in_use = recent_resume_ids(time.time() - 7200)
+```
+
+`state_root` selects another state folder. The call raises `OSError` or `ValueError` when it cannot read a state file, and the program must then delete nothing. It reads every helper folder when `since` is more than six hours ago, or when the last full sweep is missing or more than two hours old.
+
 ## Plugins
 
 A plugin exports `PLUGIN` with `preamble`, `prompt`, `handle`, `mcp_tools` and optional `requests`. `Ctx` supplies events, transcript position, options, input budget, recent delivery receipts and `final_round`.
@@ -57,4 +77,6 @@ Stateful helpers reuse an `agentkit.agent.Session` and rotate at `max_context` o
 [^config]: Helper configuration
 [^stateless]: Stateless helper runner
 [^reply]: Plugin reply handling
+[^sweep]: Sweep
+[^talks]: Recent talk reader
 [^example]: Example helper configuration

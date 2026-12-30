@@ -24,6 +24,7 @@ fn buckets(home: &Home) -> Vec<String> {
     fs::read_dir(home.state.join("agentkit-helper"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "active")
         .collect()
 }
 

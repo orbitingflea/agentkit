@@ -122,6 +122,7 @@ def test_sweep_skips_worker_and_agent_imports(tree: Any) -> None:
     tree.write_state(expired, _checkpoint_state(0.0))
     old = now - _config.IDLE_STATE_PRUNE_S - 60.0
     os.utime(expired / "state.json", (old, old))
+    (tree.state_root / "active" / ".complete").unlink()
 
     result_prune = _run_sweep_probe(tree)
     assert result_prune["rc"] == 0

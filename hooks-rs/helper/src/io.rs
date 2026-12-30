@@ -77,6 +77,18 @@ where
     ))
 }
 
+/// Adds a helper folder to the index of folders that `agentkit helper sweep` visits.
+pub(crate) fn mark_active(state_home: &Path, bucket: &str, helper: &str) -> io::Result<()> {
+    let index = state_home.join("active");
+    fs::create_dir_all(&index)?;
+    OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(index.join(format!("{bucket}:{helper}")))
+        .map(drop)
+}
+
 /// Enqueue raw event JSON into `queue_dir`, retrying once on `ENOENT` against concurrent prune.
 pub fn enqueue_bytes(queue_dir: &Path, raw: &[u8]) -> io::Result<PathBuf> {
     enqueue_bytes_with(queue_dir, raw, |_| {})
