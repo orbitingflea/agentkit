@@ -25,7 +25,7 @@ from agentkit.review._runner import (
     run_attempt,
     runner_mounts_workspace,
 )
-from agentkit.review._workflow.prompts import _with_retry_feedback
+from agentkit.review._workflow.prompts import _commits_truncated, _with_retry_feedback
 from agentkit.review._workspace import FrozenWorkspace, StageBusy
 
 # A retry cannot fix these: missing CLI or login, bad model or option, no bwrap, oversized input.
@@ -310,7 +310,9 @@ class SeatRunner:
                 max_workers=max(1, self.host.limits.max_parallel)
             )
         must_read = not self.tool_free and bool(
-            self.ws.changed_paths or self.ws.inspected_attachments
+            self.ws.changed_paths
+            or self.ws.inspected_attachments
+            or _commits_truncated(self.ws.commits)
         )
         futs: list[Future[list[SeatReport[_T]]]] = [
             self._pool.submit(

@@ -84,7 +84,7 @@ Install `agentkit` from the repository root with `pip install .`. Put each confi
 
 Every built-in runner gets the same read-only tools[^inspect] and no shell, which keeps reviewers from running tests or copying the repository. This tool list is a [mistake guard](guardrails.md), and `bwrap` is the security boundary. The tools read files, list folders, match paths, search text with `rg`, and run `git diff`, `git show`, `git log` and `git status`. They open only the files under review and the attachments. `codex` and `agy` also keep [a few tools of their own](agent.md#limits-of-the-tool-allowlist), none of which runs shell commands. Custom runners choose their own tools.
 
-A built-in reviewer that has these tools must get file text, search results or a diff from at least one call. Otherwise its reply is discarded, whatever it says, and the attempt is retried. If no attempt reads anything, the step fails: a privacy check or recheck then blocks without a verdict, and the recheck can run again.[^seats]
+A built-in reviewer that has these tools must read a file or get a non-empty diff in at least one call. Lists of names and search results do not count. Otherwise its reply is discarded, whatever it says, and the attempt is retried. If no attempt reads anything, the step fails: a privacy check or recheck then blocks without a verdict, and the recheck can run again.[^seats]
 
 Example `~/.config/agentkit-review/host.toml`:
 

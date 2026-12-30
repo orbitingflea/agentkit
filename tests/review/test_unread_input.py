@@ -12,7 +12,7 @@ import pytest
 from fakes import claude_tool_call, write_exe, write_fake_memrun
 
 from agentkit.agent import read_call
-from agentkit.review import PathTarget, privacy_check, privacy_recheck
+from agentkit.review import GitTarget, PathTarget, privacy_check, privacy_recheck
 from agentkit.review._store import read_privacy_verdict_by_id
 
 pytestmark = pytest.mark.skipif(
@@ -37,20 +37,12 @@ def _write_claude(path: Path, *lines: str, choice: str) -> None:
 
 
 @pytest.fixture
-def merge_request(
+def gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_config_writer: Any
-) -> dict[str, Any]:
+) -> dict[str, Path]:
     fake_bin = tmp_path / "bin"
     write_fake_memrun(fake_bin / "memrun")
     monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
-    payload = tmp_path / "payload"
-    payload.mkdir()
-    request = {
-        "authorEmail": f"1234567+{_ACCOUNT}@users.noreply.github.com",
-        "commitHeadline": "Add a sample page",
-        "mergeMethod": "SQUASH",
-    }
-    (payload / "request.json").write_text(json.dumps(request), encoding="utf-8")
     runs_db, calls_db = tmp_path / "runs.sqlite", tmp_path / "calls.sqlite"
     host = host_config_writer(
         runs_database=runs_db,
@@ -65,17 +57,33 @@ def merge_request(
             f'pattern = "{_ACCOUNT}"\n'
         ),
     )
-    blocked = privacy_check(PathTarget(payload), host_config=host)
-    assert blocked.choice == "leak" and blocked.verdict_id is not None
-    assert blocked.call_ids == ()
     return {
         "claude": fake_bin / "claude",
         "host": host,
         "runs_db": runs_db,
         "calls_db": calls_db,
-        "verdict_id": blocked.verdict_id,
-        "payload": payload,
     }
+
+
+def _block(gate: dict[str, Path], target: PathTarget | GitTarget) -> str:
+    blocked = privacy_check(target, host_config=gate["host"])
+    assert blocked.choice == "leak" and blocked.verdict_id is not None
+    assert blocked.call_ids == ()
+    return blocked.verdict_id
+
+
+@pytest.fixture
+def merge_request(tmp_path: Path, gate: dict[str, Path]) -> dict[str, Any]:
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    request = {
+        "authorEmail": f"1234567+{_ACCOUNT}@users.noreply.github.com",
+        "commitHeadline": "Add a sample page",
+        "mergeMethod": "SQUASH",
+    }
+    (payload / "request.json").write_text(json.dumps(request), encoding="utf-8")
+    verdict_id = _block(gate, PathTarget(payload))
+    return {**gate, "verdict_id": verdict_id, "payload": payload}
 
 
 @pytest.mark.parametrize("choice", ["leak", "clean"])
@@ -84,9 +92,9 @@ def merge_request(
     [
         (),
         (claude_tool_call("read_file", is_error=True),),
-        (claude_tool_call("list_directory"),),
+        (claude_tool_call("list_directory"), claude_tool_call("search_text")),
     ],
-    ids=["no-call", "failed-read", "names-only"],
+    ids=["no-call", "failed-read", "no-content"],
 )
 def test_recheck_without_the_request_is_no_verdict(
     merge_request: dict[str, Any], calls: tuple[str, ...], choice: str
@@ -132,3 +140,21 @@ def test_recheck_that_read_the_request_decides(
         PathTarget(merge_request["payload"]), host_config=merge_request["host"]
     )
     assert again.choice == choice and again.verdict_stage == "recheck"
+
+
+def test_recheck_must_open_commit_subjects_cut_from_the_prompt(
+    gate: dict[str, Path], git_repo: Any
+) -> None:
+    base = git_repo.commit("base", files={"f.txt": "base\n"})
+    subject = f"Add a sample page {'x' * 240} {_ACCOUNT}"
+    git_repo.git("commit", "-q", "--allow-empty", "-m", subject)
+    target = GitTarget(repo=git_repo.path, base=base, head=git_repo.head_sha())
+    verdict_id = _block(gate, target)
+
+    _write_claude(gate["claude"], choice="clean")
+    unread = privacy_recheck(verdict_id=verdict_id, host_config=gate["host"])
+    assert unread.status == "failed" and "input_unread" in str(unread.step_failures)
+
+    _write_claude(gate["claude"], claude_tool_call("read_file"), choice="clean")
+    read = privacy_recheck(verdict_id=verdict_id, host_config=gate["host"])
+    assert read.status == "ok" and read.choice == "clean"
