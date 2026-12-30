@@ -8,6 +8,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import pytest
+
 from agentkit._mcp_http_bridge import (
     BRIDGE_TOKEN_ENV,
     McpHttpBridge,
@@ -231,3 +233,57 @@ sys.exit(3)
         "srv_env": "ok",
         "leaked_token": None,
     }
+
+
+def test_bridge_strips_runner_secrets_and_ignores_server_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "placeholder-runner-value")
+    monkeypatch.setenv("HOOK_LEASE_TOKEN", "placeholder-lease-value")
+    script = tmp_path / "env_and_ping_srv.py"
+    script.write_text(
+        """
+import json, os, sys
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    if "id" not in msg:
+        continue
+    # Emit a server-initiated request with the same id before the real response.
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "method": "ping"}) + "\\n")
+    sys.stdout.write(json.dumps({
+        "jsonrpc": "2.0",
+        "id": msg["id"],
+        "result": {
+            "openai_key": os.environ.get("OPENAI_API_KEY"),
+            "hook_token": os.environ.get("HOOK_LEASE_TOKEN"),
+            "explicit": os.environ.get("EXPLICIT_MCP_VAR"),
+        },
+    }) + "\\n")
+    sys.stdout.flush()
+""",
+        encoding="utf-8",
+    )
+    spec = {
+        "review": {
+            "command": [sys.executable, "-u", str(script)],
+            "env": {"EXPLICIT_MCP_VAR": "allowed"},
+        }
+    }
+    with McpHttpBridge(spec, token="tok") as bridge:
+        status, _, body = _request(
+            bridge.url_for("review"),
+            token="tok",
+            body=json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+            ).encode(),
+        )
+        assert status == 200
+        assert json.loads(body) == {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "openai_key": None,
+                "hook_token": None,
+                "explicit": "allowed",
+            },
+        }

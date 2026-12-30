@@ -118,12 +118,12 @@ def _parse_claude_result(
     result = data.get("result")
     errors = data.get("errors")
     subtype = data.get("subtype")
-    if data.get("is_error") is not False or subtype != "success" or errors:
-        detail = _text_field(result) or _text_field(errors) or f"claude {subtype}"
-        return ParsedOutput(None, "cli_reported_error", detail, usage, sid, bad_sid)
     if failed_mcp:
         detail = f"claude MCP servers failed to connect: {', '.join(failed_mcp)}"
         return ParsedOutput(None, "setup_failed", detail, usage, sid, bad_sid)
+    if data.get("is_error") is not False or subtype != "success" or errors:
+        detail = _text_field(result) or _text_field(errors) or f"claude {subtype}"
+        return ParsedOutput(None, "cli_reported_error", detail, usage, sid, bad_sid)
     if not isinstance(result, str):
         detail = "claude output has no result text"
         return ParsedOutput(None, "invalid_output", detail, usage, sid, bad_sid)

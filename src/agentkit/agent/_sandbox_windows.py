@@ -76,14 +76,17 @@ def _visible_path(host_entries: str, mounts: Iterable[Path]) -> str:
     )
 
 
-def _scratch_root(workspace: SandboxWorkspace) -> Path:
+def _scratch_root(
+    workspace: SandboxWorkspace, extra_readable: Iterable[Path] = ()
+) -> Path:
     scratch = workspace.scratch_dir or Path(tempfile.gettempdir())
     root = Path(os.path.realpath(scratch.expanduser()))
-    for mount in workspace.mounts.values():
-        if root.is_relative_to(mount):
+    for mount in (*workspace.mounts.values(), *extra_readable):
+        resolved = Path(os.path.realpath(mount))
+        if root.is_relative_to(resolved):
             # The mount would show the agent the logins and secrets of every run.
             raise ConfigError(
-                f"scratch directory {root} is inside the mounted folder {mount};"
+                f"scratch directory {root} is inside the mounted folder {resolved};"
                 " choose one outside every mount"
             )
     root.mkdir(parents=True, exist_ok=True)
@@ -254,7 +257,7 @@ def plan_windows_sandbox(
                 bridge_script_path(),
             )
         )
-    with _private_box_dir(_scratch_root(workspace)) as box:
+    with _private_box_dir(_scratch_root(workspace, programs)) as box:
         home, tmp, work, config = (box / n for n in ("home", "tmp", "work", "config"))
         for path in (home, tmp, work, config):
             path.mkdir()

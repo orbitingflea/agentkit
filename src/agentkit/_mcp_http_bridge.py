@@ -21,6 +21,59 @@ from urllib.parse import urlsplit
 BRIDGE_TOKEN_ENV = "AGENTKIT_MCP_BRIDGE_TOKEN"
 _STDERR_LIMIT = 4096
 _TERMINATE_WAIT_SECONDS = 0.5
+_SAFE_CHILD_ENV_KEYS = frozenset(
+    {
+        "AGENTKIT_AUTOMATED",
+        "ALLUSERSPROFILE",
+        "APPDATA",
+        "COMMONPROGRAMFILES",
+        "COMMONPROGRAMFILES(X86)",
+        "COMMONPROGRAMW6432",
+        "COMSPEC",
+        "GIT_OPTIONAL_LOCKS",
+        "GIT_PAGER",
+        "GIT_TERMINAL_PROMPT",
+        "HOME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LOCALAPPDATA",
+        "NO_PROXY",
+        "NUMBER_OF_PROCESSORS",
+        "OS",
+        "PATH",
+        "PATHEXT",
+        "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER",
+        "PROCESSOR_LEVEL",
+        "PROCESSOR_REVISION",
+        "PROGRAMDATA",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "PROGRAMW6432",
+        "PYTHONIOENCODING",
+        "PYTHONUTF8",
+        "SYSTEMDRIVE",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "USERPROFILE",
+        "WINDIR",
+    }
+)
+
+
+def _child_env(server_env: Mapping[str, str]) -> dict[str, str]:
+    base = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() in _SAFE_CHILD_ENV_KEYS
+    }
+    base.update(server_env)
+    return base
 
 
 def bridge_script_path() -> Path:
@@ -99,7 +152,7 @@ class _StdioMcpServer:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                env={**os.environ, **env},
+                env=_child_env(env),
             )
         except OSError as exc:
             self._start_error = str(exc)
@@ -167,7 +220,12 @@ class _StdioMcpServer:
                     msg = json.loads(line.decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
                     continue
-                if not isinstance(msg, dict) or "id" not in msg or msg["id"] is None:
+                if (
+                    not isinstance(msg, dict)
+                    or "method" in msg
+                    or "id" not in msg
+                    or msg["id"] is None
+                ):
                     continue
                 key = _id_key(msg["id"])
                 with self._pending_lock:

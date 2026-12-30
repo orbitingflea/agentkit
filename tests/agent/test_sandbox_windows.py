@@ -270,6 +270,34 @@ def test_scratch_directory_inside_a_mount_is_refused(
     assert not wxc_log.exists()
 
 
+def test_codex_bridge_refuses_scratch_directory_inside_python_prefix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wxc_log: Path,
+    fake_cli: Callable[..., Path],
+    write_exe: Callable[..., Path],
+) -> None:
+    fake_prefix = tmp_path / "python-root"
+    fake_prefix.mkdir()
+    monkeypatch.setattr(sys, "base_prefix", str(fake_prefix))
+    program = fake_cli(tmp_path / "bin" / "codex")
+    server = write_exe(tmp_path / "bin" / "mcp-srv", "#!/bin/sh\nexit 0\n")
+    tools = AllowlistTools(
+        mcp_servers={"review": McpServer((str(server),))},
+        allowed_mcp_tools=("review/read_file",),
+    )
+    record = _launch(
+        "codex",
+        program,
+        tmp_path,
+        tools=tools,
+        scratch_dir=fake_prefix / "scratch",
+    )
+    assert record.error_kind == "setup_failed"
+    assert "inside the mounted folder" in record.error_message
+    assert not wxc_log.exists()
+
+
 def test_script_launcher_is_refused_on_windows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

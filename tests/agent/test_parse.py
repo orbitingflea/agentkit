@@ -147,16 +147,16 @@ def test_claude_stream_json_connected_and_failed_mcp_servers() -> None:
             },
             {
                 "type": "result",
-                "subtype": "error_during_execution",
+                "subtype": "error_max_turns",
                 "is_error": True,
-                "result": "Not logged in",
+                "result": "Reached max turns",
                 "session_id": "s-err",
             },
         )
     ).encode()
     cli_err = parse_output("claude", cli_err_stream)
-    assert cli_err.error_kind == "cli_reported_error"
-    assert "Not logged in" in cli_err.error_message
+    assert cli_err.error_kind == "setup_failed"
+    assert "review (failed)" in cli_err.error_message
 
     init_only_failed = json.dumps(
         {
