@@ -554,7 +554,7 @@ def admit(
             if required:
                 ttl_s = (
                     _config.MISSING_TRANSCRIPT_TTL_S
-                    if target.check() == "missing"
+                    if target.kind == "file" and target.check() == "missing"
                     else _config.BATCH_TTL_S
                 )
                 return _early_retain(f"transcript unreadable: {exc}", ttl_s)
