@@ -58,6 +58,7 @@ def test_load_config_defaults_and_full(tmp_path: Path, sock_dir: Path) -> None:
         title_prefix="dc",
         timeout=10,
         tags=["agentkit-chat"],
+        hidden=False,
     )
     loaded = load_config(write_config(tmp_path, full))
     assert (loaded.project, loaded.guild_ids, loaded.allowed_user_ids) == (
@@ -179,7 +180,10 @@ def test_cli_missing_config_file_exits_2(
     ("t3_overrides", "runtime_mode"),
     [
         ({}, "approval-required"),
-        ({"runtime_mode": "full-access", "tags": [" bot ", "bot"]}, "full-access"),
+        (
+            {"runtime_mode": "full-access", "tags": [" bot ", "bot"], "hidden": False},
+            "full-access",
+        ),
     ],
 )
 def test_cli_wires_core_bridge_and_adapter(
@@ -241,6 +245,9 @@ def test_cli_wires_core_bridge_and_adapter(
     assert seen["watching"] == ["entered"]
     assert seen["watcher_states"] == ["entered", "closed"]
     assert seen["runtime_kwargs"]["runtime_mode"] == runtime_mode
+    assert seen["runtime_kwargs"].get("hidden") == (
+        False if "hidden" in t3_overrides else None
+    )
     assert seen["runtime_kwargs"].get("tags") == (
         [" bot ", "bot"] if "tags" in t3_overrides else None
     )

@@ -385,9 +385,11 @@ def make_t3_runtime(
     reply_hint: str = "",
     retry_delays: tuple[float, ...] = (0.0, 0.0, 0.0),
     tags: tuple[str, ...] = (),
+    hidden: bool | None = None,
     prompt_cache_cap: int = 4096,
 ) -> T3Runtime:
     """Create a `T3Runtime` pointed at `fake`."""
+    extra: dict[str, Any] = {} if hidden is None else {"hidden": hidden}
     return T3Runtime(
         base_url=f"{fake.base_url}{base_path}/",
         project_id="proj-1",
@@ -401,6 +403,7 @@ def make_t3_runtime(
         retry_delays=retry_delays,
         tags=tags,
         prompt_cache_cap=prompt_cache_cap,
+        **extra,
     )
 
 

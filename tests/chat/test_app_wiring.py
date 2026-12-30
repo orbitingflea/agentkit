@@ -7,14 +7,23 @@ import json
 import signal
 import sys
 import threading
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 import pytest
 from support.cli import run_python
+from support.t3_server import FakeT3
 
 from agentkit.chat import _app, t3code
-from agentkit.chat._app import T3Stack, install_signals, open_t3_stack, start_autotitle
+from agentkit.chat._app import (
+    ENV_T3_TOKEN,
+    T3Stack,
+    install_signals,
+    open_runtime,
+    open_t3_stack,
+    start_autotitle,
+)
 from agentkit.chat._app_config import (
     load_object,
     parse_autotitle,
@@ -80,10 +89,16 @@ def test_parse_t3code_attach_only_and_spawn_modes() -> None:
             "provider": "codex",
             "model": "gpt-5",
             "model_options": {"effort": "high", "fast": True},
+            "hidden": False,
         }
     )
     assert spawn["project_id"] == "proj-1"
+    assert spawn["hidden"] is False
 
+    with pytest.raises(ValueError, match="unknown keys: hidden"):
+        parse_t3code(
+            {"base_url": "http://127.0.0.1:3773", "hidden": False}, attach_only=True
+        )
     with pytest.raises(ValueError, match="missing provider, model"):
         parse_t3code({"base_url": "http://127.0.0.1:3773", "project_id": "p"})
     with pytest.raises(TypeError, match="model_options"):
@@ -96,6 +111,17 @@ def test_parse_t3code_attach_only_and_spawn_modes() -> None:
                 "model_options": {"bad": 123},
             }
         )
+    for bad_hidden in (None, "false", 0):
+        with pytest.raises(TypeError, match="hidden must be a boolean"):
+            parse_t3code(
+                {
+                    "base_url": "http://127.0.0.1:3773",
+                    "project_id": "p",
+                    "provider": "c",
+                    "model": "m",
+                    "hidden": bad_hidden,
+                }
+            )
 
 
 def test_parse_autotitle() -> None:
@@ -218,6 +244,41 @@ def test_start_autotitle_and_install_signals(tmp_path: Path) -> None:
         assert watcher.poll_once() == 0
 
     assert signal.getsignal(signal.SIGTERM) == prev_handler
+
+
+def test_open_runtime_defaults_to_hidden_and_respects_opt_out(
+    fake: FakeT3, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @dataclass(frozen=True)
+    class StubConfig:
+        data_dir: str
+        socket_path: str
+        t3code: dict[str, Any]
+
+    monkeypatch.setenv(ENV_T3_TOKEN, fake.token)
+    base_t3 = {
+        "base_url": fake.base_url,
+        "project_id": "proj-1",
+        "provider": "codex",
+        "model": "gpt-5",
+    }
+    default_cfg = StubConfig(
+        data_dir=str(tmp_path),
+        socket_path=str(tmp_path / "b.sock"),
+        t3code=parse_t3code(base_t3),
+    )
+    visible_cfg = StubConfig(
+        data_dir=str(tmp_path),
+        socket_path=str(tmp_path / "b.sock"),
+        t3code=parse_t3code({**base_t3, "hidden": False}),
+    )
+
+    open_runtime(default_cfg, "SYS").start("SYS")
+    open_runtime(visible_cfg, "SYS").start("SYS")
+
+    default_create, visible_create = fake.commands("thread.create")
+    assert default_create["hidden"] is True
+    assert "hidden" not in visible_create
 
 
 def test_app_imports_keep_optional_dependencies_lazy() -> None:
