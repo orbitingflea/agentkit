@@ -242,3 +242,93 @@ def test_sweep_and_reader_visit_every_folder_when_index_is_unusable(
     (tree.state_root / "active").write_text("not a folder", "utf-8")
     assert _cli.sweep(tree.state_root) == [root]
     assert recent_resume_ids(clock.now - WINDOW_S, state_root=tree.state_root) == {"a"}
+
+
+def test_sweep_and_reader_skip_a_linked_session(
+    tree: Any, clock: Any, saved: Any, spawner: Any
+) -> None:
+    session = saved("s", {"talk": _talk("a", clock.now)}).parent
+    _cli.sweep(tree.state_root)
+    outside = tree.tmp / "outside"
+    session.rename(outside)
+    session.symlink_to(outside)
+    (outside / "light" / "queue" / "1.json").write_text("{}", "utf-8")
+    before = sorted(outside.rglob("*"))
+
+    assert recent_resume_ids(clock.now - WINDOW_S, state_root=tree.state_root) == set()
+    assert _cli.sweep(tree.state_root) == []
+    assert sorted(outside.rglob("*")) == before
+
+
+def test_sweep_ignores_an_index_entry_that_names_an_outside_folder(
+    tree: Any, clock: Any, spawner: Any
+) -> None:
+    _cli.sweep(tree.state_root)
+    victim = tree.state_root.parent / "victim"
+    (victim / "queue").mkdir(parents=True)
+    (victim / "queue" / "1.json").write_text("{}", "utf-8")
+    (tree.state_root / "active" / "..:victim").touch()
+    assert _cli.sweep(tree.state_root) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_unreadable_session_stays_indexed_and_fails_the_reader(
+    tree: Any, clock: Any, saved: Any, spawner: Any
+) -> None:
+    session = saved("s", {"talk": _talk("a", clock.now)}).parent
+    _cli.sweep(tree.state_root)
+
+    def read() -> set[str]:
+        return recent_resume_ids(clock.now - WINDOW_S, state_root=tree.state_root)
+
+    session.chmod(0)
+    try:
+        clock.advance(60)
+        _cli.sweep(tree.state_root)
+        with pytest.raises(PermissionError):
+            read()
+    finally:
+        session.chmod(0o700)
+    assert read() == {"a"}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_sweep_and_reader_visit_every_folder_when_index_cannot_be_listed(
+    tree: Any, clock: Any, saved: Any, spawner: Any
+) -> None:
+    root = saved("s", {"talk": _talk("a", clock.now)})
+    _cli.sweep(tree.state_root)
+    (root / "queue" / "1.json").write_text("{}", "utf-8")
+    index = tree.state_root / "active"
+    index.chmod(0o300)
+    try:
+        assert _cli.sweep(tree.state_root) == [root]
+        assert recent_resume_ids(
+            clock.now - WINDOW_S, state_root=tree.state_root
+        ) == {"a"}
+    finally:
+        index.chmod(0o700)
+
+
+def test_longest_folder_names_can_be_saved_and_indexed(
+    tree: Any, clock: Any, spawner: Any
+) -> None:
+    root = tree.root_for("s" * 127, "h" * 255)
+    root.mkdir(parents=True)
+    _cli.sweep(tree.state_root)
+    Root(root).save({**Root(root).load(), "talk": _talk("a", clock.now)})
+    assert recent_resume_ids(clock.now - WINDOW_S, state_root=tree.state_root) == {"a"}
+
+
+@pytest.mark.parametrize("name", [".lock", "worker.log", "state.json"])
+def test_prune_keeps_a_root_with_an_unknown_folder(
+    tree: Any, clock: Any, spawner: Any, name: str
+) -> None:
+    root = tree.root_for("s", "light")
+    (root / name).mkdir(parents=True)
+    (root / name / "data").write_text("keep", "utf-8")
+    old = clock.now - _config.IDLE_STATE_PRUNE_S - 10.0
+    for path in (root / name, root):
+        os.utime(path, (old, old))
+    _cli.sweep(tree.state_root)
+    assert (root / name / "data").read_text("utf-8") == "keep"
