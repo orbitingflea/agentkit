@@ -135,6 +135,8 @@ def test_claude_allowlist_argv_and_temp_config(tmp_path: Path) -> None:
             tools=allow,
             allowlist_dir=root,
         )[0]
+        assert argv[argv.index("--output-format") + 1] == "stream-json"
+        assert "--verbose" in argv
         assert "--restricted" not in argv
         assert argv[argv.index("--setting-sources") + 1] == ""
         assert "--strict-mcp-config" in argv
@@ -156,6 +158,8 @@ def test_claude_allowlist_argv_and_temp_config(tmp_path: Path) -> None:
         argv_ro = _build_argv(
             "claude", "/x/claude", "m", "low", sandboxed=False, tools=ro_only
         )[0]
+        assert argv_ro[argv_ro.index("--output-format") + 1] == "json"
+        assert "--verbose" not in argv_ro
         assert "--restricted" not in argv_ro
         assert argv_ro[argv_ro.index("--setting-sources") + 1] == ""
         assert "--settings" not in argv_ro
@@ -224,6 +228,7 @@ def test_codex_allowlist_argv_and_resume_ordering() -> None:
     assert 'mcp_servers.my-helper.args=["/srv/mcp.py"]' in argv
     assert 'mcp_servers.my-helper.env={"VAR"="a \\"b\\" \\\\ c"}' in argv
     assert "mcp_servers.my-helper.enabled=true" in argv
+    assert "mcp_servers.my-helper.required=true" in argv
     assert 'mcp_servers.my-helper.enabled_tools=["ping_helper"]' in argv
     assert 'mcp_servers.my-helper.tools.ping_helper.approval_mode="approve"' in argv
     assert not any("unused" in arg for arg in argv)

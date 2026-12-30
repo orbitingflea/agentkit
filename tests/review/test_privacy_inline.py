@@ -285,7 +285,7 @@ def test_every_sandbox_run_mounts_untruncated_commits(
     assert "/commits.txt" in seen[-1].prompt
 
 
-def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> None:
+def test_privacy_rules_digest_v5_invalidates_v4_and_distinguishes_modes() -> None:
     spec = ClassifierSpec(
         name="privacy-check",
         question="Q",
@@ -296,7 +296,7 @@ def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> N
     sandbox_digest = privacy_rules_digest(
         spec, secrets_only=False, classifiers=((seat,),), mode="sandbox"
     )
-    legacy_sandbox_payload = json.dumps(
+    sandbox_payload = json.dumps(
         {
             "choices": [["clean", "ok"], ["leak", "no"]],
             "classifiers": [["s", "fake", "m", "high"]],
@@ -313,10 +313,14 @@ def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> N
         separators=(",", ":"),
         ensure_ascii=True,
     ).encode("ascii")
-    expected_sandbox = hashlib.sha256(
-        b"agentkit-review-privacy-rules/4\n" + legacy_sandbox_payload
+    legacy_v4 = hashlib.sha256(
+        b"agentkit-review-privacy-rules/4\n" + sandbox_payload
     ).hexdigest()
-    assert sandbox_digest == expected_sandbox
+    expected_v5 = hashlib.sha256(
+        b"agentkit-review-privacy-rules/5\n" + sandbox_payload
+    ).hexdigest()
+    assert sandbox_digest == expected_v5
+    assert sandbox_digest != legacy_v4
 
     inline_digest = privacy_rules_digest(
         spec, secrets_only=False, classifiers=((seat,),), mode="inline"
@@ -330,7 +334,7 @@ def test_privacy_rules_digest_preserves_sandbox_v4_and_invalidates_inline() -> N
     reversed_chain_digest = privacy_rules_digest(
         spec, secrets_only=False, classifiers=((alt, seat),), mode="sandbox"
     )
-    assert chain_digest != expected_sandbox
+    assert chain_digest != expected_v5
     assert chain_digest != reversed_chain_digest
 
 
@@ -411,3 +415,114 @@ def test_privacy_digest_changes_only_when_tie_outcomes_can_change() -> None:
         for fast, recheck in ((1, 0), (1, 1), (2, 0), (1, 2)):
             changed = digest(original, fast, recheck) != digest(priority, fast, recheck)
             assert changed == (choices[0] == clean and max(fast, recheck) > 1)
+
+
+def test_stored_v4_privacy_verdict_is_not_reused_under_v5(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    import sqlite3
+
+    from agentkit.review import RefusalError
+
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    (target_dir / "request.json").write_text('{"ok": true}\n', encoding="utf-8")
+    runs_db = tmp_path / "runs.sqlite"
+    host_toml = host_config_writer.privacy(
+        runs_database=runs_db,
+        extra_toml=(
+            "[privacy_check]\n"
+            'mode = "sandbox"\n'
+            'classifier = "fast"\n'
+            'recheck_classifier = "strong"\n'
+        ),
+    )
+
+    calls = 0
+
+    def _first(req: SeatRequest) -> SeatResult:
+        nonlocal calls
+        calls += 1
+        return SeatResult(reply='{"choice": "leak", "reason": "stale"}')
+
+    first = privacy_check(
+        PathTarget(path=target_dir),
+        host_config=host_toml,
+        runner_override={"fake": _first},
+    )
+    assert first.status == "ok" and first.choice == "leak" and calls == 1
+    assert first.verdict_id is not None
+
+    # Rewrite the saved row's rules_digest to simulate a pre-fix v4 cached verdict.
+    with sqlite3.connect(runs_db) as con:
+        con.execute(
+            "UPDATE privacy_verdict SET rules_digest = 'legacy-v4-digest', stage = 'recheck'"
+        )
+        con.commit()
+
+    with pytest.raises(RefusalError, match="privacy rules changed"):
+        privacy_recheck(
+            verdict_id=first.verdict_id,
+            host_config=host_toml,
+            runner_override={"fake": _first},
+        )
+
+    def _second(req: SeatRequest) -> SeatResult:
+        nonlocal calls
+        calls += 1
+        return SeatResult(reply='{"choice": "clean", "reason": "verified"}')
+
+    second = privacy_check(
+        PathTarget(path=target_dir),
+        host_config=host_toml,
+        runner_override={"fake": _second},
+    )
+    assert second.status == "ok" and second.choice == "clean" and calls == 2
+
+
+def test_privacy_recheck_mcp_setup_failure_blocks_without_retrying_or_fabricating_leak(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    target_dir = tmp_path / "target"
+    target_dir.mkdir()
+    (target_dir / "request.json").write_text('{"ok": true}\n', encoding="utf-8")
+    host_toml = host_config_writer.privacy(
+        runs_database=tmp_path / "runs.sqlite",
+        retries=(0, 0),
+        extra_toml=(
+            "[privacy_check]\n"
+            'mode = "sandbox"\n'
+            'classifier = "fast"\n'
+            'recheck_classifier = "strong"\n'
+        ),
+    )
+    fast = privacy_check(
+        PathTarget(path=target_dir),
+        host_config=host_toml,
+        runner_override={
+            "fake": lambda _req: SeatResult(
+                reply='{"choice": "leak", "reason": "fast hit"}'
+            )
+        },
+    )
+    assert fast.status == "ok" and fast.choice == "leak" and fast.verdict_id is not None
+
+    calls = 0
+
+    def _setup_failed(_req: SeatRequest) -> SeatResult:
+        nonlocal calls
+        calls += 1
+        return SeatResult(
+            error_kind="setup_failed",
+            error_message="required MCP servers failed to initialize: review",
+        )
+
+    res = privacy_recheck(
+        verdict_id=fast.verdict_id,
+        host_config=host_toml,
+        runner_override={"fake": _setup_failed},
+    )
+    assert calls == 1
+    assert res.status == "failed"
+    assert res.choice is None
+    assert "required MCP servers failed to initialize" in res.reason

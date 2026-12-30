@@ -103,17 +103,24 @@ def _claude_usage(data: Mapping[str, Any]) -> TokenUsage:
     return TokenUsage(fresh, read, write, _count(usage.get("output_tokens")), context)
 
 
-def _parse_claude(text: str) -> ParsedOutput:
-    data = _json_object(text)
-    if data is None:
-        return ParsedOutput(
-            error_kind="invalid_output", error_message="claude: bad JSON"
-        )
-    sid, bad_sid = _session_id_field(data, "session_id")
+def _parse_claude_result(
+    data: Mapping[str, Any],
+    *,
+    init_sid: str | None = None,
+    bad_init_sid: bool = False,
+    failed_mcp: Sequence[str] = (),
+) -> ParsedOutput:
+    if data.get("session_id") not in (None, ""):
+        sid, bad_sid = _session_id_field(data, "session_id")
+    else:
+        sid, bad_sid = init_sid, bad_init_sid
     usage = _claude_usage(data)
     result = data.get("result")
     errors = data.get("errors")
     subtype = data.get("subtype")
+    if failed_mcp:
+        detail = f"claude MCP servers failed to connect: {', '.join(failed_mcp)}"
+        return ParsedOutput(None, "setup_failed", detail, usage, sid, bad_sid)
     if data.get("is_error") is not False or subtype != "success" or errors:
         detail = _text_field(result) or _text_field(errors) or f"claude {subtype}"
         return ParsedOutput(None, "cli_reported_error", detail, usage, sid, bad_sid)
@@ -121,6 +128,75 @@ def _parse_claude(text: str) -> ParsedOutput:
         detail = "claude output has no result text"
         return ParsedOutput(None, "invalid_output", detail, usage, sid, bad_sid)
     return ParsedOutput(clean_text(result), None, "", usage, sid, bad_sid)
+
+
+def _claude_failed_mcp_servers(event: Mapping[str, Any]) -> list[str]:
+    servers = event.get("mcp_servers")
+    if not isinstance(servers, list):
+        return []
+    failed: list[str] = []
+    for entry in servers:
+        if not isinstance(entry, Mapping):
+            continue
+        status = entry.get("status")
+        if status == "connected":
+            continue
+        name = _text_field(entry.get("name")) or "unknown"
+        status_text = _text_field(status) or "unknown"
+        failed.append(f"{name} ({status_text})")
+    return failed
+
+
+def _parse_claude(text: str) -> ParsedOutput:
+    single = _json_object(text)
+    if single is not None and single.get("type") not in ("system", "assistant", "user"):
+        return _parse_claude_result(single)
+    init_sid: str | None = None
+    bad_init_sid = False
+    failed_mcp: list[str] = []
+    result_event: Mapping[str, Any] | None = None
+    for raw_line in _split_ascii_lines(text):
+        line = raw_line.strip(" \t")
+        if not line:
+            continue
+        event = _json_object(line)
+        if event is None:
+            return ParsedOutput(
+                None,
+                "invalid_output",
+                "claude: bad JSON",
+                session_id=init_sid,
+                invalid_session_id=bad_init_sid,
+            )
+        kind = event.get("type")
+        if kind == "system" and event.get("subtype") == "init":
+            init_sid, bad_init_sid = _session_id_field(event, "session_id")
+            failed_mcp = _claude_failed_mcp_servers(event)
+        elif kind == "result":
+            result_event = event
+    if result_event is None:
+        if failed_mcp:
+            detail = f"claude MCP servers failed to connect: {', '.join(failed_mcp)}"
+            return ParsedOutput(
+                None,
+                "setup_failed",
+                detail,
+                session_id=init_sid,
+                invalid_session_id=bad_init_sid,
+            )
+        return ParsedOutput(
+            None,
+            "invalid_output",
+            "claude: bad JSON",
+            session_id=init_sid,
+            invalid_session_id=bad_init_sid,
+        )
+    return _parse_claude_result(
+        result_event,
+        init_sid=init_sid,
+        bad_init_sid=bad_init_sid,
+        failed_mcp=failed_mcp,
+    )
 
 
 def _codex_error(event: Mapping[str, Any]) -> str:

@@ -56,6 +56,8 @@ _ERROR_WORDS: tuple[tuple[ErrorKind, tuple[str, ...]], ...] = (
             "unknown option",
             "unexpected argument",
             "flags provided but not defined",
+            "required mcp servers failed to initialize",
+            "mcp servers failed to connect",
         ),
     ),
     ("memory_limit", ("out of memory", "cannot allocate memory")),

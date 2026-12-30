@@ -17,6 +17,10 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from agentkit._mcp_http_bridge import (
+    bridge_script_path,
+    build_bridge_config,
+)
 from agentkit.agent._allowlist import (
     active_server_tools,
     needs_allowlist_dir,
@@ -72,14 +76,17 @@ def _visible_path(host_entries: str, mounts: Iterable[Path]) -> str:
     )
 
 
-def _scratch_root(workspace: SandboxWorkspace) -> Path:
+def _scratch_root(
+    workspace: SandboxWorkspace, extra_readable: Iterable[Path] = ()
+) -> Path:
     scratch = workspace.scratch_dir or Path(tempfile.gettempdir())
     root = Path(os.path.realpath(scratch.expanduser()))
-    for mount in workspace.mounts.values():
-        if root.is_relative_to(mount):
+    for mount in (*workspace.mounts.values(), *extra_readable):
+        resolved = Path(os.path.realpath(mount))
+        if root.is_relative_to(resolved):
             # The mount would show the agent the logins and secrets of every run.
             raise ConfigError(
-                f"scratch directory {root} is inside the mounted folder {mount};"
+                f"scratch directory {root} is inside the mounted folder {resolved};"
                 " choose one outside every mount"
             )
     root.mkdir(parents=True, exist_ok=True)
@@ -227,13 +234,30 @@ def plan_windows_sandbox(
         raise ConfigError("launch hook mounts are not supported on Windows")
     tools = req.tools
     programs = [Path(program)]
+    active_servers: dict[str, tuple[str, ...]] = {}
     if isinstance(tools, AllowlistTools):
         tools = _locate_servers(tools)
-        for name in active_server_tools(tools):
+        active_servers = active_server_tools(tools)
+        for name in active_servers:
             server = tools.mcp_servers[name]
             programs.append(Path(server.command[0]))
             secrets += tuple(server.env.values())
-    with _private_box_dir(_scratch_root(workspace)) as box:
+    bridge_codex = (
+        runner == "codex" and isinstance(tools, AllowlistTools) and bool(active_servers)
+    )
+    bridge_python: Path | None = None
+    if bridge_codex:
+        bridge_python = Path(
+            os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)
+        )
+        programs.extend(
+            (
+                bridge_python,
+                Path(os.path.realpath(sys.base_prefix)),
+                bridge_script_path(),
+            )
+        )
+    with _private_box_dir(_scratch_root(workspace, programs)) as box:
         home, tmp, work, config = (box / n for n in ("home", "tmp", "work", "config"))
         for path in (home, tmp, work, config):
             path.mkdir()
@@ -258,9 +282,28 @@ def plan_windows_sandbox(
             effort,
             tools=tools,
             allowlist_dir=allowlist_dir,
+            bridged_mcp_servers=active_servers if bridge_codex else (),
             system_prompt_file=None if prompt_file is None else str(prompt_file),
             extra_args=prepared.extra_args if prepared is not None else (),
         )
+        if bridge_codex:
+            assert isinstance(tools, AllowlistTools) and bridge_python is not None
+            bridge_config = config / "mcp_bridge.json"
+            payload = build_bridge_config(
+                {
+                    name: (tools.mcp_servers[name].command, tools.mcp_servers[name].env)
+                    for name in active_servers
+                },
+                argv,
+                insert_at=len(argv) - 1,
+            )
+            write_private_text(bridge_config, json.dumps(payload))
+            argv = [
+                str(bridge_python),
+                "-IB",
+                str(bridge_script_path()),
+                str(bridge_config),
+            ]
         env = _box_env(
             req.config,
             workspace,
