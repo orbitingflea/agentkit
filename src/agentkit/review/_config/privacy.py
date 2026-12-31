@@ -78,6 +78,7 @@ class PrivacyCheckConfig:
     min_recheck_classifiers: int | None = None
     secrets_only_repos: frozenset[str] = field(default_factory=frozenset)
     secrets_only_spec: ClassifierSpec | None = None
+    prescan_only_repos: frozenset[str] = field(default_factory=frozenset)
     mode: PrivacyMode = "sandbox"
     regex_rules: tuple[PrivacyRegexRule, ...] = ()
     gitleaks: bool = False
@@ -88,6 +89,9 @@ class PrivacyCheckConfig:
 
     def is_secrets_only(self, repo_slug: str | None) -> bool:
         return repo_slug is not None and repo_slug in self.secrets_only_repos
+
+    def is_prescan_only(self, repo_slug: str | None) -> bool:
+        return repo_slug is not None and repo_slug in self.prescan_only_repos
 
     def spec_for_repo(self, repo_slug: str | None) -> ClassifierSpec:
         if self.is_secrets_only(repo_slug):
@@ -237,6 +241,7 @@ def _parse_privacy_check(
             "secrets_only_rules",
             "secrets_only_question",
             "secrets_only_choices",
+            "prescan_only_repos",
             "mode",
             "regex_rules",
             "gitleaks",
@@ -324,6 +329,13 @@ def _parse_privacy_check(
             rules_text=sec_text,
             rules_files=sec_files,
         )
+    prescan_repos = _parse_indexed_set(
+        pt, "prescan_only_repos", pwhere, parse_repo_slug
+    )
+    if extra := sorted(prescan_repos - secrets_repos):
+        raise ConfigError(
+            f"{pwhere}.prescan_only_repos: also list in secrets_only_repos: {', '.join(extra)}"
+        )
     raw_mode = _as_str(pt.get("mode", "sandbox"), f"{pwhere}.mode")
     if raw_mode not in ("sandbox", "inline"):
         raise ConfigError(f"{pwhere}.mode: expected 'sandbox' or 'inline'")
@@ -334,6 +346,7 @@ def _parse_privacy_check(
     for needed, reason in (
         (bool(recheck_classifiers), "recheck_classifier(s)"),
         (mode == "inline", "mode = 'inline'"),
+        (bool(prescan_repos), "prescan_only_repos"),
     ):
         if needed:
             for spec_item, suffix in specs_to_check:
@@ -346,6 +359,12 @@ def _parse_privacy_check(
         if "regex_rules" in pt
         else ()
     )
+    gitleaks = _as_bool(pt.get("gitleaks", False), f"{pwhere}.gitleaks")
+    if prescan_repos and not (gitleaks or any(r.secrets_only for r in regex_rules)):
+        raise ConfigError(
+            f"{pwhere}: prescan_only_repos requires gitleaks = true "
+            "or a regex rule with secrets_only = true"
+        )
     proxy_allowed_hosts = (
         _parse_host_list(pt["proxy_allowed_hosts"], f"{pwhere}.proxy_allowed_hosts")
         if "proxy_allowed_hosts" in pt
@@ -370,9 +389,10 @@ def _parse_privacy_check(
         min_recheck_classifiers=min_recheck_cls,
         secrets_only_repos=secrets_repos,
         secrets_only_spec=secrets_only_spec,
+        prescan_only_repos=prescan_repos,
         mode=mode,
         regex_rules=regex_rules,
-        gitleaks=_as_bool(pt.get("gitleaks", False), f"{pwhere}.gitleaks"),
+        gitleaks=gitleaks,
         proxy_allowed_hosts=proxy_allowed_hosts,
         proxy_allowed_pr_head_owners=proxy_allowed_pr_head_owners,
         git_gated_hosts=git_gated_hosts,

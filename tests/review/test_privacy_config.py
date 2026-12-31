@@ -167,6 +167,21 @@ def test_privacy_check_config_seats_recheck_and_secrets_only_validation(
                 ),
                 "mode = 'inline' requires a 'clean' choice in secrets_only_choices",
             ),
+            (
+                '[privacy_check]\ngitleaks = true\nprescan_only_repos = ["a/notes"]\n',
+                "also list in secrets_only_repos: a/notes",
+            ),
+            (
+                (
+                    '[privacy_check]\nsecrets_only_repos = ["a/notes"]\n'
+                    'prescan_only_repos = ["a/notes"]\n'
+                    'secrets_only_rules = ["secrets.md"]\n'
+                    'secrets_only_question = "Secrets?"\n'
+                    'secrets_only_choices = [{name = "leak", meaning = "no"}, {name = "clean", meaning = "yes"}]\n'
+                    '[[privacy_check.regex_rules]]\nname = "word"\npattern = "x"\n'
+                ),
+                "prescan_only_repos requires gitleaks = true or a regex rule",
+            ),
         )
     ):
         with pytest.raises(ConfigError, match=match):

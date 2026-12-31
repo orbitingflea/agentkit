@@ -29,6 +29,7 @@ from agentkit.review._config import (
     PRIVACY_PASS_CHOICE,
     ClassifierSpec,
     HostConfig,
+    SeatChain,
     check_boundaries,
     flatten_seat_chains,
     load_host_config,
@@ -78,15 +79,24 @@ def _db_op(fn: Callable[[], _T]) -> _T:
         raise ConfigError(f"runs_database: {type(exc).__name__}: {exc}") from exc
 
 
+def _seats_for_slug(
+    host: HostConfig, repo_slug: str | None
+) -> tuple[tuple[SeatChain, ...], int | None]:
+    """Return the first-stage classifier seats, which are empty for a pre-scan-only repo."""
+    if host.privacy_check.is_prescan_only(repo_slug):
+        return (), None
+    return host.privacy_check.effective_classifiers(
+        host.panel.classifiers, host.panel.min_classifiers
+    )
+
+
 def _policy_for_slug(
     host: HostConfig, repo_slug: str | None
 ) -> tuple[ClassifierSpec, str]:
     pc = host.privacy_check
     is_secrets = pc.is_secrets_only(repo_slug)
     spec = pc.gate_spec(repo_slug)
-    classifiers, min_classifiers = pc.effective_classifiers(
-        host.panel.classifiers, host.panel.min_classifiers
-    )
+    classifiers, min_classifiers = _seats_for_slug(host, repo_slug)
     digest = privacy_rules_digest(
         spec,
         secrets_only=is_secrets,
@@ -252,19 +262,18 @@ def execute_privacy_check(
     check_boundaries(host, None, resolved.input_roots)
 
     resolved_slug = resolve_privacy_repo_slug(resolved, repo_slug)
-    classifiers, min_classifiers = host.privacy_check.effective_classifiers(
-        host.panel.classifiers, host.panel.min_classifiers
-    )
-    if not classifiers:
-        raise ConfigError(
-            "host.toml [privacy_check].classifier(s) or [panel].classifier(s) must be set for privacy-check"
+    classifiers, min_classifiers = _seats_for_slug(host, resolved_slug)
+    if not host.privacy_check.is_prescan_only(resolved_slug):
+        if not classifiers:
+            raise ConfigError(
+                "host.toml [privacy_check].classifier(s) or [panel].classifier(s) must be set for privacy-check"
+            )
+        preflight_seats = flatten_seat_chains(
+            (*classifiers, *host.privacy_check.recheck_classifiers)
+            if host.privacy_check.mode == "inline"
+            else classifiers
         )
-    preflight_seats = flatten_seat_chains(
-        (*classifiers, *host.privacy_check.recheck_classifiers)
-        if host.privacy_check.mode == "inline"
-        else classifiers
-    )
-    preflight_runners(preflight_seats, host.runners, runner_override)
+        preflight_runners(preflight_seats, host.runners, runner_override)
 
     spec, rules_digest = _policy_for_slug(host, resolved_slug)
     slug_key = resolved_slug or ""

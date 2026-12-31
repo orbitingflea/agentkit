@@ -1,4 +1,4 @@
-"""Deterministic pre-scan inputs, regex rules, block result, and policy digest helpers."""
+"""Deterministic pre-scan inputs, regex rules, pre-scan verdict, and policy digest helpers."""
 
 from __future__ import annotations
 
@@ -351,29 +351,35 @@ def scan_workspace_regex(
     return tuple(hits)
 
 
-def prescan_block_result(
+def prescan_result(
     run_id: str,
     spec: ClassifierSpec,
     ws: FrozenWorkspace,
     hits: Mapping[str, Sequence[str]],
 ) -> ClassifyResult:
-    """Build a fail-closed ClassifyResult from the `scope:rule` hits of each pre-scan."""
+    """Build the verdict of the pre-scans that ran, from the `scope:rule` hits of each one."""
+    found = {scanner: rules for scanner, rules in hits.items() if rules}
     choice_names = [c.name for c in spec.choices]
-    block_choice = (
-        "leak"
-        if "leak" in choice_names
-        else next(c for c in choice_names if c != PRIVACY_PASS_CHOICE)
-    )
+    if not found:
+        choice = PRIVACY_PASS_CHOICE
+        reason = f"No match in pre-scan(s): {', '.join(hits)}"
+    else:
+        choice = (
+            "leak"
+            if "leak" in choice_names
+            else next(c for c in choice_names if c != PRIVACY_PASS_CHOICE)
+        )
+        reason = "; ".join(
+            f"Matched {scanner} rule(s): {', '.join(rules)}"
+            for scanner, rules in found.items()
+        )
     return ClassifyResult(
         run_id=run_id,
         command=BUILTIN_PRIVACY_COMMAND,
         input_id=ws.input_id,
         status="ok",
-        choice=block_choice,
-        reason="; ".join(
-            f"Matched {scanner} rule(s): {', '.join(found)}"
-            for scanner, found in hits.items()
-        ),
-        ballots=MappingProxyType(dict.fromkeys(hits, block_choice)),
-        reminder=_choice_reminder(spec, "ok", block_choice),
+        choice=choice,
+        reason=reason,
+        ballots=MappingProxyType(dict.fromkeys(found or hits, choice)),
+        reminder=_choice_reminder(spec, "ok", choice),
     )

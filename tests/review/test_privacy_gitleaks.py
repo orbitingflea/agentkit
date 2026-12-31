@@ -16,6 +16,7 @@ from agentkit.review import (
     GitTarget,
     PathTarget,
     privacy_check,
+    privacy_recheck,
 )
 from agentkit.review._config import load_host_config
 from agentkit.review._gitleaks import scan_gitleaks
@@ -95,6 +96,77 @@ def test_gitleaks_runs_beside_regex_and_before_the_classifier(
     assert blocked.ballots == {"regex": "leak", "gitleaks": "leak"}
     assert "diff:word" in blocked.reason and "diff:stub-rule" in blocked.reason
     assert len(runner.requests) == 1
+
+
+def test_prescan_only_repo_never_calls_the_classifier(
+    tmp_path: Path, host_config_writer: Any, scripted_runner: Any, stub_gitleaks: Path
+) -> None:
+    (tmp_path / "secrets.md").write_text("Only secrets.\n", encoding="utf-8")
+    secrets_only = CONFIG.replace(
+        "gitleaks = true\n",
+        "gitleaks = true\n"
+        'recheck_classifier = "strong"\n'
+        'secrets_only_repos = ["acme/notes", "acme/tools"]\n'
+        'secrets_only_rules = ["secrets.md"]\n'
+        'secrets_only_question = "Secrets?"\n'
+        'secrets_only_choices = [{name = "leak", meaning = "no"}, {name = "clean", meaning = "yes"}]\n',
+    )
+    prescan_only = secrets_only.replace(
+        'mode = "inline"\n', 'mode = "inline"\nprescan_only_repos = ["Acme/Notes"]\n'
+    )
+    before = host_config_writer.privacy("before.toml", extra_toml=secrets_only)
+    after = host_config_writer.privacy(
+        "after.toml", extra_toml=prescan_only, runs_database=tmp_path / "runs.sqlite"
+    )
+    for slug, same in (("acme/notes", False), ("acme/tools", True), (None, True)):
+        digests = {
+            _policy_for_slug(load_host_config(p), slug)[1] for p in (before, after)
+        }
+        assert (len(digests) == 1) is same
+
+    runner = scripted_runner(
+        by_seat={
+            "fast": {"choice": "clean", "reason": "ok"},
+            "strong": {"choice": "clean", "reason": "example value"},
+        }
+    )
+
+    def check(text: str, slug: str) -> Any:
+        payload = tmp_path / "payload"
+        payload.mkdir(exist_ok=True)
+        (payload / "a.txt").write_text(text, encoding="utf-8")
+        return privacy_check(
+            PathTarget(payload),
+            host_config=after,
+            repo_slug=slug,
+            runner_override=runner.override(),
+        )
+
+    clean = check("harmless\n", "acme/notes")
+    assert (clean.status, clean.choice) == ("ok", "clean")
+    assert clean.ballots == {"gitleaks": "clean"}
+    assert check("harmless\n", "acme/notes").run_id == clean.run_id
+    blocked = check("LEAKED\n", "acme/notes")
+    assert blocked.choice == "leak" and blocked.recheck_hint is not None
+    assert runner.requests == []
+
+    assert (
+        privacy_recheck(
+            verdict_id=blocked.verdict_id,
+            host_config=after,
+            runner_override=runner.override(),
+        ).choice
+        == "clean"
+    )
+    assert check("LEAKED\n", "acme/notes").choice == "clean"
+    assert len(runner.requests) == 1
+
+    assert check("harmless\n", "acme/tools").choice == "clean"
+    assert len(runner.requests) == 2
+
+    stub_gitleaks.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="gitleaks: scan failed"):
+        check("other text\n", "acme/notes")
 
 
 def test_gitleaks_failure_stops_the_check(

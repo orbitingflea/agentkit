@@ -42,7 +42,7 @@ sources:
     title: "Filing of PR findings"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-29T03:39:27+00:00
+  at: 2026-12-31T19:02:11+00:00
 status: stable
 ---
 
@@ -248,6 +248,23 @@ pattern = '\binternal\.example\.com\b'
 The regex rules and [gitleaks](https://github.com/gitleaks/gitleaks) are two pre-scans. Each one that is configured runs before any model, on the added lines, commit subjects, changed paths, files, and inspected attachments. If either one finds a match, the result is a leak and no model runs. The reason names the rules that matched and does not repeat the matched text.
 
 `gitleaks = true` needs `gitleaks` 8.24 or later on `PATH`. If `gitleaks` is missing or fails, the privacy check fails with exit code `2`. The scan always uses the built-in rules of gitleaks. It ignores `.gitleaks.toml`, `.gitleaksignore`, and `gitleaks:allow` comments in the checked input. In a `.patch` or `.diff` file (including inspected attachments), gitleaks scans each hunk's lines under the name of its changed file and any surrounding text under the patch file's own name.[^gitleaks]
+
+For a private repository that may hold private content, check only for secrets:
+
+```toml
+[privacy_check]
+gitleaks = true
+secrets_only_repos = ["owner/notes", "owner/tools"]
+secrets_only_rules = ["privacy/secrets.md"]
+secrets_only_question = "Does this input expose secrets or credentials?"
+secrets_only_choices = [
+  { name = "leak", meaning = "Exposes a secret or credential." },
+  { name = "clean", meaning = "No secret or credential found." },
+]
+prescan_only_repos = ["owner/notes"] # optional: no model, only the pre-scans
+```
+
+In these repositories, only the regex rules with `secrets_only = true` run, together with gitleaks. Use `prescan_only_repos` for repositories that push often and automatically. A secret that no pre-scan rule matches then passes. Each entry must also be in `secrets_only_repos`, and at least one pre-scan must be active for it, otherwise `host.toml` does not load. If you set `recheck_classifier`, `privacy-recheck` still uses a model when you run it on a blocked result.
 
 Run a custom classifier defined in `agentkit.review.toml`:
 
