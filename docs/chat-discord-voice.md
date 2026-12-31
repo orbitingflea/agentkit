@@ -32,7 +32,7 @@ status: stable
 ## Behavior
 
 - **Join:** join the call, then mention the bot in the voice channel's text chat. The bot joins muted.
-- **Listen:** each person's speech becomes a separate audio clip, cut at natural pauses. By default, 1.4 seconds of silence end a clip. Long speech is sent in parts before the person stops. Text in the voice channel's chat also reaches the agent while the bot is in the call.
+- **Listen:** each person's speech becomes a separate audio clip, cut at natural pauses and compressed to M4A (AAC) with `ffmpeg` (falling back to WAV if `ffmpeg` is unavailable). By default, 1.4 seconds of silence end a clip. Long speech is sent in parts before the person stops. Text in the voice channel's chat also reaches the agent while the bot is in the call.
 - **Reply:** a fast agent and the thread's agent answer as one speaker, only in the chat of that voice channel and never aloud. See [Agents in live calls](chat.md#agents-in-live-calls). Speech does not require an answer. While the agent works, the chat shows that the bot is typing.
 - **Leave:** the bot leaves when the last person leaves. Anyone with permission to disconnect members can remove it earlier. The agent has no command to leave.[^adapter]
 

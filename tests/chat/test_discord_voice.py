@@ -9,8 +9,10 @@ import wave
 from pathlib import Path
 from typing import Any
 
+import av
 import discord
 import pytest
+from support.audio import has_ffmpeg_aac
 from support.chat import wait_until
 from support.discord_harness import FakeChannel, FakeUser
 from support.discord_voice_harness import FakeVoiceChannel, running_voice
@@ -197,10 +199,23 @@ def test_agent_receives_the_audio_of_each_clip(tmp_path: Path) -> None:
         h.now += 2
         wait_until(lambda: len(h.runtime.audio) == 1)
         [(name, audio)] = h.runtime.audio
-    assert name == "u-1-1.wav"
-    with wave.open(io.BytesIO(audio)) as wav:
-        assert (wav.getframerate(), wav.getnchannels()) == (16_000, 1)
-        assert 0.9 <= wav.getnframes() / 16_000 <= 1.1
+    if has_ffmpeg_aac():
+        assert name == "u-1-1.m4a"
+        assert audio[4:8] == b"ftyp"
+        with av.open(io.BytesIO(audio), format="mov") as container:
+            stream = container.streams.audio[0]
+            assert (
+                stream.codec_context.name,
+                stream.codec_context.rate,
+                stream.codec_context.channels,
+            ) == ("aac", 16_000, 1)
+            assert stream.duration is not None and stream.time_base is not None
+            assert 0.9 <= float(stream.duration * stream.time_base) <= 1.2
+    else:
+        assert name == "u-1-1.wav"
+        with wave.open(io.BytesIO(audio)) as wav:
+            assert (wav.getframerate(), wav.getnchannels()) == (16_000, 1)
+            assert 0.9 <= wav.getnframes() / 16_000 <= 1.1
 
 
 def test_send_rejects_string_files_before_count_check(tmp_path: Path) -> None:

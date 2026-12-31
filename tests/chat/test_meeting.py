@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import time
 import urllib.error
@@ -12,6 +13,7 @@ from typing import Any
 
 import pytest
 from support.attendee import FakeAttendee, ended, event, receiver, speech
+from support.audio import fake_ffmpeg_m4a, has_ffmpeg_aac
 from support.chat import chat, wait_until
 from support.t3_server import FakeT3, make_t3_runtime
 from websockets.exceptions import ConnectionClosed
@@ -152,9 +154,16 @@ def test_join_audio_chat_echo_and_close_end_to_end(
             assert voice["threadId"] == existing_tid
             assert "[voice] Alice" in voice["text"]
             [clip] = voice["attachments"]
-            assert clip["mimeType"] == "audio/wav"
-            assert fake.uploads[clip["id"]][:4] == b"RIFF"
+            if has_ffmpeg_aac():
+                assert clip["name"].endswith(".m4a")
+                assert clip["mimeType"] == "audio/mp4"
+                assert fake.uploads[clip["id"]][4:8] == b"ftyp"
+            else:
+                assert clip["name"].endswith(".wav")
+                assert clip["mimeType"] == "audio/wav"
+                assert fake.uploads[clip["id"]][:4] == b"RIFF"
             assert fake.turn_endpoint_audios
+            assert fake.turn_endpoint_audios[0][:4] == b"RIFF"
 
             post_hook(ended())
             [thread] = core.list_threads("meeting")
@@ -270,3 +279,63 @@ def test_meeting_tick_endpoint_probe_does_not_block_audio_frames(
             release.set()
             ticker.join(2)
         assert finished.is_set()
+
+
+def test_meeting_clip_encoding_does_not_block_audio_frames_or_chat(
+    attendee: FakeAttendee,
+    fake: FakeT3,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started, release, encode_done, finished = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+
+    def slow_ffmpeg(
+        cmd: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        started.set()
+        release.wait(5)
+        encode_done.set()
+        return fake_ffmpeg_m4a(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", slow_ffmpeg)
+    runtime = make_t3_runtime(fake)
+    adapter = make_adapter(
+        attendee.base_url,
+        voice_config=VoiceSegmenterConfig(
+            min_speech_s=0.2, pause_check_s=0.25, silence_commit_s=0.5
+        ),
+    )
+    with chat(tmp_path, adapter, runtime) as (core, router):
+        adapter.bind(router, validate_session=runtime.validate_session)
+        adapter.join_meeting(MEET_URL)
+        adapter.handle_audio_frame(speech())
+        time.sleep(0.6)
+        ticker = threading.Thread(
+            target=lambda: (adapter.tick(), finished.set()), daemon=True
+        )
+        ticker.start()
+        try:
+            assert started.wait(2)
+            adapter.handle_audio_frame(speech("p_bob"))
+            adapter.handle_webhook(
+                event(
+                    "chat_messages.update",
+                    id="m_concurrent",
+                    sender_name="Alice",
+                    sender_uuid="p_alice",
+                    text="Chat during encode",
+                )
+            )
+            assert not encode_done.is_set()
+        finally:
+            release.set()
+            ticker.join(2)
+        assert finished.is_set()
+        texts = [msg.text for msg in core.list_messages("meeting", "bot_1")]
+        assert any("Chat during encode" in text for text in texts)
+        assert any("[voice]" in text for text in texts)

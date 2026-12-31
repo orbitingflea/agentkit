@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 import tempfile
 import threading
 import time
 import uuid
 from collections import deque
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 from agentkit.chat._types import DeliveryUnknown, PartialDelivery
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DEFAULT_MAX_CHAT_CHARS",
     "CallChat",
+    "encode_m4a_from_wav",
     "ingest_clip",
     "prepare_turn_endpoint",
     "split_chat_text",
@@ -32,6 +35,8 @@ __all__ = [
 
 DEFAULT_MAX_CHAT_CHARS = 1000
 _ECHO_WINDOW_S = 60.0
+_FFMPEG_TIMEOUT = 15.0
+_M4A_BITRATE = "24k"
 _T = TypeVar("_T")
 
 logger = logging.getLogger("agentkit.chat.voice_connector")
@@ -50,15 +55,105 @@ def prepare_turn_endpoint(runtime: T3Runtime) -> TurnEndpointFn | None:
     return runtime.client.detect_voice_turn_endpoint
 
 
+def _is_valid_m4a(data: bytes) -> bool:
+    if len(data) < 12 or data[4:8] != b"ftyp":
+        return False
+    pos = 0
+    has_moov = False
+    has_mdat = False
+    while pos + 8 <= len(data):
+        size = int.from_bytes(data[pos : pos + 4], "big")
+        box_type = data[pos + 4 : pos + 8]
+        header = 8
+        if size == 1:
+            if pos + 16 > len(data):
+                return False
+            size = int.from_bytes(data[pos + 8 : pos + 16], "big")
+            header = 16
+        elif size == 0:
+            size = len(data) - pos
+        if size < header or pos + size > len(data):
+            return False
+        if box_type == b"moov" and size > header:
+            has_moov = True
+        elif box_type == b"mdat" and size > header:
+            has_mdat = True
+        pos += size
+    return pos == len(data) and has_moov and has_mdat
+
+
+def encode_m4a_from_wav(wav_bytes: bytes) -> bytes | None:
+    """Compress a WAV payload to M4A (AAC) via `ffmpeg`, returning `None` on failure."""
+    if not wav_bytes:
+        return None
+    with tempfile.TemporaryDirectory(prefix="agentkit-m4a-") as tmp_dir:
+        out_path = Path(tmp_dir) / "clip.m4a"
+        try:
+            proc = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-threads",
+                    "1",
+                    "-f",
+                    "wav",
+                    "-i",
+                    "pipe:0",
+                    "-vn",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    _M4A_BITRATE,
+                    "-movflags",
+                    "+faststart",
+                    "-f",
+                    "ipod",
+                    str(out_path),
+                ],
+                input=wav_bytes,
+                capture_output=True,
+                timeout=_FFMPEG_TIMEOUT,
+                check=False,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
+            logger.warning(
+                "ffmpeg unavailable for voice M4A encoding; using WAV: %s", exc
+            )
+            return None
+        if proc.returncode != 0 or not out_path.is_file():
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            logger.warning(
+                "ffmpeg failed to encode voice M4A; using WAV: %s",
+                err or proc.returncode,
+            )
+            return None
+        try:
+            data = out_path.read_bytes()
+        except OSError as exc:
+            logger.warning("Failed to read encoded voice M4A; using WAV: %s", exc)
+            return None
+    if not _is_valid_m4a(data):
+        logger.warning("ffmpeg produced invalid M4A output; using WAV")
+        return None
+    return data
+
+
 def ingest_clip(ingest: Callable[..., _T], clip: AudioClip) -> _T:
-    """Pass `clip` to `ingest` as a message with its recording attached."""
+    """Pass `clip` to `ingest` as a message with its compressed M4A or fallback WAV recording."""
     text = format_voice_message(clip)
     if not clip.wav_bytes:
         return ingest(text, blocks_post=False)
+    m4a_bytes = encode_m4a_from_wav(clip.wav_bytes)
+    payload, ext = (
+        (m4a_bytes, "m4a") if m4a_bytes is not None else (clip.wav_bytes, "wav")
+    )
     with tempfile.TemporaryFile() as fp:
-        fp.write(clip.wav_bytes)
+        fp.write(payload)
         fp.seek(0)
-        name = f"{clip.utterance_id}-{clip.chunk_index}.wav"
+        name = f"{clip.utterance_id}-{clip.chunk_index}.{ext}"
         return ingest(text, blocks_post=False, files=[(name, fp)])
 
 
