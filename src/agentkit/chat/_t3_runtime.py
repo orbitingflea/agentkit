@@ -215,11 +215,11 @@ class T3Runtime:
             pending = self._pending_prompts.get(session_id, "")
             sent = self._sent_prompts.get(session_id, "")
             voice = self._voice
-        speaks = voice is not None and voice.join(session_id)
+        chat_thread_id = voice.join(session_id) if voice is not None else None
         # Without a voice call the agent answers with `post`, which has its own prompt.
         first, later = self._system_prompt or pending, self._reply_hint
         known = (self._system_prompt, sent, later)
-        if voice is not None and speaks:
+        if voice is not None and chat_thread_id is not None:
             first = later = voice.prompt
             known = (later,)
         # Retries reuse both ids so T3 replays the first receipt instead of
@@ -235,7 +235,7 @@ class T3Runtime:
                 # prompt yet; explicit runtime prompt overrides Core's default.
                 prompt = "" if messages else first
                 sent_system_prompt = (
-                    prompt if not speaks and "--after" in prompt else ""
+                    prompt if chat_thread_id is None and "--after" in prompt else ""
                 )
                 if messages and later and not _has_any(messages, known):
                     prompt = later
@@ -252,9 +252,11 @@ class T3Runtime:
                     "createdBy": "user",
                     "creationSource": "web",
                 }
-                if speaks:
+                if chat_thread_id is not None:
                     command["context"] = _VOICE_CONTEXT
                 result = rpc(ws, "orchestration.dispatchCommand", command, deadline)
+                if voice is not None and chat_thread_id is not None:
+                    voice.speak_in(session_id, chat_thread_id)
                 if sent_system_prompt:
                     with self._lock:
                         self._sent_prompts[session_id] = sent_system_prompt

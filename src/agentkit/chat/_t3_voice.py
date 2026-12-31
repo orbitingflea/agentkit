@@ -64,19 +64,30 @@ class T3Voice:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def join(self, session_id: str) -> bool:
-        """Listen to the T3 thread, and return whether its agents can speak now."""
+    def join(self, session_id: str) -> str | None:
+        """Listen to the T3 thread, and return the chat thread its agents can speak in.
+
+        Pass that thread to `speak_in` once T3 has the message.
+        """
         subs = self.router.subscriptions_for(session_id)
         if len(subs) != 1:
-            return False  # Speech names no chat thread, so there must be only one.
+            return None  # Speech names no chat thread, so there must be only one.
         with self._lock:
             if self._closed:
-                return False
+                return None
             call = self._calls.get(session_id)
-            if call is None or not call.renew(subs[0].thread_id):
-                call = _Call(self, session_id, subs[0].thread_id)
-                self._calls[session_id] = call
-        return call.wait_joined()
+            if call is None or not call.renew():
+                call = self._calls[session_id] = _Call(self, session_id)
+        return subs[0].thread_id if call.wait_joined() else None
+
+    def speak_in(self, session_id: str, chat_thread_id: str) -> None:
+        """Post speech in `chat_thread_id` from now on.
+
+        Before T3 has a message from that chat, speech still answers an earlier chat.
+        """
+        with self._lock:
+            if call := self._calls.get(session_id):
+                call.chat_thread_id = chat_thread_id
 
     def forget(self, call: _Call) -> None:
         with self._lock:
@@ -97,9 +108,9 @@ class T3Voice:
 class _Call:
     """The call of one T3 thread, on its own background thread."""
 
-    def __init__(self, voice: T3Voice, session_id: str, chat_thread_id: str) -> None:
+    def __init__(self, voice: T3Voice, session_id: str) -> None:
         self.session_id = session_id
-        self._chat_thread_id = chat_thread_id
+        self.chat_thread_id: str | None = None
         self._voice = voice
         self._lock = threading.Lock()
         self._settled, self._stop = threading.Event(), threading.Event()
@@ -112,13 +123,9 @@ class _Call:
         )
         self.thread.start()
 
-    def renew(self, chat_thread_id: str) -> bool:
-        """Keep the call for another idle time, or return False if it has ended.
-
-        What the agents say from now on belongs to `chat_thread_id`.
-        """
+    def renew(self) -> bool:
+        """Keep the call for another idle time, or return False if it has ended."""
         with self._lock:
-            self._chat_thread_id = chat_thread_id
             self._used = time.monotonic()
             return not self._ended
 
@@ -239,17 +246,17 @@ class _Call:
         return {"outcome": "completed", "spokenSentenceCount": sentences}
 
     def _post(self, text: str) -> None:
-        router = self._voice.router
-        with self._lock:
-            thread_id = self._chat_thread_id
+        router, thread_id = self._voice.router, self.chat_thread_id
         subs = router.subscriptions_for(self.session_id)
         sub = next((sub for sub in subs if sub.thread_id == thread_id), None)
         actions = router.session(self.session_id)
         if actions is None or sub is None:
-            raise RuntimeError("The agent no longer follows the chat of this call.")
+            raise RuntimeError(
+                "The agent no longer follows the chat that this answers."
+            )
         # A message that the agents do not have yet stops the post.
         after = sub.cursor_msg_id or "none"
-        actions.post(text, after=after, thread=thread_id, force_no_edit=True)
+        actions.post(text, after=after, thread=sub.thread_id, force_no_edit=True)
 
     def _report(self, report: dict[str, Any]) -> None:
         client = self._voice.client

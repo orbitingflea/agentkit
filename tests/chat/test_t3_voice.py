@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -182,11 +183,24 @@ def test_late_speech_stays_out_of_the_next_meeting(
         assert old is not None
         router.unsubscribe(thread_id, old.id)
         router.bind_thread("p1", "k2", thread_id)
-        report = _say(fake, thread_id, "Late.")
-        assert "no longer follows" in report.pop("error")
-        assert report == {"outcome": "error", "spokenSentenceCount": 0}
+        assert "no longer follows" in _say(fake, thread_id, "Late.")["error"]
 
-        router.on_message("p1", "k2", "new meeting")
+        # T3 does not have the first clip of the new meeting until its upload ends.
+        fake.upload_delay = 0.5
+        clip = tmp_path / "clip.wav"
+        clip.write_bytes(b"RIFF")
+        first = router.ingest_message(
+            "p1", "k2", "clip", files=[str(clip)], blocks_post=False
+        )
+        with ThreadPoolExecutor() as pool:
+            heard = pool.submit(router.dispatch_ingested, first)
+            wait_until(
+                lambda: any("createUploadUrl" in tag for tag, _ in fake.requests)
+            )
+            assert "no longer follows" in _say(fake, thread_id, "Later.")["error"]
+            assert len(fake.commands("message.dispatch")) == 1
+            heard.result()
+        wait_until(lambda: len(fake.commands("message.dispatch")) == 2)
         _say(fake, thread_id, "Welcome.")
         assert _sent(adapter) == ["Welcome."]
 
