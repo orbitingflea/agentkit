@@ -7,7 +7,7 @@ import threading
 import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentkit.chat._attachments import Attachment
 from agentkit.chat._bounded import BoundedDict
@@ -16,6 +16,23 @@ from agentkit.chat._t3_failures import is_int_seq
 from agentkit.chat._types import SessionInvalidError
 from agentkit.chat._validate import check_str, positive_int, require_str
 
+if TYPE_CHECKING:
+    from agentkit.chat._t3_voice import T3Voice
+
+# Marks a message as meeting speech, so T3 Code lets its fast agent hear it too and
+# tells the agents to answer with `voice_speak`.
+_VOICE_CONTEXT: dict[str, Any] = {
+    "version": 1,
+    "records": [
+        {
+            "version": 1,
+            "contextId": "fork_live_voice",
+            "kind": "fork-live-voice",
+            "label": "Live voice",
+            "payload": {"replyMode": "spoken", "surface": "meeting"},
+        }
+    ],
+}
 # Matches JavaScript's String.prototype.trim() (WhiteSpace + LineTerminator).
 _JS_WHITESPACE = (
     " \t\r\n\v\f\xa0\ufeff\u1680"
@@ -23,6 +40,17 @@ _JS_WHITESPACE = (
     "\u2028\u2029\u202f\u205f\u3000"
 )
 logger = logging.getLogger("agentkit.chat.t3code")
+
+
+def _has_any(messages: list[Any], prompts: Sequence[str]) -> bool:
+    # A thread bound with T3 history never saw the system prompt; T3 returns
+    # only a recent window, so long threads may see the hint again.
+    return any(
+        isinstance(message, dict)
+        and isinstance(text := message.get("text"), str)
+        and any(prompt and prompt in text for prompt in prompts)
+        for message in messages
+    )
 
 
 class T3Runtime:
@@ -94,6 +122,7 @@ class T3Runtime:
         self._pending_prompts: BoundedDict[str, str] = BoundedDict(cap)
         self._sent_prompts: BoundedDict[str, str] = BoundedDict(cap)
         self._watchers: set[object] = set()
+        self._voice: T3Voice | None = None
         self._observed_snapshot_seq: int | None = None
         self._observed_thread_seq: BoundedDict[str, int] = BoundedDict(cap)
         self._pending_dispatches: BoundedDict[str, int] = BoundedDict(cap)
@@ -184,6 +213,15 @@ class T3Runtime:
     ) -> None:
         with self._lock:
             pending = self._pending_prompts.get(session_id, "")
+            sent = self._sent_prompts.get(session_id, "")
+            voice = self._voice
+        speaks = voice is not None and voice.join(session_id)
+        # Without a voice call the agent answers with `post`, which has its own prompt.
+        first, later = self._system_prompt or pending, self._reply_hint
+        known = (self._system_prompt, sent, later)
+        if voice is not None and speaks:
+            first = later = voice.prompt
+            known = (later,)
         # Retries reuse both ids so T3 replays the first receipt instead of
         # delivering the message twice.
         command_id = str(uuid.uuid4())
@@ -195,16 +233,12 @@ class T3Runtime:
                 _, messages = live_thread(ws, session_id, deadline)
                 # An empty T3 history means the agent has not seen the system
                 # prompt yet; explicit runtime prompt overrides Core's default.
-                prompt = "" if messages else (self._system_prompt or pending)
+                prompt = "" if messages else first
                 sent_system_prompt = prompt if prompt and "--after" in prompt else ""
-                if (
-                    not prompt
-                    and messages
-                    and self._needs_reply_hint(session_id, messages)
-                ):
-                    prompt = self._reply_hint
+                if messages and later and not _has_any(messages, known):
+                    prompt = later
                 text = f"{prompt}\n\n{input_text}" if prompt else input_text
-                command = {
+                command: dict[str, Any] = {
                     "type": "message.dispatch",
                     "commandId": command_id,
                     "threadId": session_id,
@@ -216,6 +250,8 @@ class T3Runtime:
                     "createdBy": "user",
                     "creationSource": "web",
                 }
+                if speaks:
+                    command["context"] = _VOICE_CONTEXT
                 result = rpc(ws, "orchestration.dispatchCommand", command, deadline)
                 if sent_system_prompt:
                     with self._lock:
@@ -234,6 +270,16 @@ class T3Runtime:
                 self._pending_dispatches.pop(session_id, None)
             raise
         self._drop_pending(session_id)
+
+    def attach_voice(self, voice: T3Voice) -> None:
+        """Send later turns as voice whenever `voice` can join the thread's call."""
+        with self._lock:
+            self._voice = voice
+
+    def detach_voice(self, voice: T3Voice) -> None:
+        with self._lock:
+            if self._voice is voice:
+                self._voice = None
 
     def attach_watcher(
         self, watcher: object, *, observed_seq: int | None = None
@@ -291,19 +337,6 @@ class T3Runtime:
                 )
 
         self._client.with_retries(attempt)
-
-    def _needs_reply_hint(self, session_id: str, messages: list[Any]) -> bool:
-        # A thread bound with T3 history never saw the system prompt; T3 returns
-        # only a recent window, so long threads may see the hint again.
-        with self._lock:
-            sent = self._sent_prompts.get(session_id, "")
-        markers = [m for m in (self._system_prompt, sent, self._reply_hint) if m]
-        return bool(self._reply_hint) and not any(
-            isinstance(message, dict)
-            and isinstance(text := message.get("text"), str)
-            and any(marker in text for marker in markers)
-            for message in messages
-        )
 
     def _drop_pending(self, session_id: str) -> None:
         with self._lock:
