@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.audio import tone
+from support.audio import FAKE_M4A, fake_ffmpeg_m4a, has_ffmpeg_aac, tone
 
 from agentkit.chat._voice_connector import encode_m4a_from_wav, ingest_clip
 from agentkit.chat._voice_segmenter import AudioClip, encode_wav_pcm16
@@ -44,9 +44,18 @@ def _capture_ingest(clip: AudioClip) -> tuple[str, list[tuple[str, bytes]]]:
     return recorded[0]
 
 
-def test_encode_m4a_from_wav_compresses_and_ingest_attaches_m4a(
-    tmp_path: Path,
+def test_ingest_clip_attaches_m4a_when_ffmpeg_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    clip = _sample_clip()
+    monkeypatch.setattr(subprocess, "run", fake_ffmpeg_m4a)
+    text, files = _capture_ingest(clip)
+    assert "[voice] Alice" in text
+    assert files == [("u-1-1.m4a", FAKE_M4A)]
+
+
+@pytest.mark.skipif(not has_ffmpeg_aac(), reason="ffmpeg with AAC encoder unavailable")
+def test_encode_m4a_from_wav_compresses_with_real_ffmpeg(tmp_path: Path) -> None:
     clip = _sample_clip(encode_wav_pcm16(tone(2.0)))
     m4a = encode_m4a_from_wav(clip.wav_bytes)
     assert m4a is not None
@@ -115,7 +124,10 @@ def test_ingest_clip_skips_attachment_when_wav_empty(
     assert not called
 
 
-@pytest.mark.parametrize("mode", ["missing", "timeout", "nonzero", "invalid_output"])
+@pytest.mark.parametrize(
+    "mode",
+    ["missing", "timeout", "nonzero", "invalid_output", "truncated_ftyp"],
+)
 def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
     mode: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -128,6 +140,9 @@ def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
             raise subprocess.TimeoutExpired(cmd, 15.0)
         if mode == "nonzero":
             return subprocess.CompletedProcess(cmd, 1, b"", b"encoder error")
+        if mode == "truncated_ftyp":
+            Path(cmd[-1]).write_bytes(b"\x00\x00\x00\x1cftypM4A \x00\x00\x02\x00")
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
         Path(cmd[-1]).write_bytes(b"not-an-m4a")
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 

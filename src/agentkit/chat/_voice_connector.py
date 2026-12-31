@@ -55,6 +55,33 @@ def prepare_turn_endpoint(runtime: T3Runtime) -> TurnEndpointFn | None:
     return runtime.client.detect_voice_turn_endpoint
 
 
+def _is_valid_m4a(data: bytes) -> bool:
+    if len(data) < 12 or data[4:8] != b"ftyp":
+        return False
+    pos = 0
+    has_moov = False
+    has_mdat = False
+    while pos + 8 <= len(data):
+        size = int.from_bytes(data[pos : pos + 4], "big")
+        box_type = data[pos + 4 : pos + 8]
+        header = 8
+        if size == 1:
+            if pos + 16 > len(data):
+                return False
+            size = int.from_bytes(data[pos + 8 : pos + 16], "big")
+            header = 16
+        elif size == 0:
+            size = len(data) - pos
+        if size < header or pos + size > len(data):
+            return False
+        if box_type == b"moov" and size > header:
+            has_moov = True
+        elif box_type == b"mdat" and size > header:
+            has_mdat = True
+        pos += size
+    return pos == len(data) and has_moov and has_mdat
+
+
 def encode_m4a_from_wav(wav_bytes: bytes) -> bytes | None:
     """Compress a WAV payload to M4A (AAC) via `ffmpeg`, returning `None` on failure."""
     if not wav_bytes:
@@ -108,7 +135,7 @@ def encode_m4a_from_wav(wav_bytes: bytes) -> bytes | None:
         except OSError as exc:
             logger.warning("Failed to read encoded voice M4A; using WAV: %s", exc)
             return None
-    if len(data) < 12 or data[4:8] != b"ftyp":
+    if not _is_valid_m4a(data):
         logger.warning("ffmpeg produced invalid M4A output; using WAV")
         return None
     return data

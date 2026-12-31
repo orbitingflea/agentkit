@@ -38,7 +38,7 @@ python -m pytest
 (cd src/agentkit/_sync && npm ci && npm run typecheck && npm test)
 ```
 
-The end-to-end settings test needs the native runner[^bridge] and Node.js. It runs in a temporary home. Some sandbox tests need working user namespaces and `bwrap`. The store's tests need `restic` 0.18 or later[^restic-018] and `rdiff` on `PATH`.
+The end-to-end settings test needs the native runner[^bridge] and Node.js. It runs in a temporary home. Some sandbox tests need working user namespaces and `bwrap`. The store's tests need `restic` 0.18 or later[^restic-018] and `rdiff` on `PATH`. Voice connector M4A compression tests use `ffmpeg` with AAC support when available on `PATH`.
 
 The session reader in `session-reader/`, the [decisions of the artifact store](../store-core/README.md) in `store-core/` and the [decisions of the chat router](../delivery-core/README.md) in `delivery-core/` are written in [Rattle](https://github.com/anthropics/rattle) and need Bazel. Check out Rattle at the commit that `session-reader/MODULE.bazel`[^reader-module] names, build its compiler, and set `RATTLE` to that checkout. The same commands with `bazel test` in place of `bazel build` check the proofs and run the tests. The programs run on x86-64 Linux. An installed agentkit finds `agentkit-session-reader`, `agentkit-store-core` and `agentkit-delivery-core` on `PATH`.
 
