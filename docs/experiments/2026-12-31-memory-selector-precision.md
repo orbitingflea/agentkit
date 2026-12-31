@@ -26,7 +26,7 @@ In one week of real use, agents opened 3.6% of the delivered items. For the alwa
 
 - **Cases:** windows of one to three consecutive selector runs from real sessions, replayed on one frozen copy of the item pool. No thread is in two sets. Development used 17 windows. A first held-out set of 31 windows failed, because its best design had 33% precision and 15% recall. It then became development data. The final set has 50 new windows with 129 runs.
 - **Judge:** a model that sees the full session up to that moment, the standing rules and the bodies of all items that any design proposed. An item is useful if the agent needs it for its current work and does not know it yet. Opus 5.6 is the main judge, and GPT-6.3 Astra is the second judge.
-- **Hand audit:** the author judged 40 delivered items without seeing the model labels and agreed with Opus on 32 and with Astra on 31.
+- **Hand audit:** the agent that ran the experiment judged 40 delivered items without seeing the model labels and agreed with Opus on 32 and with Astra on 31.
 - **Precision** is the share of useful items among the delivered ones. **Recall** is the share of delivered items among all useful ones that any design proposed.
 - The prompts, thresholds and decision rule were fixed before the first call on the final set.
 
