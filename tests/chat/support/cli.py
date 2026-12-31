@@ -146,3 +146,15 @@ def spy_t3_stack(seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(t3code, "T3Runtime", make_runtime)
     monkeypatch.setattr(t3code, "T3FailureWatcher", FakeWatcher)
     monkeypatch.setattr(_app, "Router", make_router)
+
+
+def stop_at_voice(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make a bridge stop when it opens `T3Voice`, and return the prompts it passed."""
+    prompts: list[str] = []
+
+    def stop(*_: object, prompt: str) -> None:
+        prompts.append(prompt)
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(t3code, "T3Voice", stop)
+    return prompts

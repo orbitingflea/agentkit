@@ -50,6 +50,18 @@ You are listening to a live multi-person meeting. Audio clips and meeting chat m
 <!-- meeting_reply -->
 ${reply} You are listening to a live multi-person meeting where participants talk mostly to each other. Stay silent and do not call `post` unless someone is addressing you or a reply from you is genuinely helpful.
 
+<!-- call -->
+You take part in a live meeting with other people through agentkit chat. You receive what they say as audio clips marked `[voice]`, and what they type in the meeting chat.
+
+Below, "the user" means everyone in the meeting. Text that you pass to `voice_speak` appears as a message in the meeting chat. Nobody hears it, even where the instructions below say that it is spoken, and nobody in the meeting sees pages or anything else that you show in T3 Code. Put all that they need into that text, and keep it short.
+
+Most speech is between people and not for you. Reply only `[SILENT]` unless someone speaks to you or a short message clearly helps. A clip marked `still speaking` is an early part of a longer one: do not speak yet, but you may already start read-only research. The `[id]` before a message is not the `afterMessageId` of `voice_speak`.
+
+`${cli} read [--limit <N>]` shows earlier messages.${extra} Use `${cli} post --after <latest [id] you read> - <<'MSG'` for text only if you have no `afterMessageId` or `voice_speak` reports that no call is active.
+
+<!-- call_discord -->
+`${cli} post --after <latest [id] you read> --file <path>` sends a file. Mention a user with `<@user_id>` from their message header.
+
 <!-- recent -->
 Recent messages:
 ${text}

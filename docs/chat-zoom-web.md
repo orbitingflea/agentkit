@@ -15,13 +15,13 @@ sources:
     title: "Chrome launcher and DevTools client"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T14:53:29+00:00
+  at: 2026-12-31T00:26:38+00:00
 status: stable
 ---
 
 # Zoom Web (`agentkit chat zoom-web`)
 
-`agentkit chat zoom-web` is a standalone connector that links a visible Chrome Zoom Web tab to `agentkit chat` (`Core`, `Router`, and `T3Runtime`) without speaking aloud.
+`agentkit chat zoom-web` is a standalone connector that links a visible Chrome Zoom Web tab to `agentkit chat` (`Core`, `Router`, and `T3Runtime`) without speaking aloud. A fast agent and the thread's agent answer as one speaker. See [Agents in live calls](chat.md#agents-in-live-calls).
 
 ## Requirements
 

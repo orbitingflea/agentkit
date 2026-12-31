@@ -12,11 +12,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.cli import bridge_config, write_config
+from support.cli import bridge_config, stop_at_voice, write_config
 from support.t3_server import FakeT3
 from support.zoom_web_cdp import FakeCdpServer
 
 from agentkit.chat._app import ENV_T3_TOKEN
+from agentkit.chat._prompts import meeting_call_prompt
 from agentkit.chat._zoom_web_cli import ENV_ZOOM_WEB_CONFIG, load_config
 from agentkit.chat.zoom_web import cli_entrypoint
 
@@ -162,3 +163,16 @@ def test_cli_entrypoint_boots_attach_mode_and_validates_session(
                 done.set()
                 stopper.join(timeout=3.0)
             assert rc == 0
+
+
+def test_the_bridge_tells_the_agents_how_to_speak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompts = stop_at_voice(monkeypatch)
+    with contextlib.closing(FakeT3()) as t3, FakeCdpServer() as cdp:
+        monkeypatch.setenv(ENV_T3_TOKEN, t3.token)
+        config = _base_config(tmp_path, t3.base_url)
+        path = write_config(tmp_path, config)
+        flags = ["--config", str(path), "--cdp-url", cdp.cdp_url]
+        assert cli_entrypoint(flags) == 2
+    assert prompts == [meeting_call_prompt(config["socket_path"])]

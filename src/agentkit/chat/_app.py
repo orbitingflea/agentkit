@@ -141,14 +141,16 @@ def open_t3_stack(
     externals: Sequence[ExternalBackend] = (),
     resolve_open_project: Callable[[str | None], str] | None = None,
     validate_bind_session: Callable[[str], None] | None = None,
+    voice_prompt: str = "",
 ) -> Generator[T3Stack]:
     """Open `Core -> Router -> T3Bridge -> T3FailureWatcher` and unwind in reverse.
 
-    Shutdown order is strictly `watcher -> bridge -> router -> core`, including
-    on partial initialization failures. Optional `agentkit.chat.t3code` imports stay
-    lazy until this helper is called.
+    A meeting passes `voice_prompt` to add `T3Voice`, so T3 Code's fast agent takes
+    part. Shutdown order is strictly `voice -> watcher -> bridge -> router -> core`,
+    including on partial initialization failures. Optional `agentkit.chat.t3code`
+    imports stay lazy until this helper is called.
     """
-    from agentkit.chat.t3code import T3Bridge, T3FailureWatcher
+    from agentkit.chat.t3code import T3Bridge, T3FailureWatcher, T3Voice
 
     with contextlib.ExitStack() as stack:
         core = stack.enter_context(Core(data_dir=data_dir, adapter=adapter))
@@ -171,6 +173,8 @@ def open_t3_stack(
             )
         )
         stack.enter_context(T3FailureWatcher(router, runtime))
+        if voice_prompt:
+            stack.enter_context(T3Voice(router, runtime, prompt=voice_prompt))
         yield T3Stack(core=core, router=router)
 
 
@@ -184,6 +188,7 @@ def run_bridge(
     handle_signals: bool = False,
     externals: Sequence[ExternalBackend] = (),
     resolve_open_project: Callable[[str | None], str] | None = None,
+    voice_prompt: str = "",
 ) -> None:
     """Run `adapter` on a T3 stack until it stops. `start` adds helpers to the stack.
 
@@ -204,6 +209,7 @@ def run_bridge(
                 externals=externals,
                 resolve_open_project=resolve_open_project,
                 validate_bind_session=runtime.validate_session,
+                voice_prompt=voice_prompt,
             )
         )
         adapter.bind(t3.router)

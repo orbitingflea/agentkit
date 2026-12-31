@@ -29,6 +29,7 @@ from agentkit.chat._app_config import (
     reject_unknown_keys,
     require_path,
 )
+from agentkit.chat._prompts import meeting_call_prompt
 from agentkit.chat._validate import check_seconds, opt_bool, positive_int, segment
 from agentkit.chat._voice_connector import DEFAULT_MAX_CHAT_CHARS
 from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
@@ -309,6 +310,7 @@ def run(argv: Sequence[str] | None = None) -> int:
                     socket_path=config.socket_path,
                     system_prompt=prompt,
                     validate_bind_session=runtime.validate_session,
+                    voice_prompt=meeting_call_prompt(config.socket_path),
                 )
             )
             if session_id is not None:

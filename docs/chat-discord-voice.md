@@ -21,7 +21,7 @@ sources:
     title: "discord-ext-voice-recv"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-26T23:21:57+00:00
+  at: 2026-12-31T00:26:38+00:00
 status: stable
 ---
 
@@ -33,7 +33,7 @@ status: stable
 
 - **Join:** join the call, then mention the bot in the voice channel's text chat. The bot joins muted.
 - **Listen:** each person's speech becomes a separate audio clip, cut at natural pauses. By default, 1.4 seconds of silence end a clip. Long speech is sent in parts before the person stops. Text in the voice channel's chat also reaches the agent while the bot is in the call.
-- **Reply:** the agent writes only in the chat of that voice channel, and never speaks. Speech does not require an answer. While the agent works, the chat shows that the bot is typing.
+- **Reply:** a fast agent and the thread's agent answer as one speaker, only in the chat of that voice channel and never aloud. See [Agents in live calls](chat.md#agents-in-live-calls). Speech does not require an answer. While the agent works, the chat shows that the bot is typing.
 - **Leave:** the bot leaves when the last person leaves. Anyone with permission to disconnect members can remove it earlier. The agent has no command to leave.[^adapter]
 
 The bot can be in one voice channel per server. Each voice channel keeps one agent thread, so a later call continues the same conversation.
