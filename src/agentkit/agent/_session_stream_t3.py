@@ -131,34 +131,30 @@ class T3SessionTarget:
     def initial_cursor(self) -> T3SessionCursor:
         return T3SessionCursor()
 
-    def check(self) -> SessionTargetStatus:
+    def _first_page(self, **options: Any) -> Mapping[str, Any] | None:
+        """Return None when T3 cannot answer; a removed `base_dir` starts no program."""
+        if self.base_dir is not None and not os.path.isdir(self.base_dir):
+            return None
         try:
-            next(
+            return next(
                 iter_t3_pages(
                     self.thread_id,
                     base_dir=self.base_dir,
                     run_id=self.run_id,
-                    limit=0,
+                    **options,
                 )
             )
-            return "live"
         except (ConfigError, SessionViewError):
-            return "unreadable"
+            return None
+
+    def check(self) -> SessionTargetStatus:
+        return "unreadable" if self._first_page(limit=0) is None else "live"
 
     def is_quiet(self, quiet_stamp: Sequence[int]) -> bool:
         if len(quiet_stamp) != 1:
             return False
-        try:
-            pages = iter_t3_pages(
-                self.thread_id,
-                base_dir=self.base_dir,
-                run_id=self.run_id,
-                after_position=quiet_stamp[0],
-                limit=1,
-            )
-            return not next(pages)["items"]
-        except (ConfigError, SessionViewError):
-            return False
+        page = self._first_page(after_position=quiet_stamp[0], limit=1)
+        return page is not None and not page["items"]
 
     def read(
         self,

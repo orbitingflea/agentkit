@@ -30,7 +30,7 @@ sources:
     title: "Memory selector plugin"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-29T01:24:18+00:00
+  at: 2026-12-31T04:06:33+00:00
 status: stable
 ---
 
@@ -193,7 +193,7 @@ The helper must have `stateless = true` and no other plugin; otherwise the plugi
 
 `agentkit memory drain --all` runs queue GC, reconciles pending snapshot commits, drains ready extraction nudges, and runs at most one due Compactor unit per pool.
 
-Each session has a bookmark in `<state_dir>/bookmarks`. A hook, nudge or extraction writes a `.pending` marker beside the bookmark, and the marker stays until a read finds nothing left to extract. A drain checks every bookmark with a `.pending` marker and the next 8 unmarked ones in turn, so the number of sessions it reads does not grow with the number of old sessions.[^drain] The turn through the unmarked bookmarks finds text written without a hook, restores a missing `.pending` marker on any pending bookmark, and removes bookmarks whose transcript file is gone. With 2,400 unmarked bookmarks and the timer below, one full turn takes about 5 hours.
+Each session has a bookmark in `<state_dir>/bookmarks`. A hook, nudge or extraction writes a `.pending` marker beside the bookmark, and the marker stays until a read finds nothing left to extract. A drain checks every bookmark with a `.pending` marker and the next 8 unmarked ones in turn, so the number of sessions it reads does not grow with the number of old sessions.[^drain] The turn through the unmarked bookmarks finds text written without a hook, restores a missing `.pending` marker on any pending bookmark, and removes bookmarks whose transcript file is gone. A bookmark of a T3 server whose base directory is gone stays, and a drain does not start `t3` for it, so extraction continues if the directory comes back. With 2,400 unmarked bookmarks and the timer below, one full turn takes about 5 hours.
 
 On systemd hosts, install the shipped user units:
 
