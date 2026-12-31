@@ -227,3 +227,18 @@ def test_waiting_claim_does_not_rewrite_unchanged_bookmark_or_marker(
     assert name in threads.asked
     assert bm_file not in written
     assert marker not in written
+
+
+def test_a_removed_server_folder_costs_no_t3_call_and_loses_no_request(
+    threads: _Threads,
+) -> None:
+    name = "thread-0"
+    threads.lengths[name] += 1
+    threads.trigger(name, 1000.0)
+    away = threads.base.rename(threads.base.with_name("away"))
+    for tick in range(_THREADS // _SWEEP_WINDOW):
+        assert threads.drain(1000.0 + _IDLE_S + tick) == []
+        assert threads.asked == []
+    assert not threads.base.exists()
+    away.rename(threads.base)
+    assert threads.drain(1100.0 + _IDLE_S) == [threads.keys[name]]
