@@ -16,10 +16,12 @@ sources:
 generated:
   by: claude-code/claude-opus-5-6
   at: 2026-12-25T09:33:17+00:00
-status: stable
+status: deprecated
 ---
 
 # Memory Selector Prompt & Model Matrix Experiment (2026-12-21)
+
+[Memory selector precision](2026-12-31-memory-selector-precision.md) replaces the decision of this record.
 
 **Date:** 2026-12-21  
 **Scope:** Two-wave memory selector (`agentkit.memory.helper_plugin`) prompt families, reasoning effort (`claude-haiku-5-5` low/med/high, `gemini-helium` med/high), `agy` prompt caching, and LiteLLM API-equivalent cost.  

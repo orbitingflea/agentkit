@@ -6,6 +6,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -37,6 +38,7 @@ from agentkit.memory import (
 from agentkit.memory._compactor import CompactorMode, CompactorOutcome, run_compactor
 from agentkit.memory._publish import PublishResult
 from agentkit.memory._routing import Channel, ChannelScan, PoolRouting
+from agentkit.memory.helper_plugin import handle
 from tests.memory._compactor_mcp_client import mcp_test_env
 
 
@@ -354,6 +356,26 @@ def err_record(kind: str = "timed_out", msg: str = "err") -> SimpleNamespace:
         error_message=msg,
         duration_ms=50,
         usage=SimpleNamespace(),
+    )
+
+
+def handle_checked(
+    ctx: Any, results: Sequence[Any], grades: Mapping[str, int] | None = None
+) -> Any:
+    """Handle one scan wave and the check wave, which grades each note 8 by default."""
+    out = handle(ctx, results)
+    if getattr(out, "agentkit_helper_control", None) != "more_requests":
+        return out
+    (check,) = out.requests
+    assert (check.key, check.launch) == ("check", "check")
+    notes = check.prompt.partition("# Notes\n")[2]
+    reply = {
+        item_id: ["edit the file", (grades or {}).get(item_id, 8)]
+        for item_id in re.findall(r"^- (\S+) \[", notes, re.MULTILINE)
+    }
+    return handle(
+        ctx._replace(final_round=True),
+        (BatchResult("check", ok_record(json.dumps(reply))),),
     )
 
 

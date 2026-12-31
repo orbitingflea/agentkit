@@ -399,7 +399,7 @@ def test_overlay_merge_combines_distinct_pool_channel_labels(
     more = selector_handle(ctx, (BatchResult("root", ok_root),))
     assert getattr(more, "agentkit_helper_control", None) == "more_requests"
     ch_req = next(r for r in more.requests if r.key == "channel:personal-wiki")
-    assert expected_merged in (ch_req.system_prompt or "")
+    assert "Notes about `personal-wiki`:" in (ch_req.system_prompt or "")
 
 
 def test_lint_virtual_pool_preserves_dotfile_and_h5_issue_order() -> None:

@@ -25,6 +25,17 @@ def safe_realpath(raw: str, *, base_dir: Path | None = None) -> Path | None:
         return None
 
 
+def worktree_root(raw_cwd: str) -> Path | None:
+    """Return the nearest folder from `raw_cwd` upwards that holds `.git`."""
+    cwd = safe_realpath(raw_cwd) if raw_cwd else None
+    if cwd is None:
+        return None
+    try:
+        return next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), None)
+    except OSError:
+        return None
+
+
 _FALSY_ORGANIZER_ENV = frozenset({"", "0", "false", "no", "off"})
 
 

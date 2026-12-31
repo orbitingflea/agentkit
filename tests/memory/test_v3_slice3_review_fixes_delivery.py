@@ -106,50 +106,46 @@ def test_i10_i16_changed_read_item_delivered_once_and_legacy_injected_resurfaces
 
     read_map = {s_read: {"sha256": rev1, "read_seq": 1}}
     p2 = plan_delivery(
-        [CandidatePick(id=s_read, grade=3, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=s_read, grade=8)],
         snap_v2,
         session_id="sess-i16",
         session_round=1,
         injected={s_read: {"round": 1, "line_hash": lh_v1}},
         read_map=read_map,
         seen_conflicts={},
-        turn_key="r2",
     )
     assert [m.id for m in p2.chunks[0].delivered_items] == [s_read]
 
     p3 = plan_delivery(
-        [CandidatePick(id=s_read, grade=3, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=s_read, grade=8)],
         snap_v2,
         session_id="sess-i16",
         session_round=2,
         injected={s_read: {"round": 2, "line_hash": lh_v2}},
         read_map=read_map,
         seen_conflicts={},
-        turn_key="r3",
     )
     assert p3.chunks == ()
 
     p_leg_11 = plan_delivery(
-        [CandidatePick(id=s_legacy, grade=2, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=s_legacy, grade=5)],
         snap_v2,
         session_id="sess-i10",
         session_round=10,
         injected={s_legacy: {}},
         read_map={},
         seen_conflicts={},
-        turn_key="l11",
     )
     assert p_leg_11.chunks == ()
 
     p_leg_12 = plan_delivery(
-        [CandidatePick(id=s_legacy, grade=2, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=s_legacy, grade=5)],
         snap_v2,
         session_id="sess-i10",
         session_round=11,
         injected={s_legacy: {}},
         read_map={},
         seen_conflicts={},
-        turn_key="l12",
     )
     assert [m.id for m in p_leg_12.chunks[0].delivered_items] == [s_legacy]
 
@@ -193,14 +189,13 @@ def test_i14_orphaned_conflict_member_preserved_in_replay_and_delivery(
     assert l1 in rp.text
 
     dp = plan_delivery(
-        [CandidatePick(id=s_orph, grade=3, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=s_orph, grade=8)],
         snap,
         session_id="sess-i14b",
         session_round=0,
         injected={},
         read_map={},
         seen_conflicts={},
-        turn_key="k14",
     )
     assert (
         "[CONFLICT" in dp.chunks[0].text

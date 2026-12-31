@@ -42,8 +42,15 @@ from agentkit.memory._stats_signals import compute_channel_signals
 from agentkit.memory._sync_git import read_git_v3_snapshot
 from agentkit.memory._transcript_window import build_next_window, verify_quote_in_window
 from agentkit.memory._write_lint import evaluate_soft_write_lint, log_write_lint_event
-from agentkit.memory.helper_plugin import handle, requests
-from tests.memory._support import append_a1, append_nocommit, compact, git, host_config
+from agentkit.memory.helper_plugin import requests
+from tests.memory._support import (
+    append_a1,
+    append_nocommit,
+    compact,
+    git,
+    handle_checked,
+    host_config,
+)
 
 
 def _make_cfg(
@@ -72,7 +79,7 @@ class _Ctx(NamedTuple):
     events: tuple[dict[str, Any], ...]
     cursor: Any
     options: dict[str, Any]
-    final_round: bool = True
+    final_round: bool = False
 
 
 class _Rec(NamedTuple):
@@ -147,13 +154,12 @@ def test_i05_selector_logs_conflict_partner_deliveries(
         ),
         cursor=None,
         options={"host_config": str(cfg_path)},
-        final_round=True,
     )
     reqs = requests(ctx)
     assert [r.key for r in reqs] == ["global"]
-    posts = handle(
+    posts = handle_checked(
         ctx,
-        (_BatchRes("global", _Rec("ok", json.dumps({"picks": [[s_a, 3]]}))),),
+        (_BatchRes("global", _Rec("ok", json.dumps({"picks": [s_a]}))),),
     )
     assert len(posts) == 1
     posts[0].on_delivered()

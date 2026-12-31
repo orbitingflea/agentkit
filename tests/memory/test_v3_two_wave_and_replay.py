@@ -1,9 +1,11 @@
-"""End-to-end tests for two-wave selector traversal, receipt reconciliation, replay, and freshness."""
+"""End-to-end tests for selector traversal, receipt reconciliation, replay, and freshness."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+
+import pytest
 
 from agentkit.memory import (
     ConflictRecord,
@@ -28,6 +30,7 @@ from agentkit.memory.helper_plugin import handle, requests
 from tests.memory._support import (
     BatchResult,
     SelectorCtx,
+    handle_checked,
     synced_id,
     write_channel,
     write_item,
@@ -40,7 +43,7 @@ from tests.memory.conftest import record_injected
 TS = "2026-12-13T20:15:00Z"
 
 
-def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliation(
+def test_three_wave_traversal_is_one_round_with_receipt_reconciliation(
     tmp_path: Path,
 ) -> None:
     cfg, synced, _, state = write_paths_config(tmp_path)
@@ -83,24 +86,28 @@ def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliati
                 json.dumps(
                     {
                         "channels": ["global", "backend", "frontend", "ops"],
-                        "picks": [[s_buf, 2]],
+                        "picks": [s_buf],
                     }
                 )
             ),
         ),
-        BatchResult("global", _ok(json.dumps({"picks": [[s_glob, 3]]}))),
+        BatchResult("global", _ok(json.dumps({"picks": [s_glob]}))),
     )
     more = handle(ctx_w0, wave0_res)
     assert getattr(more, "agentkit_helper_control", None) == "more_requests"
-    assert [r.key for r in more.requests] == ["channel:backend", "channel:frontend"]
+    assert [r.key for r in more.requests] == [
+        "channel:backend",
+        "channel:frontend",
+        "channel:ops",
+    ]
     assert _load_session_state(_session_path(state, "sess-2w")).round == 0
 
-    ctx_w1 = ctx_w0._replace(final_round=True)
     wave1_res = (
-        BatchResult("channel:backend", _ok(json.dumps({"picks": [[s_be, 3]]}))),
-        BatchResult("channel:frontend", _ok(json.dumps({"picks": [[s_fe, 1]]}))),
+        BatchResult("channel:backend", _ok(json.dumps({"picks": [s_be]}))),
+        BatchResult("channel:frontend", _ok(json.dumps({"picks": [s_fe]}))),
+        BatchResult("channel:ops", _ok(json.dumps({"picks": []}))),
     )
-    posts = handle(ctx_w1, wave1_res)
+    posts = handle_checked(ctx_w0, wave1_res, {s_fe: 3})
     assert len(posts) == 1
     post = posts[0]
     for item_id in (s_glob, s_be, s_buf):
@@ -121,8 +128,8 @@ def test_two_wave_traversal_and_single_round_increment_with_receipt_reconciliati
     assert st_post.delivery is not None and st_post.delivery.posts == []
 
 
-def test_pagination_partial_scan_retry_and_final_round_delivery(
-    tmp_path: Path,
+def test_pagination_partial_scan_retry_and_missing_check_round(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     cfg, synced, _, state = write_paths_config(tmp_path)
     buf_ids = [synced_id(i) for i in range(1, 15)]
@@ -193,22 +200,21 @@ def test_pagination_partial_scan_retry_and_final_round_delivery(
     )
     assert handle(ctx, perm_wave) == ()
 
-    # final_round=True (max_rounds=1) delivers Wave 0 picks without returning more_requests.
+    # Without a round for the check, nothing is delivered.
     ctx_single = ctx._replace(final_round=True)
     reqs3 = requests(ctx_single)
     ok_wave = (
         BatchResult(
             reqs3[0].key,
-            _ok(json.dumps({"channels": ["chan-1"], "picks": [[buf_ids[0], 3]]})),
+            _ok(json.dumps({"channels": ["chan-1"], "picks": [buf_ids[0]]})),
         ),
         *(
             BatchResult(r.key, _ok(json.dumps({"channels": [], "picks": []})))
             for r in reqs3[1:]
         ),
     )
-    posts = handle(ctx_single, ok_wave)
-    assert isinstance(posts, tuple) and len(posts) == 1
-    assert buf_ids[0] in posts[0].text
+    assert handle(ctx_single, ok_wave) == ()
+    assert "its helper needs max_rounds = 3" in caplog.text
 
 
 def test_postcompact_replay_tiers_and_conflict_exclusion(
@@ -250,8 +256,8 @@ def test_postcompact_replay_tiers_and_conflict_exclusion(
     session = "sess-replay"
     record_injected(state, session, [c1, r_old, r_new, ignored])
     unsent = [
-        {"id": u_lo, "line_hash": "", "grade": 2},
-        {"id": u_hi, "line_hash": "", "grade": 3},
+        {"id": u_lo, "line_hash": "", "grade": 5},
+        {"id": u_hi, "line_hash": "", "grade": 8},
     ]
     with _locked_session(state, session) as st:
         st.delivery = SessionDelivery("b", 1, {}, [PendingPost("k", "", unsent, {})])

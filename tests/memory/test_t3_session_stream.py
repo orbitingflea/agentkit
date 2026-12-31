@@ -47,6 +47,7 @@ from agentkit.memory._selector_runtime import (
     target_from_ctx,
 )
 from agentkit.memory._selector_snapshot import load_selector_snapshot
+from agentkit.memory._session_state import SessionTask
 
 
 def _make_config(local_root: Path, state_dir: Path) -> HostConfig:
@@ -280,13 +281,14 @@ def test_t3_cli_nudge_extract_and_selector_thread_id_delivery(
         cwd="",
         repo="",
         turn_context="",
+        task=SessionTask(),
     )
     plan_batch(
         run_state,
         host_paths=cfg.paths,
         session_id="s-sel",
         batch_token="a1b2c3d4",
-        turn_digest="deadbeef",
+        min_grade=4,
         common_log=make_common_log("s-sel", {}, cwd="", repo="", wave=0),
         host_config=None,
         target=t3_target,

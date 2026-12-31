@@ -95,15 +95,13 @@ def test_selector_root_places_l0_buffer_in_system_prompt_before_turn_context(
     pa, pb = pages_a[0], pages_b[0]
 
     assert pa.system_prompt == pb.system_prompt
-    assert "Matched channels:" in pa.system_prompt
+    assert "Channels:" in pa.system_prompt
     assert "- backend: Backend services" in pa.system_prompt
-    assert "Newly buffered items (L0):" in pa.system_prompt
+    assert "New notes:" in pa.system_prompt
     assert s_buf in pa.system_prompt
-    assert pa.system_prompt.index("Matched channels:") < pa.system_prompt.index(
-        "Newly buffered items (L0):"
-    )
+    assert pa.system_prompt.index("Channels:") < pa.system_prompt.index("New notes:")
 
-    assert "Newly buffered items (L0):" not in pa.user_prompt
+    assert "New notes:" not in pa.user_prompt
     assert s_buf not in pa.user_prompt
     assert "First turn prompt" in pa.user_prompt
     assert "Second turn prompt" in pb.user_prompt
@@ -133,9 +131,8 @@ def test_selector_root_buffer_only_and_multi_page_stay_in_system_prompt_and_budg
     seen_ids: set[str] = set()
     for page in pages:
         assert _est_tokens(page.system_prompt) + _est_tokens(page.user_prompt) <= budget
-        assert "(none on this page)" in page.system_prompt
-        assert "Newly buffered items (L0):" in page.system_prompt
-        assert "Newly buffered items (L0):" not in page.user_prompt
+        assert "New notes:" in page.system_prompt
+        assert "New notes:" not in page.user_prompt
         assert "Check cache order" in page.user_prompt
         seen_ids.update(page.item_ids)
     assert seen_ids == {iid for iid, _ in buf_items}

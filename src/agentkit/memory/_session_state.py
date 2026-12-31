@@ -199,6 +199,30 @@ class SessionDelivery:
     posts: list[PendingPost]
 
 
+_MAX_REQUEST_CHARS = 1500
+_MAX_ACTIVITY_CHARS = 6000
+
+
+@dataclass(frozen=True, slots=True)
+class SessionTask:
+    """What the user asked a session for and what it did last, as its selector runs saw it."""
+
+    first_request: str = ""
+    latest_request: str = ""
+    activity: str = ""
+
+    def extended(self, requests: Sequence[str], activity: str) -> SessionTask:
+        """Return the task after one more batch of the session."""
+        asked = [text[:_MAX_REQUEST_CHARS] for text in requests]
+        return SessionTask(
+            first_request=self.first_request or next(iter(asked), ""),
+            latest_request=asked[-1] if asked else self.latest_request,
+            activity="\n".join(filter(None, (self.activity, activity)))[
+                -_MAX_ACTIVITY_CHARS:
+            ],
+        )
+
+
 @dataclass(slots=True)
 class _SessionState:
     injected: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -209,6 +233,7 @@ class _SessionState:
     seen_conflicts: dict[str, dict[str, Any]] = field(default_factory=dict)
     delivery: SessionDelivery | None = None
     target: dict[str, Any] | None = None
+    task: SessionTask = SessionTask()
     warnings: list[str] = field(default_factory=list)
 
     def delivered(self) -> tuple[str, ...]:
@@ -355,6 +380,9 @@ def _load_session_snapshot(state_path: Path) -> tuple[_SessionState, bytes | Non
     if isinstance(raw_target, dict):
         state.target = dict(raw_target)
 
+    with contextlib.suppress(TypeError):
+        state.task = SessionTask(**data.get("task", {}))
+
     read_raw = data.get("read", {})
     if isinstance(read_raw, dict):
         for key, val in read_raw.items():
@@ -410,6 +438,8 @@ def _locked_session(state_dir: Path, session: str) -> Generator[_SessionState]:
             payload["delivery"] = asdict(state.delivery)
         if state.target is not None:
             payload["target"] = state.target
+        if state.task != SessionTask():
+            payload["task"] = asdict(state.task)
         encoded = encode_json(payload)
         if encoded != loaded_bytes:
             atomic_write_bytes(state_path, encoded)
