@@ -15,6 +15,7 @@ from agentkit._store_access._tokens import (
 )
 from agentkit._store_access._transcript import (
     JSONL_TRANSCRIPT_CONTENT_TYPE,
+    T3_ARCHIVE_CONTENT_TYPE,
     T3_TRANSCRIPT_CONTENT_TYPE,
     decode_stored_transcript,
     fetch_transcript_view,
@@ -36,6 +37,7 @@ from agentkit.store._storage import LocalStore
 
 __all__ = [
     "JSONL_TRANSCRIPT_CONTENT_TYPE",
+    "T3_ARCHIVE_CONTENT_TYPE",
     "T3_TRANSCRIPT_CONTENT_TYPE",
     "AliasConflictError",
     "Artifact",

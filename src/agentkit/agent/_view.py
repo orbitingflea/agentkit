@@ -1,4 +1,4 @@
-"""Unified session-view entry point (local 3-CLI transcripts, T3 forwarding, archive fallback)."""
+"""Unified session-view entry point (local 3-CLI transcripts, T3 forwarding, archive or store fallback)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from agentkit.agent._errors import (
 )
 from agentkit.agent._session_reader import read_answer, read_pages, t3_server_dir
 from agentkit.agent._session_stream_types import _clean_nonempty as _check_clean_str
+from agentkit.agent._transcripts import find_main_session
 from agentkit.agent._view_archive import (
     resolve_archived_for_path,
     resolve_archived_for_session_id,
@@ -240,6 +241,52 @@ def _read_thread_archive(
     raise SessionViewError({"thread_id": thread_id, "missing": sessions})
 
 
+def _read_stored_thread(
+    thread_id: str,
+    *,
+    keys: _ArchiveKeys | None,
+    view: SessionViewKind,
+    limit: int | None,
+) -> SessionView | None:
+    from agentkit._store_access import _sessions as store
+
+    if not store.is_store_configured():
+        return None
+    aliases = store.list_t3_aliases(thread_id)
+    if keys is None:
+        aliases = [*store.list_native_aliases(thread_id), *aliases]
+    elif len(keys.sessions) == 1:
+        ((provider, uid),) = keys.sessions
+        aliases += store.list_native_aliases(uid, provider)
+    found = store.read_stored_session(aliases, view=view, limit=limit)
+    if found is None and keys is not None and keys.mode == "mapped":
+        raise SessionViewError({"thread_id": thread_id, "not in store": keys.sessions})
+    return found
+
+
+def _read_stored_file(
+    path: Path,
+    *,
+    view: SessionViewKind,
+    start_line: int,
+    end_line: int | None,
+    limit: int | None,
+) -> SessionView | None:
+    from agentkit._store_access import _sessions as store
+
+    session = find_main_session(Path(os.path.abspath(path)))
+    if session is None or not store.is_store_configured():
+        return None
+    provider, session_id = session
+    return store.read_stored_session(
+        store.list_native_aliases(session_id, provider),
+        view=view,
+        limit=limit,
+        start_line=start_line,
+        end_line=end_line,
+    )
+
+
 def _read_file_session_view(
     file: Path | ArchiveMatch,
     *,
@@ -293,10 +340,21 @@ def _read_local_session_view(
                 archive_dir=archive_dir, archive_index=archive_index
             )
             match = resolve_archived_for_path(file_path, cfg)
+            stored = None
+            if not cfg.enabled:
+                stored = _read_stored_file(
+                    file_path,
+                    view=view,
+                    start_line=start_line,
+                    end_line=end_line,
+                    limit=limit,
+                )
         except SessionViewError as archive_exc:
             raise SessionViewError(
                 f"{exc} (archive fallback: {archive_exc})"
             ) from archive_exc
+        if stored is not None:
+            return stored
         if match is None:
             raise
         return _read_file_session_view(
@@ -324,7 +382,7 @@ def read_session_view(
     archive_dir: Path | str | None = None,
     archive_index: Path | str | None = None,
 ) -> SessionView:
-    """Read a normalized session view from a local transcript, T3 thread, or configured archive."""
+    """Read a normalized session view from a local transcript, T3 thread, configured archive, or artifact store."""
     resolved_view = validate_session_view_kind(view)
     validate_archive_inputs(archive_dir=archive_dir, archive_index=archive_index)
     if (path is None) == (thread_id is None):
@@ -362,13 +420,14 @@ def read_session_view(
             cfg = resolve_archive_config(
                 archive_dir=archive_dir, archive_index=archive_index
             )
-            archived = _read_thread_archive(
-                thread_id,
-                cfg,
-                keys=keys,
-                view=resolved_view,
-                limit=limit,
-            )
+            if cfg.enabled:
+                archived = _read_thread_archive(
+                    thread_id, cfg, keys=keys, view=resolved_view, limit=limit
+                )
+            else:
+                archived = _read_stored_thread(
+                    thread_id, keys=keys, view=resolved_view, limit=limit
+                )
         except SessionViewError as archive_exc:
             if isinstance(result, SessionView):
                 raise

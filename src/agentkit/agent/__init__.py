@@ -116,7 +116,7 @@ if _typing.TYPE_CHECKING:
     )
     from agentkit.agent._view import read_session_view
     from agentkit.agent._view_archive_dir import KNOWN_PROVIDERS
-    from agentkit.agent._view_archive_t3 import read_t3_archive
+    from agentkit.agent._view_archive_t3 import decode_t3_archive_view, read_t3_archive
     from agentkit.agent._view_decode import (
         decode_transcript_bytes,
         estimate_event_work_tokens,
@@ -268,7 +268,7 @@ _EXPORTS: dict[str, str] = {
         ),
         ("._view", ("read_session_view",)),
         ("._view_archive_dir", ("KNOWN_PROVIDERS",)),
-        ("._view_archive_t3", ("read_t3_archive",)),
+        ("._view_archive_t3", ("decode_t3_archive_view", "read_t3_archive")),
         (
             "._view_decode",
             (
@@ -361,6 +361,7 @@ __all__ = [
     "build_mounts_map",
     "check_input_limit",
     "decode_jsonl_session_view",
+    "decode_t3_archive_view",
     "decode_t3_session_view",
     "decode_transcript_bytes",
     "default_ledger_path",

@@ -8,10 +8,12 @@ from agentkit.agent import (
     SessionView,
     SessionViewKind,
     decode_jsonl_session_view,
+    decode_t3_archive_view,
     decode_t3_session_view,
 )
 
 T3_TRANSCRIPT_CONTENT_TYPE = "application/vnd.agentkit.t3-thread+json"
+T3_ARCHIVE_CONTENT_TYPE = "application/vnd.agentkit.t3thread1+json"
 JSONL_TRANSCRIPT_CONTENT_TYPE = "application/x-ndjson"
 
 
@@ -21,13 +23,26 @@ def decode_stored_transcript(
     *,
     view: SessionViewKind = "trace",
     limit: int | None = None,
+    start_line: int = 1,
+    end_line: int | None = None,
 ) -> SessionView:
     """Decode stored transcript bytes using explicit Content-Type dispatch."""
     media_type = content_type.split(";", 1)[0].strip().lower()
+    if media_type == JSONL_TRANSCRIPT_CONTENT_TYPE:
+        return decode_jsonl_session_view(
+            data,
+            view=view,
+            limit=limit,
+            start_line=start_line,
+            end_line=end_line,
+            source="archive",
+        )
+    if start_line != 1 or end_line is not None:
+        raise StoreError(f"a transcript of type {content_type!r} has no lines")
     if media_type == T3_TRANSCRIPT_CONTENT_TYPE:
         return decode_t3_session_view(data, view=view, limit=limit)
-    if media_type == JSONL_TRANSCRIPT_CONTENT_TYPE:
-        return decode_jsonl_session_view(data, view=view, limit=limit, source="archive")
+    if media_type == T3_ARCHIVE_CONTENT_TYPE:
+        return decode_t3_archive_view(data, view=view, limit=limit)
     raise StoreError(f"unsupported transcript content type: {content_type!r}")
 
 

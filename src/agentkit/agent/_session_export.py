@@ -9,8 +9,13 @@ from typing import Any
 from agentkit._source_hash import SourceRef
 from agentkit.agent._errors import SessionViewError
 from agentkit.agent._session_stream_file import _slice_matching_bytes
-from agentkit.agent._session_stream_t3 import T3SessionTarget
+from agentkit.agent._session_stream_t3 import T3SessionTarget, render_excerpt
 from agentkit.agent._view import iter_t3_pages
+from agentkit.agent._view_archive_t3 import (
+    T3_ARCHIVE_FORMAT,
+    decode_archived_thread,
+    select_archived_events,
+)
 from agentkit.agent._view_render import render_trace_event
 from agentkit.agent._view_snapshot import decode_t3_session_view
 
@@ -50,6 +55,18 @@ def excerpt_exported_session(ref: SourceRef, data: bytes) -> str | None:
         return excerpt[1] if excerpt is not None else None
     try:
         thread = json.loads(data)
+        if thread.get("format") == T3_ARCHIVE_FORMAT:
+            view = decode_archived_thread(
+                thread, data, view="activity", run_id=ref.run_id
+            )
+            archived = select_archived_events(
+                view,
+                run_id=ref.run_id,
+                item_id=ref.item_id,
+                pos_start=ref.pos_start,
+                pos_end=ref.pos_end,
+            )
+            return render_excerpt(archived or ()) or None
         items = _select_t3_items(ref, thread["items"])
     except (AttributeError, ValueError, KeyError, TypeError) as exc:
         raise SessionViewError(f"invalid stored T3 thread: {exc}") from exc
