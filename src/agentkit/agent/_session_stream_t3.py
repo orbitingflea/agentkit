@@ -28,7 +28,7 @@ from agentkit.agent._view import (
     make_t3_request,
 )
 from agentkit.agent._view_archive_config import resolve_archive_config
-from agentkit.agent._view_archive_t3 import read_t3_archive
+from agentkit.agent._view_archive_t3 import read_t3_archive, select_archived_events
 from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_render import render_trace_event
 from agentkit.agent._view_types import SessionEvent, check_positive_int
@@ -240,6 +240,12 @@ class T3SessionTarget:
         return out
 
 
+def render_excerpt(events: Sequence[SessionEvent]) -> str:
+    """Return the text of events as a source locator quotes it."""
+    texts = map(render_trace_event, filter_session_events(events, "trace"))
+    return "\n".join(text for text in texts if text)
+
+
 def _resolve_t3_source_excerpt(
     thread_id: str,
     *,
@@ -306,37 +312,26 @@ def _resolve_t3_source_excerpt(
         if archived_view is None:
             return ResolvedSessionExcerpt(found=False, reason="source_not_found")
         source_label = f"archive:{source_label}"
-        stored = archived_view.events
-        if item_id is not None:
-            selected = [
-                ev
-                for ev in stored
-                if ev.item_id == item_id and (run_id is None or ev.run_id == run_id)
-            ]
-        elif pos_start is not None and end is not None:
-            turn_count = (archived_view.thread or {}).get("turn_count", 0)
-            if end >= turn_count:
-                return ResolvedSessionExcerpt(
-                    found=False, reason="line_range_out_of_bounds"
-                )
-            selected = [
-                ev
-                for ev in stored
-                if ev.line is not None and pos_start + 1 <= ev.line <= end + 1
-            ]
-        selected = [ev for ev in selected if ev.kind != "tool_result"]
+        archived_events = select_archived_events(
+            archived_view,
+            run_id=run_id,
+            item_id=item_id,
+            pos_start=pos_start,
+            pos_end=pos_end,
+        )
+        if archived_events is None:
+            return ResolvedSessionExcerpt(
+                found=False, reason="line_range_out_of_bounds"
+            )
+        selected = archived_events
 
     if not selected:
         return ResolvedSessionExcerpt(found=False, reason="source_not_found")
-    texts = [
-        rendered
-        for ev in filter_session_events(selected, "trace")
-        if (rendered := render_trace_event(ev))
-    ]
-    if not texts:
+    excerpt = render_excerpt(selected)
+    if not excerpt:
         return ResolvedSessionExcerpt(found=False, reason="source_empty")
     return ResolvedSessionExcerpt(
         found=True,
-        excerpt="\n".join(texts),
+        excerpt=excerpt,
         resolved_path=source_label,
     )

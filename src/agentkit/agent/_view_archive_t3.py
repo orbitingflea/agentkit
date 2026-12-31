@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from hashlib import sha256
 from typing import Any
 
 from agentkit._markdown import render
@@ -15,9 +17,16 @@ from agentkit.agent._view_archive_config import ArchiveConfig
 from agentkit.agent._view_archive_index import IndexMatches, read_index, t3_member_name
 from agentkit.agent._view_archive_pack import Member, load_member
 from agentkit.agent._view_chat import READER_TEMPLATES
-from agentkit.agent._view_types import SessionView, SessionViewKind
+from agentkit.agent._view_types import (
+    SessionEvent,
+    SessionView,
+    SessionViewKind,
+    check_positive_int,
+    validate_session_view_kind,
+)
 
 _TREE = "agent/design_tree"
+T3_ARCHIVE_FORMAT = "t3thread1"
 
 
 @dataclass(frozen=True)
@@ -31,12 +40,19 @@ class ThreadArchive:
 
     @cached_property
     def view(self) -> SessionView:
-        return _decode(self.member, self.raw, self.view_kind, self.limit)
+        return self.view_for_run(None)
 
     def view_for_run(self, run_id: str | None) -> SessionView:
-        if run_id is None:
-            return self.view
-        return _decode(self.member, self.raw, self.view_kind, self.limit, run_id=run_id)
+        source = self.member.source
+        header = {
+            "thread_id": source.uid,
+            "format": source.kind,
+            "version": source.version,
+            "metadata": self.member.metadata,
+        }
+        return decode_archived_thread(
+            header, self.raw, view=self.view_kind, limit=self.limit, run_id=run_id
+        )
 
 
 def _design_tree(cards: Sequence[Mapping[str, Any]]) -> str:
@@ -62,22 +78,23 @@ def _design_tree(cards: Sequence[Mapping[str, Any]]) -> str:
     return "\n\n".join(blocks)
 
 
-def _decode(
-    member: Member,
+def decode_archived_thread(
+    header: Mapping[str, Any],
     raw: bytes,
-    view: SessionViewKind,
-    limit: int | None,
     *,
+    view: SessionViewKind,
+    limit: int | None = None,
     run_id: str | None = None,
 ) -> SessionView:
-    src = member.source
+    """Decode the bytes of a `t3thread1` thread whose header fields are already known."""
+    uid, version = header["thread_id"], header["version"]
     request: dict[str, Any] = {
         "op": "archive",
         "size": len(raw),
-        "thread_id": src.uid,
-        "format": src.kind,
-        "version": src.version,
-        "metadata": member.metadata,
+        "thread_id": uid,
+        "format": header["format"],
+        "version": version,
+        "metadata": header["metadata"],
         "view": view,
         "limit": limit,
         "templates": READER_TEMPLATES,
@@ -88,16 +105,16 @@ def _decode(
         answer = read_answer(request, [raw])
     except SessionViewError as exc:
         raise SessionViewError(
-            {"t3thread1": src.uid, "version": src.version, "error": str(exc)}
+            {T3_ARCHIVE_FORMAT: uid, "version": version, "error": str(exc)}
         ) from exc
     thread = {
-        **(member.metadata or {}),
-        "thread_id": src.uid,
-        "format": src.kind,
+        **(header["metadata"] or {}),
+        "thread_id": uid,
+        "format": header["format"],
         "native": False,
-        "version": src.version,
-        "size": src.size,
-        "sha256": src.digest,
+        "version": version,
+        "size": len(raw),
+        "sha256": sha256(raw).hexdigest(),
         "rows": answer["rows"],
         "turn_count": answer["turn_count"],
     }
@@ -107,6 +124,54 @@ def _decode(
     return SessionView(
         source="archive", provider="t3", thread=thread, view=view, events=events
     )
+
+
+def decode_t3_archive_view(
+    data: bytes,
+    *,
+    view: SessionViewKind = "trace",
+    limit: int | None = None,
+) -> SessionView:
+    """Decode a whole `t3thread1` thread, which names its own thread and version."""
+    resolved_view = validate_session_view_kind(view)
+    if limit is not None:
+        check_positive_int(limit, "limit")
+    try:
+        header = json.loads(data)
+        if header["format"] != T3_ARCHIVE_FORMAT:
+            raise ValueError(header["format"])
+        return decode_archived_thread(header, data, view=resolved_view, limit=limit)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SessionViewError(f"invalid {T3_ARCHIVE_FORMAT} thread: {exc}") from exc
+
+
+def select_archived_events(
+    view: SessionView,
+    *,
+    run_id: str | None,
+    item_id: str | None,
+    pos_start: int | None,
+    pos_end: int | None,
+) -> list[SessionEvent] | None:
+    """Return the events that a source locator names, or None past the end of the thread."""
+    if item_id is not None:
+        found = [
+            ev
+            for ev in view.events
+            if ev.item_id == item_id and (run_id is None or ev.run_id == run_id)
+        ]
+    elif pos_start is None:
+        found = []
+    else:
+        end = pos_end if pos_end is not None else pos_start
+        if end >= (view.thread or {}).get("turn_count", 0):
+            return None
+        found = [
+            ev
+            for ev in view.events
+            if ev.line is not None and pos_start + 1 <= ev.line <= end + 1
+        ]
+    return [ev for ev in found if ev.kind != "tool_result"]
 
 
 def read_t3_archive(

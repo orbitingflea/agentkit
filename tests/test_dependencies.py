@@ -38,7 +38,7 @@ NAMED_ELSEWHERE = {
     "doc": {
         "- When moving memory into pages, decide per fact, not per topic. If a fact belongs on a page, update the page if needed, confirm the page states it, then remove it with `agentkit memory move <id> --to <page>` (pass `--keep-body`, `--keep-summary`, and `--keep-keywords` if anything else remains). Leave other facts and workflow rules in memory.",
         'ORGANIZER_ENV_VAR = "AGENTKIT_MEMORY_ORGANIZER"',
-        "Current-state pages keep only verified sourced claims that add information beyond current code and never contradict it; search available archives before deleting unsourced claims, and reconcile overlapping facts with `agentkit memory` if enabled. Historical `Record` pages stay intact except for factual errors or deprecation. Finish by passing `${check_cmd}`, committing explicit paths, and running `${mark_visited_cmd}`.",
+        "Current-state pages keep only verified sourced claims that add information beyond current code and never contradict it; before deleting unsourced claims, look up their source with `agentkit memory` or `agentkit view <id>`, never by scanning raw archives, and reconcile overlapping facts with `agentkit memory` if enabled. Historical `Record` pages stay intact except for factual errors or deprecation. Finish by passing `${check_cmd}`, committing explicit paths, and running `${mark_visited_cmd}`.",
     },
     "issue": {'help="Token file written by `agentkit store token issue`.",'},
     "memory": {

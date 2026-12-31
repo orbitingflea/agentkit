@@ -39,22 +39,29 @@ def _is_in_project_folder(path: Path) -> bool:
     return not any(UUID_RE.fullmatch(part) for part in rel[:-1])
 
 
+def find_main_session(path: Path) -> tuple[str, str] | None:
+    """Return provider and native session ID when a path names a main transcript."""
+    if path.suffix != ".jsonl":
+        return None
+    session_id, provider, _ = extract_path_query(path)
+    if not provider or not session_id or not UUID_RE.fullmatch(session_id):
+        return None
+    if (
+        provider == "codex"
+        and path.stem.startswith("rollout-")
+        and path.stem.endswith(session_id)
+        or provider == "claude"
+        and path.stem == session_id
+        and _is_in_project_folder(path)
+        or provider == "antigravity"
+        and path.name == "transcript_full.jsonl"
+    ):
+        return provider, session_id
+    return None
+
+
 def iter_native_transcripts(roots: Sequence[Path]) -> Iterator[tuple[str, str, Path]]:
     """Yield provider, native session ID and main transcript path."""
     for path in iter_transcript_paths([root.expanduser().absolute() for root in roots]):
-        if path.suffix != ".jsonl":
-            continue
-        session_id, provider, _ = extract_path_query(path)
-        if not session_id or not UUID_RE.fullmatch(session_id):
-            continue
-        if (
-            provider == "codex"
-            and path.stem.startswith("rollout-")
-            and path.stem.endswith(session_id)
-            or provider == "claude"
-            and path.stem == session_id
-            and _is_in_project_folder(path)
-            or provider == "antigravity"
-            and path.name == "transcript_full.jsonl"
-        ):
-            yield provider, session_id, path
+        if (found := find_main_session(path)) is not None:
+            yield *found, path

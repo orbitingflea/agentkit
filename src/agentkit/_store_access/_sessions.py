@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from agentkit._source_hash import SourceRef
@@ -9,6 +10,7 @@ from agentkit._store_access._client import StoreClient, resolve_client_config_pa
 from agentkit._store_access._transcript import (
     JSONL_TRANSCRIPT_CONTENT_TYPE,
     T3_TRANSCRIPT_CONTENT_TYPE,
+    decode_stored_transcript,
 )
 from agentkit._store_access._types import (
     StoreError,
@@ -19,7 +21,9 @@ from agentkit.agent import (
     KNOWN_PROVIDERS,
     ResolvedSessionExcerpt,
     SessionTarget,
+    SessionView,
     SessionViewError,
+    SessionViewKind,
     T3SessionTarget,
     excerpt_exported_session,
     export_t3_trace,
@@ -29,6 +33,40 @@ from agentkit.agent import (
 
 _T3_TRACE = "t3-trace"
 _NATIVE_TRACE = "native-trace"
+_T3_ARCHIVE = "t3thread1"
+
+
+def list_t3_aliases(thread_id: str) -> list[str]:
+    """Return the names that a stored T3 thread can have, current copies first."""
+    return [f"{space}:{thread_id}" for space in (_T3_TRACE, "t3", _T3_ARCHIVE)]
+
+
+def list_native_aliases(session_id: str, provider: str | None = None) -> list[str]:
+    """Return the names that a stored native session can have."""
+    providers = KNOWN_PROVIDERS if provider is None else (provider,)
+    return [f"{space}:{session_id}" for space in (_NATIVE_TRACE, *providers)]
+
+
+def is_store_configured() -> bool:
+    """Tell if this machine is connected to a store."""
+    return resolve_client_config_path().is_file()
+
+
+def _iter_stored(aliases: Sequence[str]) -> Iterator[tuple[str, bytes, str]]:
+    """Yield alias, content and Content-Type of each alias that the store has."""
+    client = StoreClient.from_config()
+    is_found = False
+    for alias in aliases:
+        try:
+            data, content_type = client.download_with_content_type_by_alias(alias)
+        except StoreHttpError as exc:
+            if exc.status == 404:
+                continue
+            raise
+        is_found = True
+        yield alias, data, content_type
+    if not is_found:
+        client.request_json("GET", "/healthz")
 
 
 def upload_session(target: SessionTarget) -> None:
@@ -54,32 +92,44 @@ def upload_session(target: SessionTarget) -> None:
     raise StoreValidationError(f"not a native session transcript: {target.path}")
 
 
+def read_stored_session(
+    aliases: Sequence[str],
+    *,
+    view: SessionViewKind,
+    limit: int | None,
+    start_line: int = 1,
+    end_line: int | None = None,
+) -> SessionView | None:
+    """Return the view of the first alias that the store has, if any."""
+    try:
+        for _, data, content_type in _iter_stored(aliases):
+            return decode_stored_transcript(
+                data,
+                content_type,
+                view=view,
+                limit=limit,
+                start_line=start_line,
+                end_line=end_line,
+            )
+    except (OSError, StoreError) as exc:
+        raise SessionViewError(f"could not read the artifact store: {exc}") from exc
+    return None
+
+
 def fetch_session_excerpt(ref: SourceRef) -> ResolvedSessionExcerpt:
     """Resolve a session locator from the store that this machine is connected to."""
-    if ref.session_id is None or not resolve_client_config_path().is_file():
+    if ref.session_id is None or not is_store_configured():
         return ResolvedSessionExcerpt(found=False, reason="source_not_found")
-    namespaces = (
-        (_T3_TRACE, "t3") if ref.kind == "t3" else (_NATIVE_TRACE, *KNOWN_PROVIDERS)
-    )
+    list_aliases = list_t3_aliases if ref.kind == "t3" else list_native_aliases
     reason = "source_not_in_store"
     try:
-        client = StoreClient.from_config()
-        for namespace in namespaces:
-            alias = f"{namespace}:{ref.session_id}"
-            try:
-                data = client.download_bytes_by_alias(alias)
-            except StoreHttpError as exc:
-                if exc.status == 404:
-                    continue
-                raise
+        for alias, data, _ in _iter_stored(list_aliases(ref.session_id)):
             reason = "excerpt_not_in_store"
             excerpt = excerpt_exported_session(ref, data)
             if excerpt is not None:
                 return ResolvedSessionExcerpt(
                     found=True, excerpt=excerpt, resolved_path=f"store:{alias}"
                 )
-        if reason == "source_not_in_store":
-            client.request_json("GET", "/healthz")
     except (OSError, SessionViewError, StoreError):
         return ResolvedSessionExcerpt(found=False, reason="store_unavailable")
     return ResolvedSessionExcerpt(found=False, reason=reason)

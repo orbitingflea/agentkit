@@ -1,18 +1,21 @@
 ---
 type: Guide
 title: "Session transcripts"
-description: "Read the transcript of an agent session from local files, T3 or an archive, and follow new entries with a cursor."
+description: "Read the transcript of an agent session from local files, T3, an archive or the artifact store, and follow new entries with a cursor."
 tags: [agent, sessions, transcripts]
 sources:
   - id: archive
     resource: "../src/agentkit/agent/_view_archive_config.py"
     title: "Transcript archive settings"
+  - id: store-sessions
+    resource: "../src/agentkit/_store_access/_sessions.py"
+    title: "Store names of sessions"
   - id: bookmark
     resource: "../session-reader/bookmark/specs/Lib.antt"
     title: "Proven cursor rules"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T16:36:25+00:00
+  at: 2026-12-31T05:36:40+00:00
 status: stable
 ---
 
@@ -22,7 +25,7 @@ status: stable
 
 ## Views
 
-- `agentkit view <target>` (and `agentkit.agent.read_session_view(...)`) reads local 3-CLI JSONL transcripts or forwards T3 thread IDs to `t3 thread show` at `messages`, `trace`, or `activity` granularity. When a local transcript path or local thread ID is missing, it can fall back to an externally configured transcript archive via `--archive-dir` / `--archive-index`, `AGENTKIT_TRANSCRIPT_ARCHIVE_DIR` / `AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX`, or `transcriptArchive` (`dir` / `index`) in `~/.agentkit/config.json`. Archive fallback is disabled by default when none of these are set.[^archive]
+- `agentkit view <target>` (and `agentkit.agent.read_session_view(...)`) reads local 3-CLI JSONL transcripts or forwards T3 thread IDs to `t3 thread show` at `messages`, `trace`, or `activity` granularity. When a local transcript path or local thread ID is missing, it can fall back to an externally configured transcript archive via `--archive-dir` / `--archive-index`, `AGENTKIT_TRANSCRIPT_ARCHIVE_DIR` / `AGENTKIT_TRANSCRIPT_ARCHIVE_INDEX`, or `transcriptArchive` (`dir` / `index`) in `~/.agentkit/config.json`. Archive fallback is disabled by default when none of these are set.[^archive] Then a machine that is connected to an [artifact store](store-aliases.md) reads the missing session from there.
 - `agentkit view <target> --view messages` includes chat replies with a literal body and a successful send receipt in the transcript. Confirmed edits replace the original text in place. Local T3 views use the messages and receipts returned by `t3 thread show --json`. The dialogue limit applies after merging edits. Linked environments use their own server's messages.
 - On `--view messages`, live T3 items with optional `fromVoice: true` and archived `t3thread1` rows with `voiceTranscripts` set `SessionEvent.from_voice=True` and skip chat-bridge prefix parsing, and archived `t3thread1` views render visible `fork_tree_chat_nodes` `text` into `design_tree_markdown`.
 - A local T3 CLI can include `sessionViewV1` next to `thread` and `items`. `thread.threadId` must match the request. The optional `designTreeMarkdown` string follows the dialogue. For a deleted or pruned thread, `nativeSessions` lists confirmed archive references such as `[{"provider":"codex","sessionId":"native-id"}]`. For an empty thread, `empty: true` permits lookup by its own T3 archive key. Without this metadata an empty successful view stays empty. An unavailable CLI still allows direct archive lookup.
@@ -38,5 +41,16 @@ status: stable
 
 - `agentkit.agent.read_t3_archive(...)` loads one archived T3 thread and returns a `ThreadArchive`; accessing `.view` decodes the stored rows and raises `SessionViewError` on damaged rows.
 
+## Sessions in the artifact store
+
+| Content | Content-Type | Alias |
+| --- | --- | --- |
+| T3 thread, as `t3 thread show --json` | `application/vnd.agentkit.t3-thread+json` | `t3-trace:<thread-id>` or `t3:<thread-id>` |
+| T3 thread from the cold archive, unchanged `t3thread1` JSON | `application/vnd.agentkit.t3thread1+json` | `t3thread1:<thread-id>` |
+| Native session, as JSONL | `application/x-ndjson` | `native-trace:<session-id>` or `<provider>:<session-id>` |
+
+A read takes the first alias in the order of this table that exists. A read by an ID that T3 does not know tries the native aliases first.[^store-sessions]
+
 [^archive]: Transcript archive settings
+[^store-sessions]: Store names of sessions
 [^bookmark]: Proven cursor rules
