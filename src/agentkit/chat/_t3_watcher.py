@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
 import time
-import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Self
@@ -143,37 +141,20 @@ class T3FailureWatcher:
                 self._ws = None
 
     def _stream(self, ws: ClientConnection) -> bool:
-        rid, seq = uuid.uuid4().hex, self._tracker.last_seq
+        seq = self._tracker.last_seq
         pay = dict(_OPTS) if seq is None else {**_OPTS, "afterSequence": seq}
-        req = {"_tag": "Request", "id": rid, "tag": _TAG, "payload": pay, "headers": []}
         self._runtime.attach_watcher(self, observed_seq=seq)
-        ws.send(json.dumps(req))
-        ack = json.dumps({"_tag": "Ack", "requestId": rid})
-        while not self._stop.is_set():
-            try:
-                raw = ws.recv(timeout=self._tracker.poll_timeout(time.monotonic()))
-            except TimeoutError:
-                self._fire_due()
-                continue
-            try:
-                dec = json.loads(raw)
-            except ValueError as exc:
-                raise RuntimeError(f"T3 {_TAG} sent a malformed frame") from exc
-            for f in dec if isinstance(dec, list) else [dec]:
-                kind = f.get("_tag") if isinstance(f, dict) else None
-                if kind == "Ping":
-                    ws.send(tc._PONG)
-                elif kind == "Chunk" and f.get("requestId") == rid:
-                    for item in (
-                        f.get("values") if isinstance(f.get("values"), list) else ()
-                    ):
-                        if self._apply_item(item, raw, seq is not None):
-                            return True
-                    ws.send(ack)
-                elif kind in ("Exit", "Defect", "ClientProtocolError"):
-                    raise RuntimeError(f"T3 {_TAG} ended: {kind}")
+        wait = lambda: self._tracker.poll_timeout(time.monotonic())
+        for frame in tc.stream(ws, _TAG, pay, wait):
+            if frame is not None:
+                raw, items = frame
+                for item in items:
+                    if self._apply_item(item, raw, seq is not None):
+                        return True
             self._fire_due()
-        return False
+            if self._stop.is_set():
+                return False
+        raise RuntimeError(f"T3 {_TAG} ended")
 
     def _apply_item(self, item: object, raw: str | bytes, resumed: bool) -> bool:
         eff = self._tracker.handle_item(
