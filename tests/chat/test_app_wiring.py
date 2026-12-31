@@ -167,6 +167,7 @@ def test_open_t3_stack_shutdown_order_and_partial_rollback(
         (_app, "Router"),
         (t3code, "T3Bridge"),
         (t3code, "T3FailureWatcher"),
+        (t3code, "T3Voice"),
     ):
         monkeypatch.setattr(owner, name, lambda *_, _name=name, **_kw: Tracked(_name))
     adapter = MockAdapter()
@@ -177,6 +178,7 @@ def test_open_t3_stack_shutdown_order_and_partial_rollback(
         runtime=runtime,
         socket_path=tmp_path / "b.sock",
         system_prompt="sys",
+        voice_prompt="speak",
     ) as stack_handles:
         assert isinstance(stack_handles, T3Stack)
 
@@ -185,6 +187,8 @@ def test_open_t3_stack_shutdown_order_and_partial_rollback(
         "open:Router",
         "open:T3Bridge",
         "open:T3FailureWatcher",
+        "open:T3Voice",
+        "close:T3Voice",
         "close:T3FailureWatcher",
         "close:T3Bridge",
         "close:Router",

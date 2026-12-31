@@ -44,7 +44,11 @@ from agentkit.chat._meeting_zoom_oauth import (
     DEFAULT_ZOOM_DEAUTHORIZE_PATH,
     ZoomOAuthCallbacks,
 )
-from agentkit.chat._prompts import meeting_reply_hint, meeting_system_prompt
+from agentkit.chat._prompts import (
+    meeting_call_prompt,
+    meeting_reply_hint,
+    meeting_system_prompt,
+)
 from agentkit.chat._rpc import IPCError, send_command
 from agentkit.chat._t3_client import validate_http_url
 from agentkit.chat._validate import opt_bool, positive_int, segment
@@ -405,6 +409,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
                 socket_path=cfg.socket_path,
                 system_prompt=sys_prompt,
                 validate_bind_session=runtime.validate_session,
+                voice_prompt=meeting_call_prompt(cfg.socket_path),
             )
         )
         adapter.bind(t3_stack.router, validate_session=runtime.validate_session)

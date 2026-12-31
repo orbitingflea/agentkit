@@ -26,7 +26,10 @@ from agentkit.chat._discord_settings import (
     ENV_DISCORD_TOKEN,
     check_snowflakes,
 )
-from agentkit.chat._prompts import discord_voice_system_prompt
+from agentkit.chat._prompts import (
+    discord_voice_call_prompt,
+    discord_voice_system_prompt,
+)
 from agentkit.chat._validate import opt_bool
 from agentkit.chat._voice_connector import prepare_turn_endpoint
 from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
@@ -107,4 +110,10 @@ def run(config_path: str) -> None:
                 prepare_turn_endpoint(runtime) if config.use_t3_turn_endpoint else None
             ),
         )
-    run_bridge(config, adapter, runtime, prompt)
+    run_bridge(
+        config,
+        adapter,
+        runtime,
+        prompt,
+        voice_prompt=discord_voice_call_prompt(config.socket_path),
+    )

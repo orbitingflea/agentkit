@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from http.client import HTTPMessage
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, TypeVar
@@ -326,6 +326,52 @@ def rpc(
         raise _ws_error(f"T3 {tag} failed", exc) from None
 
 
+def stream(
+    ws: Connection,
+    tag: str,
+    payload: dict[str, Any],
+    timeout: Callable[[], float | None],
+) -> Generator[tuple[str | bytes, list[Any]] | None]:
+    """Subscribe to `tag` on `ws` and yield each raw frame with the values it brings.
+
+    Yields None after `timeout()` seconds without a frame. Ends when T3 ends the
+    stream, and raises `RuntimeError` when T3 refuses or breaks it.
+    """
+    request_id = uuid.uuid4().hex
+    request = {
+        "_tag": "Request",
+        "id": request_id,
+        "tag": tag,
+        "payload": payload,
+        "headers": [],
+    }
+    ack = json.dumps({"_tag": "Ack", "requestId": request_id})
+    ws.send(json.dumps(request))
+    while True:
+        try:
+            raw = ws.recv(timeout=timeout())
+        except TimeoutError:
+            yield None
+            continue
+        try:
+            decoded = json.loads(raw)
+        except ValueError as exc:
+            raise RuntimeError(f"T3 {tag} sent a malformed frame") from exc
+        for frame in decoded if isinstance(decoded, list) else [decoded]:
+            kind = frame.get("_tag") if isinstance(frame, dict) else None
+            if kind == "Ping":
+                ws.send(_PONG)
+            elif kind == "Chunk" and frame.get("requestId") == request_id:
+                values = frame.get("values")
+                yield raw, values if isinstance(values, list) else []
+                ws.send(ack)
+            elif kind in ("Defect", "ClientProtocolError"):
+                raise RuntimeError(f"T3 {tag} failed: {_summarize(frame)}")
+            elif kind == "Exit" and frame.get("requestId") == request_id:
+                _exit_value(tag, frame.get("exit"))
+                return
+
+
 def live_thread(
     ws: Connection, session_id: str, deadline: float
 ) -> tuple[dict[str, Any], list[Any]]:
@@ -367,7 +413,7 @@ def _ws_error_detail(exc: Exception) -> tuple[str, bool]:
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(status, int):
         return f"HTTP {status}", 500 <= status < 600
-    if isinstance(exc, OSError):
+    if isinstance(exc, (OSError, _TransientT3Error)):
         return str(exc), True
     rcvd, sent = _ws_close_codes(exc)
     if rcvd is not None or sent is not None:

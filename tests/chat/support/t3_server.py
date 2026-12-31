@@ -26,6 +26,8 @@ PROJECTION_TAG = "orchestration.getThreadProjection"
 UPLOAD_URL_TAG = "attachments.createUploadUrl"
 UPLOAD_PATH = "/api/attachments/upload/"
 SHELL_TAG = "orchestration.subscribeShell"
+CALL_TAG = "fork.spokenCall.subscribe"
+CALL_REPORT_TAG = "fork.spokenCall.reportPlayback"
 SHELL_BASE_PAYLOAD: dict[str, Any] = {
     "requestCompletionMarker": True,
     "omitIdleSubagents": True,
@@ -90,6 +92,8 @@ class FakeT3:
         self.pongs: list[object] = []
         self.shell: tuple[ServerConnection, str] | None = None
         self.shell_payloads: list[dict[str, Any]] = []
+        self.has_calls = False
+        self.calls: dict[str, tuple[ServerConnection, str]] = {}
         self.acks = 0
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
@@ -151,6 +155,27 @@ class FakeT3:
             ws, _ = self.shell
             self.shell = None
         ws.close(code, reason)
+
+    def call_send(self, thread_id: str, *events: dict[str, Any]) -> None:
+        """Send events to the listener of a thread's voice call."""
+        self.wait_for(lambda: thread_id in self.calls)
+        ws, request_id = self.calls[thread_id]
+        chunk = {"_tag": "Chunk", "requestId": request_id, "values": events}
+        ws.send(json.dumps(chunk, ensure_ascii=False))
+
+    def call_end(self, thread_id: str, *, drop: bool = False, reason: str = "") -> None:
+        """End a thread's voice call, or lose its connection with `drop`."""
+        with self.cond:
+            ws, request_id = self.calls.pop(thread_id)
+        if drop:
+            ws.close(reason=reason)
+            return
+        exit_ = rpc_success(None)
+        ws.send(json.dumps({"_tag": "Exit", "requestId": request_id, "exit": exit_}))
+
+    def call_reports(self) -> list[dict[str, Any]]:
+        with self.lock:
+            return [body for tag, body in self.requests if tag == CALL_REPORT_TAG]
 
     def _accept_loop(self) -> None:
         while not self._stop.is_set():
@@ -294,13 +319,20 @@ class FakeT3:
                     continue
                 if msg.get("_tag") != "Request":
                     continue
-                with self.lock:
+                with self.cond:
                     self.requests.append((msg["tag"], msg["payload"]))
+                    self.cond.notify_all()
                 if msg["tag"] == SHELL_TAG:
                     with self.cond:
                         self.shell = (ws, msg["id"])
                         self.shell_payloads.append(msg["payload"])
                         self.cond.notify_all()
+                    continue
+                if msg["tag"] == CALL_TAG and self.has_calls:
+                    with self.cond:
+                        self.calls[msg["payload"]["threadId"]] = (ws, msg["id"])
+                        self.cond.notify_all()
+                    self.call_send(msg["payload"]["threadId"], {"type": "ready"})
                     continue
                 if self.hang:
                     continue
@@ -366,6 +398,8 @@ class FakeT3:
                 receipt = rpc_success({"sequence": self._sequence})
                 self.receipts[payload["commandId"]] = receipt
                 return receipt
+            if tag == CALL_REPORT_TAG:
+                return rpc_success({"ok": True})
             if tag == PROJECTION_TAG:
                 thread = self.threads.get(payload["threadId"])
                 if thread is None:

@@ -25,6 +25,9 @@ sources:
   - id: t3-runtime
     resource: "../src/agentkit/chat/_t3_runtime.py"
     title: "T3 Code runtime"
+  - id: t3-voice
+    resource: "../src/agentkit/chat/_t3_voice.py"
+    title: "T3 Code voice calls"
   - id: t3-bridge
     resource: "../src/agentkit/chat/_t3_bridge.py"
     title: "T3 Code bridge"
@@ -42,7 +45,7 @@ sources:
     title: "Status feed process supervision"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-25T09:33:17+00:00
+  at: 2026-12-31T00:26:38+00:00
 status: stable
 ---
 
@@ -119,6 +122,14 @@ Use `--role agent` to mirror only posted replies. The default `all` includes use
 
 Each platform has its own command, config file and page: [Discord](chat-discord.md), [Zulip](chat-zulip.md) and [WeCom](chat-wecom.md). Live calls use separate connectors for [Discord voice channels](chat-discord-voice.md), [Zoom and Google Meet](chat-meeting.md) and [Zoom Web](chat-zoom-web.md).
 
+### Agents in live calls
+
+T3 Code can put a second, faster agent next to the agent of a call's thread. Both hear every message. The fast agent answers at once and cannot change files, and the thread's agent does the work and gives the results. New speech stops the fast agent, but the thread's agent keeps working.
+
+- **One speaker:** T3 Code decides which agent may write, and refuses text that is out of date. The bridge receives only the allowed text, posts it in the call's chat, and tells T3 Code whether it arrived. Late text never goes to the chat of another call.[^t3-voice]
+- **Settings:** the fast agent and its model are set in T3 Code under **Settings → Voice**. It is on for meetings by default. When it is off or its model is unavailable, the thread's agent answers alone.
+- **Older T3 Code:** a server without voice calls gets plain messages, and its agent answers with `agentkit chat t3 post`. The bridge checks this again at each message. An agent that follows more than one chat also gets plain messages.
+
 ### Web UI (`agentkit chat web`)
 
 - `WebAdapter` and `WebServer` provide a zero-dependency HTTP/SSE chat frontend with bearer-token authentication, DNS-rebinding origin checks, attachment streaming, and in-memory notices.
@@ -153,6 +164,7 @@ pytest -q tests/chat
 [^external]: External backends
 [^t3-runtime]: T3 Code runtime
 [^t3-bridge]: T3 Code bridge
+[^t3-voice]: T3 Code voice calls
 [^web]: Web bridge settings
 [^web-server]: Web server
 [^app-config]: Shared bridge settings

@@ -8,12 +8,13 @@ from typing import Any
 
 import pytest
 from support.attendee import receiver, sample_meeting_config
-from support.cli import write_config
+from support.cli import stop_at_voice, write_config
 from support.t3_server import FakeT3
 
 from agentkit.chat import _meeting_cli
 from agentkit.chat._app import ENV_T3_TOKEN
 from agentkit.chat._meeting_attendee import ENV_ATTENDEE_API_KEY
+from agentkit.chat._prompts import meeting_call_prompt
 from agentkit.chat.meeting import cli_entrypoint
 
 
@@ -96,3 +97,18 @@ def test_the_end_of_speech_detector_is_used_only_if_t3_can_prepare_it(
         assert cli_entrypoint(["--config", str(path)]) == 2
     assert fake.turn_endpoint_prepares == 1
     assert callable(detectors[0]) and detectors[1] is None
+
+
+def test_the_bridge_tells_the_agents_how_to_speak(
+    tmp_path: Path, fake: FakeT3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompts = stop_at_voice(monkeypatch)
+    monkeypatch.setenv(ENV_ATTENDEE_API_KEY, "key")
+    monkeypatch.setenv(ENV_T3_TOKEN, fake.token)
+    config = sample_meeting_config(tmp_path)
+    config["t3code"]["base_url"] = fake.base_url
+    path = write_config(tmp_path, config, "meeting.json")
+    with pytest.raises(ValueError, match="stop here"):
+        cli_entrypoint(["--config", str(path)])
+    assert prompts == [meeting_call_prompt(config["socket_path"])]
+    assert "voice_speak" in prompts[0] and "${" not in prompts[0]

@@ -12,13 +12,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from support.cli import write_config
+from support.cli import stop_at_voice, write_config
 from support.t3_server import FakeT3
 
 from agentkit.chat import _discord_voice_cli
 from agentkit.chat._app import ENV_T3_TOKEN
 from agentkit.chat._discord_settings import ENV_DISCORD_TOKEN
 from agentkit.chat._discord_voice_cli import load_config
+from agentkit.chat._prompts import discord_voice_call_prompt
 from agentkit.chat.discord_voice import (
     ENV_DISCORD_VOICE_CONFIG,
     DiscordVoiceAdapter,
@@ -132,3 +133,17 @@ def test_voice_settings_reach_the_adapter(
     detectors = [given["turn_endpoint_fn"] for given in options]
     assert callable(detectors[0]) and detectors[1:] == [None, None]
     assert options[0]["voice_config"].silence_commit_s == 2.0
+
+
+def test_the_bridge_tells_the_agents_how_to_speak(
+    tmp_path: Path, config: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompts = stop_at_voice(monkeypatch)
+    monkeypatch.setenv(ENV_DISCORD_TOKEN, "token")
+    with closing(FakeT3()) as t3:
+        monkeypatch.setenv(ENV_T3_TOKEN, t3.token)
+        config["t3code"]["base_url"] = t3.base_url
+        with pytest.raises(ValueError, match="stop here"):
+            cli_entrypoint(["--config", _write(tmp_path, config)])
+    assert prompts == [discord_voice_call_prompt(config["socket_path"])]
+    assert "--file" in prompts[0] and "${" not in prompts[0]

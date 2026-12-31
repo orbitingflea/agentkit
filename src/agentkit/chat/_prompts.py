@@ -142,6 +142,17 @@ def meeting_reply_hint(socket_path: str | Path) -> str:
     return render("chat/prompts#meeting_reply", reply=reply)
 
 
+def meeting_call_prompt(socket_path: str | Path) -> str:
+    """Tell the agents of a meeting to answer with T3 Code's voice_speak tool."""
+    return render("chat/prompts#call", cli=_t3_cli(socket_path), extra="")
+
+
+def discord_voice_call_prompt(socket_path: str | Path) -> str:
+    cli = _t3_cli(socket_path)
+    extra = " " + render("chat/prompts#call_discord", cli=cli)
+    return render("chat/prompts#call", cli=cli, extra=extra)
+
+
 def snippet(text: str) -> str:
     return clip_text(" ".join(text.split()), _SNIPPET_CHARS)
 

@@ -15,6 +15,7 @@ if _typing.TYPE_CHECKING:
     from agentkit.chat._prompts import t3_reply_hint, t3_system_prompt
     from agentkit.chat._t3_bridge import T3Bridge
     from agentkit.chat._t3_runtime import T3Runtime
+    from agentkit.chat._t3_voice import T3Voice
     from agentkit.chat._t3_watcher import T3FailureWatcher
 
 _EXPORTS: dict[str, str] = {
@@ -23,6 +24,7 @@ _EXPORTS: dict[str, str] = {
         ("._prompts", ("t3_reply_hint", "t3_system_prompt")),
         ("._t3_bridge", ("T3Bridge",)),
         ("._t3_runtime", ("T3Runtime",)),
+        ("._t3_voice", ("T3Voice",)),
         ("._t3_watcher", ("T3FailureWatcher",)),
     )
     for name in names
@@ -34,6 +36,7 @@ __all__ = [
     "T3Bridge",
     "T3FailureWatcher",
     "T3Runtime",
+    "T3Voice",
     "cli_entrypoint",
     "t3_reply_hint",
     "t3_system_prompt",
