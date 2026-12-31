@@ -259,8 +259,8 @@ def paginate_channel_requests(
     return out
 
 
-def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:
-    """Extract and cap `PromptSubmit` prompts from a batch of hook events."""
+def event_prompts(events: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Return the text of each `PromptSubmit` event."""
     parts: list[str] = []
     for ev in events:
         if ev.get("event") != "PromptSubmit":
@@ -268,8 +268,13 @@ def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:
         raw = ev.get("prompt")
         if isinstance(raw, str) and raw.strip():
             parts.append(raw.strip())
+    return parts
+
+
+def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:
+    """Join and cap the prompts of a batch of hook events."""
     separator = "\n" + render("memory/selector#separator") + "\n"
-    return separator.join(parts)[-_MAX_PROMPTS_CHARS:]
+    return separator.join(event_prompts(events))[-_MAX_PROMPTS_CHARS:]
 
 
 def delivery_header(

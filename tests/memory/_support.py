@@ -366,17 +366,16 @@ def handle_checked(
     out = handle(ctx, results)
     if getattr(out, "agentkit_helper_control", None) != "more_requests":
         return out
-    (check,) = out.requests
-    assert (check.key, check.launch) == ("check", "check")
-    notes = check.prompt.partition("# Notes\n")[2]
-    reply = {
-        item_id: ["edit the file", (grades or {}).get(item_id, 8)]
-        for item_id in re.findall(r"^- (\S+) \[", notes, re.MULTILINE)
-    }
-    return handle(
-        ctx._replace(final_round=True),
-        (BatchResult("check", ok_record(json.dumps(reply))),),
-    )
+    checks = []
+    for check in out.requests:
+        assert (check.key.split("#")[0], check.launch) == ("check", "check")
+        notes = check.prompt.partition("# Notes\n")[2]
+        reply = {
+            item_id: ["edit the file", (grades or {}).get(item_id, 8)]
+            for item_id in re.findall(r"^- (\S+) \[", notes, re.MULTILINE)
+        }
+        checks.append(BatchResult(check.key, ok_record(json.dumps(reply))))
+    return handle(ctx._replace(final_round=True), checks)
 
 
 append_a1 = functools.partial(append_item, host_tag="a1")

@@ -75,6 +75,34 @@ def test_the_check_sees_the_rules_the_goal_and_the_note_bodies(tmp_path: Path) -
     assert "Deploy freeze" not in check.prompt
 
 
+def test_many_notes_are_checked_in_more_than_one_request(tmp_path: Path) -> None:
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    ids = [synced_id(n) for n in range(1, 13)]
+    for item_id in ids:
+        write_item(synced, item_id, body="word " * 150)
+    ctx = _ctx(tmp_path, cfg, prompt="Fix it")._replace(max_input_tokens=2500)
+    scans = requests(ctx)
+    results = [BatchResult(r.key, ok_record(json.dumps({"picks": ids}))) for r in scans]
+    checks = handle(ctx, results).requests
+    assert len(checks) > 1
+    seen = [i for c in checks for i in ids if f"- {i} [" in c.prompt]
+    assert sorted(seen) == ids
+    requests(ctx)
+    for post in handle_checked(ctx, results):
+        post.on_delivered()
+    assert sorted(load_session_context(SESSION, state_dir=state).injected) == ids
+
+
+def test_the_newest_of_several_prompts_is_the_latest_request(tmp_path: Path) -> None:
+    cfg, synced, _, _ = write_paths_config(tmp_path)
+    write_item(synced, synced_id(1))
+    ctx = _ctx(tmp_path, cfg, prompt="Build the page. " * 100)
+    newest = {**ctx.events[0], "prompt": "Now ship it"}
+    ctx = ctx._replace(events=(*ctx.events, newest))
+    (check,) = handle(ctx, _scan(ctx, [synced_id(1)])).requests
+    assert "Latest request:\nNow ship it" in check.prompt
+
+
 @pytest.mark.parametrize(("min_grade", "expected"), [({}, 1), ({"min_grade": 3}, 2)])
 def test_only_notes_from_the_minimum_grade_up_are_delivered(
     tmp_path: Path, min_grade: dict[str, int], expected: int
@@ -121,7 +149,8 @@ def test_rules_files_come_from_the_host_and_from_the_repository_root(
     init_git_repo(repo)
     (repo / "AGENTS.md").write_text("Repo rule.\n", encoding="utf-8")
     (repo / "src").mkdir()
-    options = {"rules_files": [str(host_rules), "AGENTS.md", "MISSING.md"]}
+    (repo / "LINK.md").symlink_to(host_rules)
+    options = {"rules_files": [str(host_rules), "AGENTS.md", "MISSING.md", "LINK.md"]}
     assert read_rules(options, str(repo / "src")) == "Host rule.\n\nRepo rule."
     assert read_rules(options, str(tmp_path)) == "Host rule."
     assert not caplog.records

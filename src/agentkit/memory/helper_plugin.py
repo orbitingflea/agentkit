@@ -24,11 +24,15 @@ from agentkit.memory._delivery_state import (
 from agentkit.memory._hook_policy import is_organizer_env, is_organizer_payload
 from agentkit.memory._selector_check import (
     CHECK_KEY,
-    build_check_spec,
+    build_check_specs,
     format_session,
     read_rules,
 )
-from agentkit.memory._selector_format import PageSpec, format_turn_context
+from agentkit.memory._selector_format import (
+    PageSpec,
+    event_prompts,
+    format_turn_context,
+)
 from agentkit.memory._selector_parse import merge_channel_nominations
 from agentkit.memory._selector_runtime import (
     SelectorRunState,
@@ -100,7 +104,7 @@ def _options_from_ctx(ctx: Any) -> Mapping[str, Any]:
 
 
 def _batch_request(spec: PageSpec) -> _BatchRequest:
-    launch = CHECK_KEY if spec.key == CHECK_KEY else ""
+    launch = CHECK_KEY if spec.key.startswith(CHECK_KEY) else ""
     return _BatchRequest(spec.key, spec.system_prompt, spec.user_prompt, launch)
 
 
@@ -234,9 +238,9 @@ def requests(ctx: Any) -> Sequence[Any]:
     except (ValidationError, OSError):
         return unsent
 
-    asked = (*getattr(cursor, "requests", ()), prompts_text)
+    asked = (*getattr(cursor, "requests", ()), *event_prompts(events))
     task = state_with_unsent(host_paths.state_dir, session_id).task.extended(
-        [text for text in asked if text], delta_text
+        asked, delta_text
     )
     turn_ctx = format_turn_context(cwd, repo, prompts_text, delta_text)
     specs = build_wave0_specs(
@@ -287,17 +291,18 @@ def _next_scan(
     )
 
 
-def _check_spec(
+def _check_specs(
     run: SelectorRunState, ctx: Any, host_paths: HostPaths, session_id: str
-) -> PageSpec | None:
+) -> list[PageSpec]:
     header = format_turn_context(run.cwd, run.repo, "", "")
-    return build_check_spec(
+    return build_check_specs(
         run.candidates,
         run.snapshot,
         state_dir=host_paths.state_dir,
         session_id=session_id,
         session=format_session(header, run.task),
         rules=read_rules(_options_from_ctx(ctx), run.cwd),
+        max_input_tokens=_max_input_tokens_from_ctx(ctx),
     )
 
 
@@ -347,7 +352,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
     run.picks.extend(parsed.picks)
     run.ok_rows.extend(parsed.ok_rows)
 
-    if CHECK_KEY not in run.page_item_ids:
+    if not any(key.startswith(CHECK_KEY) for key in run.page_item_ids):
         try:
             specs = _next_scan(
                 run,
@@ -356,8 +361,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
                 _max_input_tokens_from_ctx(ctx),
             )
             if not specs:
-                check = _check_spec(run, ctx, host_paths, session_id)
-                specs = [check] if check is not None else []
+                specs = _check_specs(run, ctx, host_paths, session_id)
         except (AgentKitMemoryError, OSError):
             return _retry_partial(
                 host_paths.state_dir, common_log, ["snapshot_error"], cache_key

@@ -191,10 +191,10 @@ rules_files = ["~/.claude/CLAUDE.md", "AGENTS.md"]
 # min_grade = 4
 ```
 
-The helper must have `stateless = true`, `max_rounds = 3` and no other plugin; otherwise the plugin logs an error and delivers no memory.[^plugin]
+The helper must have `stateless = true` and no other plugin; otherwise the plugin logs an error and delivers no memory. With `max_rounds` below 3, the same happens in each selection that opens a matched channel.[^plugin]
 
 - `request_launches.check` sets the model of the check. Without it, the check uses the model of `launch`.
-- `rules_files` lists the instruction files that the agent already follows, so that the check rejects items that repeat them. A relative path starts at the root of the repository of the session.
+- `rules_files` lists the instruction files that the agent already follows, so that the check rejects items that repeat them. A relative path starts at the root of the repository of the session and must stay in it.
 - `min_grade` is the lowest grade that is delivered. A lower value delivers more items, and more of them are not useful.
 
 ## Periodic drain and compaction
