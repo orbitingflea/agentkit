@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 import signal
 import threading
 import time
@@ -14,9 +15,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakes import write_exe
 
 from agentkit.agent import read_call
-from agentkit.review import CODE_MOUNT, ConfigError, SeatRequest, SeatResult, review
+from agentkit.review import (
+    CODE_MOUNT,
+    ConfigError,
+    SeatRequest,
+    SeatResult,
+    classify,
+    review,
+)
 from agentkit.review._workspace import StageBusy
 
 
@@ -210,6 +219,50 @@ def test_pre_start_launch_config_error_propagates_without_archiving(
     with pytest.raises(ConfigError, match="memory_limit_mb"):
         review(git_repo.target(), host_config=host_toml)
     assert not db_path.exists()
+
+
+def test_host_config_runs_built_in_reviewers_without_a_sandbox(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    git_repo.commit(
+        "base",
+        files={
+            "agentkit.review.toml": (
+                '[classifiers.risk]\nquestion = "Ship?"\n'
+                'choices = [{name = "yes", meaning = "ok"}, {name = "no", meaning = "hold"}]\n'
+            ),
+            "a.py": "x = 1\n",
+        },
+    )
+    git_repo.branch("feat")
+    git_repo.commit("chg", files={"a.py": "x = 2\n"})
+    verdict = json.dumps({"choice": "yes", "reason": "ok"})
+    reply = json.dumps(
+        {"type": "result", "subtype": "success", "is_error": False, "result": verdict}
+    )
+    fake_bin = tmp_path / "bin"
+    write_exe(
+        fake_bin / "claude",
+        f"#!/bin/sh\ncat >/dev/null\nprintf '%s' {shlex.quote(reply)}\n",
+    )
+    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    calls_db = tmp_path / "calls.sqlite"
+    host = host_config_writer(
+        calls_database=calls_db,
+        limits={"memory_limit_mb": 0, "staging_dir": "/tmp"},
+        profiles={"opus": ("claude", "claude-opus-5-5")},
+        panel={"classifier": "opus"},
+        sandbox=False,
+    )
+    res = classify("risk", git_repo.target(), host_config=host)
+    assert res.status == "ok" and res.choice == "yes"
+    saved = read_call(res.call_ids[0], ledger_path=calls_db)
+    assert saved is not None and saved.workspace_kind == "host"
 
 
 def test_ask_first_stops_fallback_chain_after_cancellation(

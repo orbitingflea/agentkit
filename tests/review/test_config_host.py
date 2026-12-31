@@ -285,6 +285,20 @@ def test_host_limits_memory_limit_default_and_override(
         limits={"memory_limit_mb": 2048, "staging_dir": "/tmp"},
     )
     assert over.limits.memory_limit_mb == 2048
+    off = _load(
+        host_config_writer,
+        "off.toml",
+        limits={"memory_limit_mb": 0, "staging_dir": "/tmp"},
+    )
+    assert off.limits.memory_limit_mb == 0
+
+
+def test_sandbox_is_on_unless_the_host_turns_it_off(host_config_writer: Any) -> None:
+    assert _load(host_config_writer).sandbox is True
+    off = _load(host_config_writer, "off.toml", sandbox=False)
+    assert off.sandbox is False
+    with pytest.raises(ConfigError, match="sandbox: expected"):
+        _load(host_config_writer, "bad.toml", sandbox="none")
 
 
 @pytest.mark.parametrize(

@@ -38,7 +38,9 @@ from agentkit.review._config.project import (
 )
 from agentkit.review._config.push_gate import PushGateConfig, _parse_push_gate
 from agentkit.review._config.values import (
+    _as_bool,
     _as_nonneg_floats,
+    _as_nonneg_int,
     _as_optional_reminder,
     _as_pos_float,
     _as_pos_int,
@@ -101,6 +103,7 @@ class HostConfig:
     runs_database: Path | None
     calls_database: Path | None
     limits: HostLimits
+    sandbox: bool
     retry_waits_seconds: tuple[float, ...]
     runners: Mapping[str, RunnerSpec]
     harnesses: Mapping[str, BuiltinHarnessOptions]
@@ -194,6 +197,7 @@ def load_host_config(path: Path | None = None) -> HostConfig:
             "runs_database",
             "calls_database",
             "limits",
+            "sandbox",
             "retries",
             "runners",
             "harnesses",
@@ -229,7 +233,7 @@ def load_host_config(path: Path | None = None) -> HostConfig:
         time_limit_seconds=_as_pos_float(
             lim_tbl.get("time_limit_seconds", 1800.0), "limits.time_limit_seconds"
         ),
-        memory_limit_mb=_as_pos_int(
+        memory_limit_mb=_as_nonneg_int(
             lim_tbl.get("memory_limit_mb", 1024), "limits.memory_limit_mb"
         ),
         max_parallel=_as_pos_int(lim_tbl.get("max_parallel", 4), "limits.max_parallel"),
@@ -448,6 +452,7 @@ def load_host_config(path: Path | None = None) -> HostConfig:
         runs_database=runs_db,
         calls_database=calls_db,
         limits=limits,
+        sandbox=_as_bool(doc.get("sandbox", True), f"{label}.sandbox"),
         retry_waits_seconds=waits,
         runners=MappingProxyType(runners),
         harnesses=MappingProxyType(harnesses),

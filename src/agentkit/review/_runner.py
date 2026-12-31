@@ -1,9 +1,10 @@
-"""Single-attempt execution bridge over agentkit's sandbox launcher and custom runners."""
+"""Single-attempt execution bridge over agentkit's launchers and custom runners."""
 
 from __future__ import annotations
 
 import contextlib
 import os
+import tempfile
 import time
 import uuid
 from collections.abc import Iterable, Mapping
@@ -21,6 +22,7 @@ from agentkit.agent import (
     CallRecord,
     CallResult,
     CustomRunner,
+    HostWorkspace,
     LaunchConfig,
     McpServer,
     OneShotRequest,
@@ -30,6 +32,7 @@ from agentkit.agent import (
     SecretScrubber,
     TokenUsage,
     Tools,
+    Workspace,
     auth_file_secrets,
 )
 from agentkit.review import (
@@ -199,13 +202,13 @@ def _adapt_custom_runner(
 
 
 def inspection_tools(
-    mounts: Mapping[PurePosixPath, Path],
+    mounts: Mapping[PurePosixPath, Path], *, sandbox: bool = True
 ) -> tuple[AllowlistTools, dict[PurePosixPath, Path]]:
     """Allow only the read-only code and Git tools, without a shell or built-in tools.
 
-    Also returns the extra mounts that these tools need.
+    Also returns the extra mounts that these tools need inside a sandbox.
     """
-    command, extra_mounts = server_launch(mounts)
+    command, extra_mounts = server_launch(mounts, sandbox=sandbox)
     tools = AllowlistTools(
         mcp_servers={SERVER_NAME: McpServer(command)},
         allowed_mcp_tools=tuple(f"{SERVER_NAME}/{name}" for name in TOOL_NAMES),
@@ -221,6 +224,7 @@ def _setup_failed_result(
     tags: Mapping[str, str] | None,
     scrubber: SecretScrubber | None,
     opts: BuiltinHarnessOptions,
+    sandbox: bool,
     message: str,
 ) -> CallResult:
     scrub = scrubber if scrubber is not None else SecretScrubber()
@@ -235,13 +239,13 @@ def _setup_failed_result(
             runner=seat.runner,
             model=seat.model,
             effort=seat.effort,
-            workspace_kind="sandbox",
+            workspace_kind="sandbox" if sandbox else "host",
             tools_kind="allowlist",
             status="error",
             error_kind="setup_failed",
             error_message=scrub.scrub_text(message)[:2_000],
             usage=TokenUsage(),
-            home_isolated=True,
+            home_isolated=sandbox,
             native_session_id=None,
             prompt=scrub.scrub_text(prompt),
             reply=None,
@@ -266,8 +270,13 @@ def run_attempt(
     tags: Mapping[str, str] | None = None,
     scrubber: SecretScrubber | None = None,
     tool_free: bool = False,
+    sandbox: bool = True,
 ) -> CallResult:
-    """Dispatch one attempt through agentkit.agent.run() without writing to a ledger."""
+    """Dispatch one attempt through agentkit.agent.run() without writing to a ledger.
+
+    With ``sandbox=False``, built-in runners start directly on the host, limited only by
+    their tools. Custom runners isolate themselves and ignore it.
+    """
     name = seat.runner
     custom_fn = (
         runner_override[name]
@@ -279,7 +288,7 @@ def run_attempt(
     if custom_fn is None and name not in BUILT_IN_RUNNERS:
         raise ConfigError(f"unknown runner {name!r}")
 
-    # Built-in CLIs always start in empty /work so they never auto-load repo configs from cwd.
+    # Built-in CLIs always start in an empty folder so they never auto-load repo configs from cwd.
     sandbox_cwd = cwd if custom_fn is not None else DEFAULT_SANDBOX_CWD
     try:
         if custom_fn is not None:
@@ -303,7 +312,7 @@ def run_attempt(
             secret_env=opts.secret_env,
             lane="short",
         )
-        # Inline tool-free runs stay in the bwrap sandbox with empty mounts and no tools.
+        # Inline tool-free runs keep the same workspace with empty mounts and no tools.
         ws_mounts = (
             mounts
             if runner_mounts_workspace(
@@ -317,36 +326,49 @@ def run_attempt(
             tools = AllowlistTools(allow_readonly_builtins=False)
         elif custom_fn is None:
             try:
-                tools, server_mounts = inspection_tools(mounts)
+                tools, server_mounts = inspection_tools(mounts, sandbox=sandbox)
                 ws_mounts = {**mounts, **server_mounts}
             except FileNotFoundError as exc:
                 setup_error = str(exc)
-        workspace = SandboxWorkspace(
-            mounts=ws_mounts,
-            cwd=sandbox_cwd,
-            scratch_dir=scratch_dir,
-            auth_files=opts.auth_files,
-            pass_env=opts.pass_env,
-            memory_limit_mb=memory_limit_mb,
-        )
-        if setup_error is not None:
-            return _setup_failed_result(
-                seat=seat,
-                prompt=prompt,
+        with contextlib.ExitStack() as cleanup:
+            if custom_fn is not None or sandbox:
+                workspace: Workspace = SandboxWorkspace(
+                    mounts=ws_mounts,
+                    cwd=sandbox_cwd,
+                    scratch_dir=scratch_dir,
+                    auth_files=opts.auth_files,
+                    pass_env=opts.pass_env,
+                    memory_limit_mb=memory_limit_mb,
+                )
+            else:
+                scratch_dir.mkdir(parents=True, exist_ok=True)
+                empty = tempfile.TemporaryDirectory(
+                    prefix="agentkit-work-", dir=scratch_dir
+                )
+                workspace = HostWorkspace(
+                    Path(cleanup.enter_context(empty)),
+                    writable=False,
+                    memory_limit_mb=memory_limit_mb,
+                )
+            if setup_error is not None:
+                return _setup_failed_result(
+                    seat=seat,
+                    prompt=prompt,
+                    tags=tags,
+                    scrubber=scrubber,
+                    opts=opts,
+                    sandbox=sandbox,
+                    message=setup_error,
+                )
+            return agentkit.agent.run(
+                prompt,
+                config=config,
+                workspace=workspace,
+                tools=tools,
+                source="agentkit-review",
                 tags=tags,
+                ledger_path=None,
                 scrubber=scrubber,
-                opts=opts,
-                message=setup_error,
             )
-        return agentkit.agent.run(
-            prompt,
-            config=config,
-            workspace=workspace,
-            tools=tools,
-            source="agentkit-review",
-            tags=tags,
-            ledger_path=None,
-            scrubber=scrubber,
-        )
     except agentkit.agent.ConfigError as exc:
         raise ConfigError(str(exc)) from exc

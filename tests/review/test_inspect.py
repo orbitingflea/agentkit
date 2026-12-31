@@ -1,4 +1,4 @@
-"""Tests for the read-only tools of built-in reviewers, alone and inside the sandbox."""
+"""Tests for the read-only tools of built-in reviewers, alone and started by each CLI."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from fakes import write_exe
 from workspace_support import freeze_workspace
 
 from agentkit._mcp import McpToolReply
+from agentkit.agent import _builtin
 from agentkit.review import CODE_MOUNT, SeatProfile
 from agentkit.review._inspect import PAGE_BYTES, TOOL_NAMES, Inspector, call_tool
 from agentkit.review._runner import run_attempt
@@ -187,6 +188,8 @@ reply = json.dumps(
         "tools": [tool["name"] for tool in tools["tools"]],
         "texts": [reply["content"][0]["text"] for reply in replies],
         "tmp_bytes": tmp.f_blocks * tmp.f_frsize,
+        "bypass": any("bypass" in arg for arg in argv),
+        "cwd_entries": os.listdir(),
     }
 )
 if name == "claude":
@@ -200,10 +203,25 @@ else:
 """
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None, reason="bwrap unavailable")
+@pytest.mark.parametrize(
+    "sandbox",
+    [
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                shutil.which("bwrap") is None, reason="bwrap unavailable"
+            ),
+        ),
+        False,
+    ],
+)
 @pytest.mark.parametrize("runner", ["claude", "codex", "agy"])
 def test_built_in_runners_get_the_same_tools_and_no_shell(
-    runner: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: Any
+    runner: str,
+    sandbox: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: Any,
 ) -> None:
     git_repo.commit("base", files={"a.py": "x = 1\n"})
     git_repo.branch("feat")
@@ -215,9 +233,14 @@ def test_built_in_runners_get_the_same_tools_and_no_shell(
     write_exe(fake_bin / runner, _FAKE_CLI)
     monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
 
+    if not sandbox:
+        monkeypatch.setattr(_builtin, "_find_sandbox_program", pytest.fail)
+
     with freeze_workspace(
         git_repo.target(), {"note": "ctx"}, staging_dir=tmp_path / "stage"
     ) as ws:
+        # The push gate can start a review with GIT_DIR set to the pushed repository.
+        monkeypatch.setenv("GIT_DIR", str(tmp_path / "other.git"))
         record = run_attempt(
             seat=SeatProfile("s", runner, "m", "high"),
             attempt=1,
@@ -228,6 +251,7 @@ def test_built_in_runners_get_the_same_tools_and_no_shell(
             memory_limit_mb=0,
             scratch_dir=tmp_path / "scratch",
             custom_runners={},
+            sandbox=sandbox,
         ).record
     assert record.ok and record.reply is not None, record.error_message
     seen = json.loads(record.reply)
@@ -238,4 +262,10 @@ def test_built_in_runners_get_the_same_tools_and_no_shell(
     assert seen["python"] == _PYTHON
     assert seen["tools"] == list(TOOL_NAMES)
     assert seen["shell"] is False
-    assert seen["tmp_bytes"] == 64 * 1024 * 1024
+    assert seen["cwd_entries"] == []
+    assert (seen["tmp_bytes"] == 64 * 1024 * 1024) is sandbox
+    assert record.home_isolated is sandbox
+    if not sandbox:
+        assert record.workspace_kind == "host"
+        assert seen["bypass"] is False
+        assert list((tmp_path / "scratch").iterdir()) == []
