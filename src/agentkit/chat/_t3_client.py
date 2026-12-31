@@ -413,7 +413,7 @@ def _ws_error_detail(exc: Exception) -> tuple[str, bool]:
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(status, int):
         return f"HTTP {status}", 500 <= status < 600
-    if isinstance(exc, OSError):
+    if isinstance(exc, (OSError, _TransientT3Error)):
         return str(exc), True
     rcvd, sent = _ws_close_codes(exc)
     if rcvd is not None or sent is not None:

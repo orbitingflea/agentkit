@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,11 +11,12 @@ from typing import Any
 import pytest
 from support.chat import RecordingAdapter, chat, wait_until
 from support.t3_server import FakeT3, make_t3_runtime
+from websockets.exceptions import ConnectionClosed
 
 from agentkit.chat import Core, DeliveryUnknown, PartialDelivery, Router
 from agentkit.chat.t3code import T3Voice
 
-_ALOUD = "SPEAK"
+_ALOUD = "SPEAK, and never use --after"
 _CONTEXT = {
     "version": 1,
     "records": [
@@ -157,6 +159,50 @@ def test_a_lost_connection_joins_the_call_again(fake: FakeT3, tmp_path: Path) ->
         assert _sent(adapter) == ["Still here."]
 
 
+def test_messages_are_plain_while_the_call_cannot_be_joined_again(
+    fake: FakeT3, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with _meeting(fake, tmp_path) as (_, router, _):
+        thread_id = _hear(fake, router, "hello")["threadId"]
+        fake.has_calls = False
+        fake.call_end(thread_id, drop=True, reason="SECRET")
+        second = _hear(fake, router, "again")
+        assert "context" not in second
+        assert second["text"].startswith("HINT\n\n")
+    assert "Voice call of T3 thread" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+def test_late_speech_stays_out_of_the_next_meeting(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    with _meeting(fake, tmp_path) as (core, router, adapter):
+        thread_id = _hear(fake, router, "hello")["threadId"]
+        old = core.find_thread_by_key("p1", "k1")
+        assert old is not None
+        router.unsubscribe(thread_id, old.id)
+        router.bind_thread("p1", "k2", thread_id)
+        report = _say(fake, thread_id, "Late.")
+        assert "no longer follows" in report.pop("error")
+        assert report == {"outcome": "error", "spokenSentenceCount": 0}
+
+        router.on_message("p1", "k2", "new meeting")
+        _say(fake, thread_id, "Welcome.")
+        assert _sent(adapter) == ["Welcome."]
+
+
+def test_an_agent_of_two_chats_gets_plain_messages(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    with _meeting(fake, tmp_path) as (core, router, adapter):
+        thread_id = _hear(fake, router, "hello")["threadId"]
+        other = core.ensure_thread("p1", "k2")[0]
+        router.subscribe(thread_id, other.id)
+        _say(fake, thread_id, "For the first chat.")
+        assert [m.text for m in core.list_messages("p1", "k1")][-1:] == _sent(adapter)
+        assert "context" not in _hear(fake, router, "again")
+
+
 def test_a_call_that_ended_starts_again_with_the_next_message(
     fake: FakeT3, tmp_path: Path
 ) -> None:
@@ -173,9 +219,17 @@ def test_a_call_that_ended_starts_again_with_the_next_message(
         assert _sent(adapter) == ["Back."]
 
 
-def test_an_unused_call_ends(fake: FakeT3, tmp_path: Path) -> None:
+def test_an_unused_call_ends_although_t3_still_pings(
+    fake: FakeT3, tmp_path: Path
+) -> None:
     with _meeting(fake, tmp_path, idle_seconds=0.05) as (_, router, _):
         thread_id = _hear(fake, router, "hello")["threadId"]
         ws, _ = fake.calls[thread_id]
-        wait_until(lambda: ws not in fake._conns)
+
+        def ended() -> bool:
+            with contextlib.suppress(ConnectionClosed):
+                ws.send('{"_tag": "Ping"}')
+            return ws not in fake._conns
+
+        wait_until(ended)
         assert _hear(fake, router, "again")["context"] == _CONTEXT

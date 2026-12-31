@@ -126,9 +126,9 @@ Each platform has its own command, config file and page: [Discord](chat-discord.
 
 T3 Code can put a second, faster agent next to the agent of a call's thread. Both hear every message. The fast agent answers at once and cannot change files, and the thread's agent does the work and gives the results. New speech stops the fast agent, but the thread's agent keeps working.
 
-- **One speaker:** T3 Code decides which agent may write, and refuses text that is out of date. The bridge receives only the allowed text, posts it in the call's chat, and tells T3 Code whether it arrived.[^t3-voice]
+- **One speaker:** T3 Code decides which agent may write, and refuses text that is out of date. The bridge receives only the allowed text, posts it in the call's chat, and tells T3 Code whether it arrived. Late text never goes to the chat of another call.[^t3-voice]
 - **Settings:** the fast agent and its model are set in T3 Code under **Settings → Voice**. It is on for meetings by default. When it is off or its model is unavailable, the thread's agent answers alone.
-- **Older T3 Code:** a server without voice calls gets plain messages, and its agent answers with `agentkit chat t3 post`. The bridge checks this again at each message.
+- **Older T3 Code:** a server without voice calls gets plain messages, and its agent answers with `agentkit chat t3 post`. The bridge checks this again at each message. An agent that follows more than one chat also gets plain messages.
 
 ### Web UI (`agentkit chat web`)
 

@@ -163,12 +163,12 @@ class FakeT3:
         chunk = {"_tag": "Chunk", "requestId": request_id, "values": events}
         ws.send(json.dumps(chunk, ensure_ascii=False))
 
-    def call_end(self, thread_id: str, *, drop: bool = False) -> None:
+    def call_end(self, thread_id: str, *, drop: bool = False, reason: str = "") -> None:
         """End a thread's voice call, or lose its connection with `drop`."""
         with self.cond:
             ws, request_id = self.calls.pop(thread_id)
         if drop:
-            ws.close()
+            ws.close(reason=reason)
             return
         exit_ = rpc_success(None)
         ws.send(json.dumps({"_tag": "Exit", "requestId": request_id, "exit": exit_}))

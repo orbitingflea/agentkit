@@ -234,7 +234,9 @@ class T3Runtime:
                 # An empty T3 history means the agent has not seen the system
                 # prompt yet; explicit runtime prompt overrides Core's default.
                 prompt = "" if messages else first
-                sent_system_prompt = prompt if prompt and "--after" in prompt else ""
+                sent_system_prompt = (
+                    prompt if not speaks and "--after" in prompt else ""
+                )
                 if messages and later and not _has_any(messages, known):
                     prompt = later
                 text = f"{prompt}\n\n{input_text}" if prompt else input_text

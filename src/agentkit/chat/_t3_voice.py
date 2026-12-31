@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 _SUBSCRIBE = "fork.spokenCall.subscribe"
 _REPORT = "fork.spokenCall.reportPlayback"
 _JOIN_TIMEOUT = 10.0
-_POLL_SECONDS = 60.0
 logger = logging.getLogger("agentkit.chat.t3code")
 
 
@@ -66,13 +65,17 @@ class T3Voice:
         self.close()
 
     def join(self, session_id: str) -> bool:
-        """Listen to the thread, and return whether its agents can speak now."""
+        """Listen to the T3 thread, and return whether its agents can speak now."""
+        subs = self.router.subscriptions_for(session_id)
+        if len(subs) != 1:
+            return False  # Speech names no chat thread, so there must be only one.
         with self._lock:
             if self._closed:
                 return False
             call = self._calls.get(session_id)
-            if call is None or not call.renew():
-                call = self._calls[session_id] = _Call(self, session_id)
+            if call is None or not call.renew(subs[0].thread_id):
+                call = _Call(self, session_id, subs[0].thread_id)
+                self._calls[session_id] = call
         return call.wait_joined()
 
     def forget(self, call: _Call) -> None:
@@ -94,8 +97,9 @@ class T3Voice:
 class _Call:
     """The call of one T3 thread, on its own background thread."""
 
-    def __init__(self, voice: T3Voice, session_id: str) -> None:
+    def __init__(self, voice: T3Voice, session_id: str, chat_thread_id: str) -> None:
         self.session_id = session_id
+        self._chat_thread_id = chat_thread_id
         self._voice = voice
         self._lock = threading.Lock()
         self._settled, self._stop = threading.Event(), threading.Event()
@@ -108,9 +112,13 @@ class _Call:
         )
         self.thread.start()
 
-    def renew(self) -> bool:
-        """Keep the call for another idle time, or return False if it has ended."""
+    def renew(self, chat_thread_id: str) -> bool:
+        """Keep the call for another idle time, or return False if it has ended.
+
+        What the agents say from now on belongs to `chat_thread_id`.
+        """
         with self._lock:
+            self._chat_thread_id = chat_thread_id
             self._used = time.monotonic()
             return not self._ended
 
@@ -125,6 +133,10 @@ class _Call:
             ws = self._ws
         if ws is not None:
             ws.close()
+
+    def _idle_time_left(self) -> float:
+        with self._lock:
+            return max(0.0, self._used + self._voice.idle_seconds - time.monotonic())
 
     def _end_if_idle(self) -> bool:
         with self._lock:
@@ -149,9 +161,15 @@ class _Call:
                             "Voice call of T3 thread %s lost; joining again in %.1fs: %s",
                             self.session_id,
                             delay,
-                            exc,
+                            tc._ws_error_detail(exc)[0],
                         )
-                    self._settled.set()
+                    with self._lock:
+                        # Only the first try after a loss is worth waiting for.
+                        was_joined, self._joined = self._joined, False
+                        if was_joined:
+                            self._settled.clear()
+                        else:
+                            self._settled.set()
         except RuntimeError as exc:
             # A T3 server without voice calls refuses here, and agents then use `post`.
             logger.info("No voice call for T3 thread %s: %s", self.session_id, exc)
@@ -171,9 +189,8 @@ class _Call:
             if self._stop.is_set():
                 ws.close()
         who = {"threadId": self.session_id, "clientId": self._voice.client_id}
-        poll = min(_POLL_SECONDS, self._voice.idle_seconds)
         with ws:
-            for frame in tc.stream(ws, _SUBSCRIBE, who, lambda: poll):
+            for frame in tc.stream(ws, _SUBSCRIBE, who, self._idle_time_left):
                 if self._stop.is_set() or (frame is None and self._end_if_idle()):
                     return
                 for event in frame[1] if frame is not None else ():
@@ -223,15 +240,16 @@ class _Call:
 
     def _post(self, text: str) -> None:
         router = self._voice.router
+        with self._lock:
+            thread_id = self._chat_thread_id
         subs = router.subscriptions_for(self.session_id)
+        sub = next((sub for sub in subs if sub.thread_id == thread_id), None)
         actions = router.session(self.session_id)
-        if actions is None or len(subs) != 1:
-            raise RuntimeError(
-                f"This session follows {len(subs)} chat threads. Use `post --thread`."
-            )
+        if actions is None or sub is None:
+            raise RuntimeError("The agent no longer follows the chat of this call.")
         # A message that the agents do not have yet stops the post.
-        after = subs[0].cursor_msg_id or "none"
-        actions.post(text, after=after, force_no_edit=True)
+        after = sub.cursor_msg_id or "none"
+        actions.post(text, after=after, thread=thread_id, force_no_edit=True)
 
     def _report(self, report: dict[str, Any]) -> None:
         client = self._voice.client
