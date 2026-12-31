@@ -55,6 +55,7 @@ options = { nudge_cooldown_s = 1800, wake_after_s = 600 }
 # max_rounds = 2
 # request_parallelism = 2
 # launch = { runner = "claude", model = "claude-haiku-5-5", effort = "low", timeout_seconds = 120, max_input_tokens = 95000 }
+# request_launches = { check = { runner = "claude", model = "claude-opus-5-6", effort = "low", timeout_seconds = 120 } }  # for requests with launch = "check"
 # launches = ["interactive-cli", "headless-cli", "acp", "t3-thread"]
 # when = [{ events = ["Stop"] }]
 #

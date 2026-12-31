@@ -101,27 +101,22 @@ def plan_replay(
     all_units: list[_RankedUnit] = [
         _RankedUnit(
             canonical_id=g.canonical_id,
-            grade=3,
-            source_key="conflict",
-            source_rank=idx,
+            grade=MIN_DELIVERY_GRADE,
             rendered=format_conflict_group(g, snapshot.items),
             conflict_group=g,
         )
-        for idx, g in enumerate(tier1_groups)
+        for g in tier1_groups
     ]
-    for source_key, id_list in (("read", tier2_ids), ("unsent", tier3_ids)):
-        for pos, tid in enumerate(id_list):
-            it = snapshot.items[tid]
-            all_units.append(
-                _RankedUnit(
-                    canonical_id=tid,
-                    grade=live_grade.get(tid, MIN_DELIVERY_GRADE),
-                    source_key=source_key,
-                    source_rank=pos,
-                    rendered=format_item_line(it),
-                    item=it,
-                )
+    for tid in (*tier2_ids, *tier3_ids):
+        it = snapshot.items[tid]
+        all_units.append(
+            _RankedUnit(
+                canonical_id=tid,
+                grade=live_grade.get(tid, MIN_DELIVERY_GRADE),
+                rendered=format_item_line(it),
+                item=it,
             )
+        )
 
     read_cmd = format_read_cmd(session_id, host_config=host_config)
     header = render("memory/catalog#replay", session=session_id, command=read_cmd)

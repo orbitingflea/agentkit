@@ -1,4 +1,8 @@
-"""Two-wave stateless background selector plugin for `agentkit memory` v3 pools."""
+"""Stateless background selector plugin for `agentkit memory` v3 pools.
+
+Wave 0 scans the buffer and the `always` channels, Wave 1 the channels that Wave 0 names, and
+the last wave grades all candidates in one call.
+"""
 
 from __future__ import annotations
 
@@ -11,12 +15,24 @@ from typing import Any, NamedTuple
 
 from agentkit.memory import AgentKitMemoryError, ConfigError, HostPaths, ValidationError
 from agentkit.memory._config import load_host_paths
+from agentkit.memory._delivery import MIN_DELIVERY_GRADE
 from agentkit.memory._delivery_state import (
     confirm_posts,
     load_delivery,
+    state_with_unsent,
 )
 from agentkit.memory._hook_policy import is_organizer_env, is_organizer_payload
-from agentkit.memory._selector_format import format_turn_context
+from agentkit.memory._selector_check import (
+    CHECK_KEY,
+    build_check_specs,
+    format_session,
+    read_rules,
+)
+from agentkit.memory._selector_format import (
+    PageSpec,
+    event_prompts,
+    format_turn_context,
+)
 from agentkit.memory._selector_parse import merge_channel_nominations
 from agentkit.memory._selector_runtime import (
     SelectorRunState,
@@ -56,6 +72,7 @@ class _BatchRequest(NamedTuple):
     key: str
     system_prompt: str | None
     prompt: str
+    launch: str = ""
 
 
 class _MoreRequests(NamedTuple):
@@ -81,9 +98,18 @@ class _Plugin(NamedTuple):
     requests: Callable[[Any], Sequence[Any]] | None = None
 
 
-def _host_config_from_ctx(ctx: Any) -> Path | None:
+def _options_from_ctx(ctx: Any) -> Mapping[str, Any]:
     options = getattr(ctx, "options", None)
-    raw_cfg = options.get("host_config") if isinstance(options, Mapping) else None
+    return options if isinstance(options, Mapping) else {}
+
+
+def _batch_request(spec: PageSpec) -> _BatchRequest:
+    launch = CHECK_KEY if spec.key.startswith(CHECK_KEY) else ""
+    return _BatchRequest(spec.key, spec.system_prompt, spec.user_prompt, launch)
+
+
+def _host_config_from_ctx(ctx: Any) -> Path | None:
+    raw_cfg = _options_from_ctx(ctx).get("host_config")
     if isinstance(raw_cfg, str) and raw_cfg.strip():
         return Path(raw_cfg.strip())
     return None
@@ -172,7 +198,7 @@ def _empty_preamble(_ctx: Any) -> str:
 
 
 def _skip_shared_turn(_ctx: Any) -> None:
-    """Skip a turn of a stateful or shared helper, which cannot run the two waves."""
+    """Skip a turn of a stateful or shared helper, which cannot run several waves."""
     logging.getLogger(__name__).error(
         "agentkit.memory.helper_plugin delivers no memory: "
         "it needs its own helper with stateless = true"
@@ -189,7 +215,7 @@ def requests(ctx: Any) -> Sequence[Any]:
         return ()
     host_paths, events, last_ev, session_id = resolved
     cursor = getattr(ctx, "cursor", None)
-    batch_token, _ = batch_fingerprint(session_id, events, cursor)
+    batch_token = batch_fingerprint(session_id, events, cursor)
 
     _confirm_ctx_receipts(ctx, host_paths.state_dir, session_id)
     delivery = load_delivery(host_paths.state_dir, session_id)
@@ -212,6 +238,10 @@ def requests(ctx: Any) -> Sequence[Any]:
     except (ValidationError, OSError):
         return unsent
 
+    asked = (*getattr(cursor, "requests", ()), *event_prompts(events))
+    task = state_with_unsent(host_paths.state_dir, session_id).task.extended(
+        asked, delta_text
+    )
     turn_ctx = format_turn_context(cwd, repo, prompts_text, delta_text)
     specs = build_wave0_specs(
         snapshot, turn_ctx, max_input_tokens=_max_input_tokens_from_ctx(ctx)
@@ -227,21 +257,63 @@ def requests(ctx: Any) -> Sequence[Any]:
             cwd=cwd,
             repo=repo,
             turn_context=turn_ctx,
-            wave_index=0,
+            task=task,
             page_item_ids={s.key: s.item_ids for s in specs},
         ),
     )
-    return tuple(_BatchRequest(s.key, s.system_prompt, s.user_prompt) for s in specs)
+    return tuple(map(_batch_request, specs))
+
+
+def _next_scan(
+    run: SelectorRunState,
+    nominations: Sequence[Sequence[str]],
+    host_paths: HostPaths,
+    max_input_tokens: int | None,
+) -> list[PageSpec]:
+    """Load the channels that Wave 0 named into `run` and build their Wave 1 requests."""
+    valid_matched = {
+        slug
+        for slug, ch in run.snapshot.routing.channels.items()
+        if ch.scan == "matched" and ch.all_members
+    }
+    nominated = merge_channel_nominations(nominations, valid_matched)
+    if not nominated:
+        return []
+    run.snapshot = extend_selector_snapshot(
+        run.snapshot,
+        host_paths.layout,
+        state_dir=host_paths.state_dir,
+        channel_slugs=nominated,
+    )
+    run.matched_channels = nominated
+    return build_wave1_specs(
+        run.snapshot, nominated, run.turn_context, max_input_tokens=max_input_tokens
+    )
+
+
+def _check_specs(
+    run: SelectorRunState, ctx: Any, host_paths: HostPaths, session_id: str
+) -> list[PageSpec]:
+    header = format_turn_context(run.cwd, run.repo, "", "")
+    return build_check_specs(
+        run.candidates,
+        run.snapshot,
+        state_dir=host_paths.state_dir,
+        session_id=session_id,
+        session=format_session(header, run.task),
+        rules=read_rules(_options_from_ctx(ctx), run.cwd),
+        max_input_tokens=_max_input_tokens_from_ctx(ctx),
+    )
 
 
 def handle(ctx: Any, results: Sequence[Any]) -> Any:
-    """Handle Wave 0/1 replies, returning `_MoreRequests`, `_RetryBatch`, or `Posts`."""
+    """Handle the replies of one wave, returning `_MoreRequests`, `_RetryBatch`, or posts."""
     resolved = _session_from_ctx(ctx)
     if resolved is None:
         return ()
     host_paths, events, last_ev, session_id = resolved
     cursor = getattr(ctx, "cursor", None)
-    batch_token, turn_digest = batch_fingerprint(session_id, events, cursor)
+    batch_token = batch_fingerprint(session_id, events, cursor)
     cache_key = (str(host_paths.state_dir), session_id, batch_token)
 
     if not results:
@@ -254,11 +326,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
         return _retry_partial(
             host_paths.state_dir,
             make_common_log(
-                session_id,
-                last_ev,
-                cwd=cwd,
-                repo=resolve_repo_name(cwd),
-                wave=int(results[0].key.startswith("channel:")),
+                session_id, last_ev, cwd=cwd, repo=resolve_repo_name(cwd), wave=0
             ),
             ["wave0_state_lost"],
         )
@@ -280,49 +348,36 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
             cache_pop(cache_key)
             return ()
 
+    run.candidates.extend(parsed.candidates)
     run.picks.extend(parsed.picks)
     run.ok_rows.extend(parsed.ok_rows)
 
-    if run.wave_index == 0 and parsed.root_nominations and not ctx.final_round:
-        valid_matched = {
-            slug
-            for slug, ch in run.snapshot.routing.channels.items()
-            if ch.scan == "matched" and ch.all_members
-        }
-        nominated = merge_channel_nominations(parsed.root_nominations, valid_matched)
-        if nominated:
-            try:
-                extended = extend_selector_snapshot(
-                    run.snapshot,
-                    host_paths.layout,
-                    state_dir=host_paths.state_dir,
-                    channel_slugs=nominated,
-                )
-            except (ValidationError, OSError):
-                return _retry_partial(
-                    host_paths.state_dir,
-                    common_log,
-                    ["wave1_snapshot_error"],
-                    cache_key,
-                )
-            wave1_specs = build_wave1_specs(
-                extended,
-                nominated,
-                run.turn_context,
-                max_input_tokens=_max_input_tokens_from_ctx(ctx),
+    if not any(key.startswith(CHECK_KEY) for key in run.page_item_ids):
+        try:
+            specs = _next_scan(
+                run,
+                parsed.root_nominations,
+                host_paths,
+                _max_input_tokens_from_ctx(ctx),
             )
-            if wave1_specs:
-                run.snapshot = extended
-                run.matched_channels = nominated
-                run.wave_index = 1
-                run.page_item_ids = {s.key: s.item_ids for s in wave1_specs}
-                cache_put(cache_key, run)
-                return _MoreRequests(
-                    requests=tuple(
-                        _BatchRequest(s.key, s.system_prompt, s.user_prompt)
-                        for s in wave1_specs
-                    )
-                )
+            if not specs:
+                specs = _check_specs(run, ctx, host_paths, session_id)
+        except (AgentKitMemoryError, OSError):
+            return _retry_partial(
+                host_paths.state_dir, common_log, ["snapshot_error"], cache_key
+            )
+        if specs and ctx.final_round:
+            cache_pop(cache_key)
+            logging.getLogger(__name__).error(
+                "agentkit.memory.helper_plugin delivers no memory: "
+                "its helper needs max_rounds = 3"
+            )
+            return ()
+        if specs:
+            run.wave_index += 1
+            run.page_item_ids = {s.key: s.item_ids for s in specs}
+            cache_put(cache_key, run)
+            return _MoreRequests(tuple(map(_batch_request, specs)))
 
     cache_pop(cache_key)
     try:
@@ -331,7 +386,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
             host_paths=host_paths,
             session_id=session_id,
             batch_token=batch_token,
-            turn_digest=turn_digest,
+            min_grade=_options_from_ctx(ctx).get("min_grade", MIN_DELIVERY_GRADE),
             common_log=common_log,
             host_config=_host_config_from_ctx(ctx),
             target=target_from_ctx(events, cursor),

@@ -31,12 +31,17 @@ from agentkit.memory._selector_runtime import (
     cache_put,
     target_from_ctx,
 )
-from agentkit.memory._session_state import _load_session_state, _session_path
+from agentkit.memory._session_state import (
+    SessionTask,
+    _load_session_state,
+    _session_path,
+)
 from agentkit.memory.helper_plugin import handle, requests
 from tests.memory._support import (
     BatchResult,
     SelectorCtx,
     append_nocommit,
+    handle_checked,
     synced_id,
     write_channel,
     write_item,
@@ -115,10 +120,10 @@ def test_transcript_from_ctx_prefers_cursor_over_older_event_after_rotation(
         ),
         cursor=_Cursor(path=new_tr, delta="User: After rotation"),
         options={"host_config": str(cfg)},
-        final_round=True,
     )
     assert [r.key for r in requests(ctx)] == ["root"]
-    posts = handle(ctx, (BatchResult("root", _ok(json.dumps({"picks": [[s1, 3]]}))),))
+    result = BatchResult("root", _ok(json.dumps({"picks": [s1]})))
+    posts = handle_checked(ctx, (result,))
     assert len(posts) == 1
     posts[0].on_delivered()
     assert load_session_context("sess-154", state_dir=state).target == (
@@ -144,7 +149,12 @@ def test_cache_put_preserves_wave0_runs_when_wave1_entries_fill_cache(
             cache_put(
                 key,
                 SelectorRunState(
-                    snapshot=snap, cwd="", repo="", turn_context="", wave_index=1
+                    snapshot=snap,
+                    cwd="",
+                    repo="",
+                    turn_context="",
+                    task=SessionTask(),
+                    wave_index=1,
                 ),
             )
 
@@ -154,7 +164,7 @@ def test_cache_put_preserves_wave0_runs_when_wave1_entries_fill_cache(
         cache_put(
             w0_a,
             SelectorRunState(
-                snapshot=snap, cwd="", repo="", turn_context="", wave_index=0
+                snapshot=snap, cwd="", repo="", turn_context="", task=SessionTask()
             ),
         )
         assert cache_get(w0_a) is not None
@@ -163,7 +173,7 @@ def test_cache_put_preserves_wave0_runs_when_wave1_entries_fill_cache(
         cache_put(
             w0_b,
             SelectorRunState(
-                snapshot=snap, cwd="", repo="", turn_context="", wave_index=0
+                snapshot=snap, cwd="", repo="", turn_context="", task=SessionTask()
             ),
         )
         assert cache_get(w0_a) is not None
@@ -224,7 +234,7 @@ def test_extend_selector_snapshot_failure_retries_without_truncated_wave1(
         (BatchResult("root", _ok(json.dumps({"channels": ["backend"], "picks": []}))),),
     )
     assert getattr(res, "agentkit_helper_control", None) == "retry_batch"
-    assert "wave1_snapshot_error" in res.reason
+    assert "snapshot_error" in res.reason
     assert _load_session_state(_session_path(state, "sess-i091")).round == 0
     logs = [
         json.loads(ln)
@@ -232,7 +242,7 @@ def test_extend_selector_snapshot_failure_retries_without_truncated_wave1(
     ]
     assert any(
         r.get("status") == "partial_scan"
-        and "wave1_snapshot_error" in r.get("failed_keys", [])
+        and "snapshot_error" in r.get("failed_keys", [])
         for r in logs
     )
 

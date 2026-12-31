@@ -1,4 +1,4 @@
-"""Two-wave selector prompt formatting and token-budget pagination."""
+"""Selector prompt formatting and token-budget pagination."""
 
 from __future__ import annotations
 
@@ -10,12 +10,13 @@ from typing import Any
 from agentkit._markdown import render
 from agentkit.agent._limits import estimate_text_tokens as _est_tokens
 from agentkit.memory._routing import MergedChannel
+from agentkit.memory._selector_parse import MAX_MATCHED_CHANNELS
 from agentkit.memory._session_state import format_read_cmd
 
 _DEFAULT_MAX_INPUT_TOKENS = 75_000
 _MAX_PROMPTS_CHARS = 4000
 
-_ROOT_SYSTEM_HEADER = render("memory/selector#root")
+_ROOT_SYSTEM_HEADER = render("memory/selector#root", limit=MAX_MATCHED_CHANNELS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,7 +227,6 @@ def paginate_root_requests(
 
 def paginate_channel_requests(
     slug: str,
-    label: str,
     channel_items: Sequence[tuple[str, str]],
     turn_context: str,
     *,
@@ -237,7 +237,7 @@ def paginate_channel_requests(
     if not channel_items:
         return []
     budget = available_input_tokens(max_input_tokens)
-    header = render("memory/selector#channel", slug=slug, label=label)
+    header = render("memory/selector#channel", slug=slug)
     footer = "\n\n" + render("memory/selector#reply")
     static_tok = _est_tokens(header) + _est_tokens(footer) + 4
     if static_tok >= budget:
@@ -259,8 +259,8 @@ def paginate_channel_requests(
     return out
 
 
-def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:
-    """Extract and cap `PromptSubmit` prompts from a batch of hook events."""
+def event_prompts(events: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Return the text of each `PromptSubmit` event."""
     parts: list[str] = []
     for ev in events:
         if ev.get("event") != "PromptSubmit":
@@ -268,8 +268,13 @@ def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:
         raw = ev.get("prompt")
         if isinstance(raw, str) and raw.strip():
             parts.append(raw.strip())
+    return parts
+
+
+def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:
+    """Join and cap the prompts of a batch of hook events."""
     separator = "\n" + render("memory/selector#separator") + "\n"
-    return separator.join(parts)[-_MAX_PROMPTS_CHARS:]
+    return separator.join(event_prompts(events))[-_MAX_PROMPTS_CHARS:]
 
 
 def delivery_header(

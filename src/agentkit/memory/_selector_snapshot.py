@@ -27,6 +27,7 @@ class SnapshotItem(_CatalogLineMixin):
     pool: Pool
     keywords: str
     summary: str
+    body: str
     as_of: str
     sources: tuple[str, ...]
     rev: str
@@ -89,6 +90,7 @@ def _load_snapshot_items_unlocked(
             pool=pool,
             keywords=item.keywords,
             summary=item.summary,
+            body=item.body,
             as_of=item.as_of,
             sources=item.sources,
             rev=item.revision.sha256,

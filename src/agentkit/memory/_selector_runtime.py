@@ -1,9 +1,8 @@
-"""Wave 0/1 request construction, batch parsing, run-state cache, and telemetry for the selector."""
+"""Scan request construction, batch parsing, run-state cache, and telemetry for the selector."""
 
 from __future__ import annotations
 
 import contextlib
-import copy
 import datetime
 import hashlib
 import json
@@ -21,17 +20,26 @@ from agentkit.agent import (
 )
 from agentkit.memory import HostPaths
 from agentkit.memory._delivery import CandidatePick, plan_delivery
-from agentkit.memory._delivery_state import pending_posts
-from agentkit.memory._hook_policy import git_worktree_main_root, safe_realpath
+from agentkit.memory._delivery_state import pending_posts, with_unsent
+from agentkit.memory._hook_policy import (
+    git_worktree_main_root,
+    safe_realpath,
+    worktree_root,
+)
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._routing import channel_sort_key
+from agentkit.memory._selector_check import CHECK_KEY
 from agentkit.memory._selector_format import (
     PageSpec,
     collect_prompts,
     paginate_channel_requests,
     paginate_root_requests,
 )
-from agentkit.memory._selector_parse import parse_channel_reply, parse_root_reply
+from agentkit.memory._selector_parse import (
+    parse_channel_reply,
+    parse_check_reply,
+    parse_root_reply,
+)
 from agentkit.memory._selector_snapshot import (
     SelectorSnapshot,
     format_item_line,
@@ -39,6 +47,7 @@ from agentkit.memory._selector_snapshot import (
 from agentkit.memory._session_state import (
     _SELECTOR_LOG_FILENAME,
     SessionDelivery,
+    SessionTask,
     _append_jsonl,
     _locked_session,
     _validate_session_id,
@@ -51,13 +60,15 @@ _PERMANENT_ERRORS = frozenset({"input_too_large"})
 
 @dataclass(slots=True)
 class SelectorRunState:
-    """In-process pinned state carried between Wave 0 and Wave 1 of one selector run."""
+    """In-process pinned state carried between the waves of one selector run."""
 
     snapshot: SelectorSnapshot
     cwd: str
     repo: str
     turn_context: str
+    task: SessionTask
     wave_index: int = 0
+    candidates: list[str] = field(default_factory=list)
     picks: list[CandidatePick] = field(default_factory=list)
     ok_rows: list[dict[str, Any]] = field(default_factory=list)
     matched_channels: tuple[str, ...] = ()
@@ -71,7 +82,8 @@ class WaveParseResult:
     error_rows: tuple[dict[str, Any], ...]
     failed_keys: tuple[str, ...]
     all_permanent: bool
-    root_nominations: tuple[dict[str, int], ...]
+    root_nominations: tuple[tuple[str, ...], ...]
+    candidates: tuple[str, ...]
     picks: tuple[CandidatePick, ...]
     ok_rows: tuple[dict[str, Any], ...]
 
@@ -108,16 +120,8 @@ def resolve_repo_name(raw_cwd: object) -> str:
     cwd_path = safe_realpath(raw_cwd.strip())
     if cwd_path is None:
         return ""
-    main_root = git_worktree_main_root(cwd_path)
-    if main_root is not None:
-        return main_root.name
-    try:
-        for current in (cwd_path, *cwd_path.parents):
-            if (current / ".git").exists():
-                return current.name
-    except OSError:
-        return ""
-    return ""
+    root = git_worktree_main_root(cwd_path) or worktree_root(str(cwd_path))
+    return root.name if root is not None else ""
 
 
 def usage_fields(record: Any) -> dict[str, int]:
@@ -136,9 +140,7 @@ def safe_log_selector(state_dir: Path, payload: Mapping[str, Any]) -> None:
         _append_jsonl(state_dir, _SELECTOR_LOG_FILENAME, payload)
 
 
-def batch_fingerprint(
-    session_id: str, events: Sequence[Any], cursor: Any
-) -> tuple[str, str]:
+def batch_fingerprint(session_id: str, events: Sequence[Any], cursor: Any) -> str:
     ev_json = json.dumps(list(events), sort_keys=True, default=str, ensure_ascii=False)
     cur_sig = ""
     if cursor is not None:
@@ -152,8 +154,8 @@ def batch_fingerprint(
             sort_keys=True,
             default=str,
         )
-    digest = hashlib.sha256(f"{session_id}\0{ev_json}\0{cur_sig}".encode()).hexdigest()
-    return digest[:8], digest
+    digest = hashlib.sha256(f"{session_id}\0{ev_json}\0{cur_sig}".encode())
+    return digest.hexdigest()[:8]
 
 
 def target_from_ctx(events: Sequence[Any], cursor: Any) -> SessionTarget | None:
@@ -219,7 +221,6 @@ def build_wave0_specs(
         specs.extend(
             paginate_channel_requests(
                 ch.slug,
-                ch.label,
                 items,
                 turn_context,
                 key_prefix=prefix,
@@ -245,7 +246,6 @@ def build_wave1_specs(
         specs.extend(
             paginate_channel_requests(
                 ch.slug,
-                ch.label,
                 items,
                 turn_context,
                 key_prefix=f"channel:{slug}",
@@ -263,7 +263,8 @@ def parse_wave_batch(
     error_rows: list[dict[str, Any]] = []
     failed_keys: list[str] = []
     all_permanent = True
-    root_noms: list[dict[str, int]] = []
+    root_noms: list[tuple[str, ...]] = []
+    candidates: list[str] = []
     picks: list[CandidatePick] = []
     ok_rows: list[dict[str, Any]] = []
 
@@ -296,15 +297,19 @@ def parse_wave_batch(
 
         head = batch_key.split("#", 1)[0]
         is_root = head == "root"
-        src_key = "buffer" if is_root else head
+        named: Sequence[str] | None
+        scores: dict[str, int] | None = None
         if is_root:
             root = parse_root_reply(reply)
-            raw_picks = root.picks if root is not None else None
+            named = root.picks if root is not None else None
             if root is not None:
                 root_noms.append(root.channels)
+        elif head == CHECK_KEY:
+            scores = parse_check_reply(reply)
+            named = tuple(scores) if scores is not None else None
         else:
-            raw_picks = parse_channel_reply(reply)
-        if raw_picks is None:
+            named = parse_channel_reply(reply)
+        if named is None:
             all_permanent = False
             error_rows.append(
                 {
@@ -322,27 +327,20 @@ def parse_wave_batch(
             continue
 
         page_ids = page_item_ids.get(batch_key, frozenset())
-        valid_ids: list[str] = []
-        unknown_ids: list[str] = []
-        for rank_idx, (item_id, grade) in enumerate(raw_picks.items()):
-            if item_id in page_ids:
-                valid_ids.append(item_id)
-                picks.append(
-                    CandidatePick(
-                        id=item_id,
-                        grade=grade,
-                        source_key=src_key,
-                        source_rank=rank_idx,
-                    )
-                )
-            else:
-                unknown_ids.append(item_id)
+        valid_ids = [item_id for item_id in named if item_id in page_ids]
         ok_row = {
             **base_row,
             "status": "ok",
             "selected": valid_ids,
-            "unknown_ids": unknown_ids,
+            "unknown_ids": [item_id for item_id in named if item_id not in page_ids],
         }
+        if scores is None:
+            candidates.extend(valid_ids)
+        else:
+            picks.extend(
+                CandidatePick(item_id, scores[item_id]) for item_id in valid_ids
+            )
+            ok_row["scores"] = {item_id: scores[item_id] for item_id in valid_ids}
         ok_rows.append(ok_row)
 
     return WaveParseResult(
@@ -350,6 +348,7 @@ def parse_wave_batch(
         failed_keys=tuple(failed_keys),
         all_permanent=bool(failed_keys) and all_permanent,
         root_nominations=tuple(root_noms),
+        candidates=tuple(candidates),
         picks=tuple(picks),
         ok_rows=tuple(ok_rows),
     )
@@ -361,7 +360,7 @@ def plan_batch(
     host_paths: HostPaths,
     session_id: str,
     batch_token: str,
-    turn_digest: str,
+    min_grade: int,
     common_log: Mapping[str, Any],
     host_config: Path | None,
     target: SessionTarget | None,
@@ -372,10 +371,9 @@ def plan_batch(
     with _locked_session(host_paths.state_dir, session_id) as state:
         if target is not None:
             state.target = target.to_dict()
-        s_state = copy.deepcopy(state)
+        state.task = run.task
+        s_state = with_unsent(state)
         unsent = s_state.delivery.posts if s_state.delivery is not None else []
-        for post in unsent:
-            s_state.apply_post(post, s_state.round + 1)
         plan = plan_delivery(
             run.picks,
             run.snapshot,
@@ -384,7 +382,7 @@ def plan_batch(
             injected=s_state.injected,
             read_map=s_state.read,
             seen_conflicts=s_state.seen_conflicts,
-            turn_key=turn_digest,
+            min_grade=min_grade,
             host_config=host_config,
         )
         delivery = SessionDelivery(

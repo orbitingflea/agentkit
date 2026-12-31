@@ -59,6 +59,14 @@ def parse_launch_distribution(raw: Any) -> LaunchDistribution:
     return options
 
 
+def parse_request_launches(raw: Any) -> dict[str, LaunchDistribution]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise TypeError("request_launches must be a table")
+    return {name: parse_launch_distribution(entry) for name, entry in raw.items()}
+
+
 def sample_launch(dist: LaunchDistribution) -> dict[str, Any]:
     positive = [opt for opt in dist if opt.weight > 0.0]
     weights = [opt.weight for opt in positive]

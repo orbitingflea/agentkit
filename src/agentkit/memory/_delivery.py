@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -25,19 +24,17 @@ from agentkit.memory._selector_snapshot import (
 )
 
 DEFAULT_RESURFACE_AFTER_ROUNDS: int = 12
-MIN_DELIVERY_GRADE: int = 2
+MIN_DELIVERY_GRADE: int = 4
 _MAX_POST_UTF16: int = 8_500
 _MAX_POST_UTF8_BYTES: int = 60_000
 
 
 @dataclass(frozen=True, slots=True)
 class CandidatePick:
-    """One scored candidate item emitted by a selector wave/page."""
+    """One candidate item with the 0-10 grade of the check wave."""
 
     id: str
     grade: int
-    source_key: str
-    source_rank: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,8 +67,6 @@ class DeliveryPlan:
 class _RankedUnit:
     canonical_id: str
     grade: int
-    source_key: str
-    source_rank: int
     rendered: str
     conflict_group: ConflictGroupSpec | None = None
     item: SnapshotItem | None = None
@@ -216,32 +211,51 @@ def _is_single_item_suppressed(
     return False
 
 
-def _merge_picks(
-    picks: Sequence[CandidatePick],
+def _is_group_suppressed(
+    group: ConflictGroupSpec,
+    *,
+    next_round: int,
+    seen_conflicts: Mapping[str, Mapping[str, Any]],
+) -> bool:
+    prev = seen_conflicts.get(group.canonical_id)
+    return (
+        prev is not None
+        and prev.get("state_hash") == group.state_hash
+        and (next_round - int(prev.get("round", 0))) < DEFAULT_RESURFACE_AFTER_ROUNDS
+    )
+
+
+def undelivered_ids(
+    item_ids: Sequence[str],
     snapshot: SelectorSnapshot,
-    by_member_conflict: Mapping[str, ConflictGroupSpec],
-) -> dict[str, dict[str, Any]]:
-    merged: dict[str, dict[str, Any]] = {}
-    for p in picks:
-        if p.grade < MIN_DELIVERY_GRADE:
-            continue
-        for rid in _resolve_live_targets(p.id, snapshot, by_member_conflict):
-            cur = merged.get(rid)
-            if cur is None:
-                merged[rid] = {
-                    "grade": p.grade,
-                    "source_key": p.source_key,
-                    "source_rank": p.source_rank,
-                }
-            elif p.grade > cur["grade"] or (
-                p.grade == cur["grade"] and p.source_rank < cur["source_rank"]
-            ):
-                cur.update(
-                    grade=p.grade,
-                    source_key=p.source_key,
-                    source_rank=p.source_rank,
+    *,
+    session_round: int,
+    injected: Mapping[str, Mapping[str, Any]],
+    read_map: Mapping[str, Mapping[str, Any]],
+    seen_conflicts: Mapping[str, Mapping[str, Any]],
+) -> tuple[str, ...]:
+    """Return the live items of `item_ids` that `plan_delivery` would not suppress."""
+    next_round = session_round + 1
+    by_member_conflict = build_conflict_groups(snapshot.routing, snapshot.items)
+    out: dict[str, None] = {}
+    for item_id in item_ids:
+        for live_id in _resolve_live_targets(item_id, snapshot, by_member_conflict):
+            item = snapshot.items.get(live_id)
+            if item is None:
+                continue
+            group = by_member_conflict.get(live_id)
+            if (
+                _is_group_suppressed(
+                    group, next_round=next_round, seen_conflicts=seen_conflicts
                 )
-    return merged
+                if group is not None
+                else _is_single_item_suppressed(
+                    item, next_round=next_round, injected=injected, read_map=read_map
+                )
+            ):
+                continue
+            out[live_id] = None
+    return tuple(out)
 
 
 def plan_delivery(
@@ -253,39 +267,35 @@ def plan_delivery(
     injected: Mapping[str, Mapping[str, Any]],
     read_map: Mapping[str, Mapping[str, Any]],
     seen_conflicts: Mapping[str, Mapping[str, Any]],
-    turn_key: str,
+    min_grade: int = MIN_DELIVERY_GRADE,
     host_config: Path | None = None,
 ) -> DeliveryPlan:
-    """Plan conflict-safe, fair-ranked selector delivery for grade >= 2 picks."""
+    """Plan the conflict-safe delivery of the picks from `min_grade` up, best first."""
     next_round = session_round + 1
     by_member_conflict = build_conflict_groups(snapshot.routing, snapshot.items)
-    merged = _merge_picks(picks, snapshot, by_member_conflict)
+    grades: dict[str, int] = {}
+    for pick in picks:
+        if pick.grade < min_grade:
+            continue
+        for live_id in _resolve_live_targets(pick.id, snapshot, by_member_conflict):
+            grades[live_id] = max(pick.grade, grades.get(live_id, pick.grade))
 
     units: list[_RankedUnit] = []
     seen_groups: set[str] = set()
-
-    for item_id, info in merged.items():
+    for item_id, grade in grades.items():
         group = by_member_conflict.get(item_id)
         if group is not None:
             if group.canonical_id in seen_groups:
                 continue
             seen_groups.add(group.canonical_id)
-            m_infos = [merged[m] for m in group.member_ids if m in merged]
-            best_m = min(m_infos, key=lambda m: (-m["grade"], m["source_rank"]))
-            prev = seen_conflicts.get(group.canonical_id)
-            if (
-                prev is not None
-                and prev.get("state_hash") == group.state_hash
-                and (next_round - int(prev.get("round", 0)))
-                < DEFAULT_RESURFACE_AFTER_ROUNDS
+            if _is_group_suppressed(
+                group, next_round=next_round, seen_conflicts=seen_conflicts
             ):
                 continue
             units.append(
                 _RankedUnit(
                     canonical_id=group.canonical_id,
-                    grade=max(m["grade"] for m in m_infos),
-                    source_key=best_m["source_key"],
-                    source_rank=best_m["source_rank"],
+                    grade=max(grades[m] for m in group.member_ids if m in grades),
                     rendered=format_conflict_group(group, snapshot.items),
                     conflict_group=group,
                 )
@@ -303,39 +313,12 @@ def plan_delivery(
         units.append(
             _RankedUnit(
                 canonical_id=snap_item.id,
-                grade=info["grade"],
-                source_key=info["source_key"],
-                source_rank=info["source_rank"],
+                grade=grade,
                 rendered=format_item_line(snap_item),
                 item=snap_item,
             )
         )
-
-    def _tie_hash(cid: str) -> str:
-        return hashlib.sha256(f"{turn_key}:{cid}".encode()).hexdigest()
-
-    by_source: dict[str, list[_RankedUnit]] = {}
-    for u in units:
-        by_source.setdefault(u.source_key, []).append(u)
-    rr_rank: dict[str, int] = {}
-    for group_list in by_source.values():
-        group_list.sort(
-            key=lambda u: (
-                -u.grade,
-                u.source_rank,
-                _tie_hash(u.canonical_id),
-            )
-        )
-        for pos, u in enumerate(group_list):
-            rr_rank[u.canonical_id] = pos
-
-    units.sort(
-        key=lambda u: (
-            -u.grade,
-            rr_rank[u.canonical_id],
-            _tie_hash(u.canonical_id),
-        )
-    )
+    units.sort(key=lambda u: -u.grade)
 
     first_header = delivery_header(
         session_id, is_first=(not injected), host_config=host_config

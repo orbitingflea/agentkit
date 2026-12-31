@@ -30,7 +30,7 @@ sources:
     title: "Memory selector plugin"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-31T04:06:33+00:00
+  at: 2026-12-31T21:30:00+00:00
 status: stable
 ---
 
@@ -45,7 +45,7 @@ status: stable
 
 Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `recorded_at`, `sources`) above a Markdown body. Thin channel index files under `<pool>/v3/channels/<slug>.md` group items into `global` (`scan: always`) and domain channels (`scan: matched`); unfiled items surface immediately in the derived L0 buffer. The Python code uses only the Python 3.11+ standard library. The hooks, the write guard and the delivery of selected items also need `agentkit-hooks-runner`, transcript reads need `agentkit-session-reader`, and `agentkit memory serve` needs `agentkit-store-core`. Built-in runners (`claude`, `codex`, `agy`) import `agentkit.agent` lazily.
 
-- `agentkit.memory.helper_plugin` runs a two-wave selector (Wave 0 scans channel labels, L0 buffer in the shared system prompt before per-turn context, and `global`; Wave 1 opens up to two matched channels) and posts conflict-grouped catalog lines for grade 2+ picks to the session inbox.
+- `agentkit.memory.helper_plugin` selects items in three rounds. Round 1 scans the L0 buffer and `global` and names up to four matched channels. Round 2 scans those channels. Round 3, the check, reads the bodies of all picked items next to the standing rules and the goal of the session, and gives each item a grade from 0 to 10 for how much worse the next step of the agent would turn out without it. Items of grade 4 or higher go to the session inbox as conflict-grouped catalog lines. A session often gets nothing. [An experiment](experiments/2026-12-31-memory-selector-precision.md) chose this design.
 - Worker agents fetch full bodies with `agentkit memory read`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only.
 - `agentkit memory write` lets a working agent add one item to the L0 buffer. It finds each `--quote` in the transcript of the session, applies the evidence checks and the write-lint of the Extractor, and stores the item in the same form as an extracted one. `--revises <id>` opens a conflict with the corrected item. The next extraction of the session is told about the item.[^write]
 - `agentkit memory move <id> --to <page>` deletes an item once an existing doc page states its fact, so each fact lives in one place. With the three `--keep-*` options it keeps the item and replaces its text with what the page does not state. It writes through `publish()` and refuses items in an unresolved conflict.
@@ -173,9 +173,10 @@ Add this plugin to `~/.config/agentkit-helper/config.toml`:
 [helper.memory]
 workspace = "empty"
 stateless = true
-max_rounds = 2
+max_rounds = 3
 request_parallelism = 2
 launch = { runner = "claude", model = "claude-haiku-5-5", effort = "medium", timeout_seconds = 60, max_input_tokens = 95000 }
+request_launches = { check = { runner = "claude", model = "claude-opus-5-6", effort = "low", timeout_seconds = 120 } }
 launches = ["interactive-cli", "headless-cli", "acp", "t3-thread", "t3-delegate"]
 when = [
   { events = ["PromptSubmit"], every_s = 60 },
@@ -185,9 +186,16 @@ when = [
 [plugin.agentkit-memory]
 entry = "agentkit.memory.helper_plugin"
 helper = "memory"
+[plugin.agentkit-memory.options]
+rules_files = ["~/.claude/CLAUDE.md", "AGENTS.md"]
+# min_grade = 4
 ```
 
-The helper must have `stateless = true` and no other plugin; otherwise the plugin logs an error and delivers no memory.[^plugin]
+The helper must have `stateless = true` and no other plugin; otherwise the plugin logs an error and delivers no memory. With `max_rounds` below 3, the same happens in each selection that opens a matched channel.[^plugin]
+
+- `request_launches.check` sets the model of the check. Without it, the check uses the model of `launch`.
+- `rules_files` lists the instruction files that the agent already follows, so that the check rejects items that repeat them. A relative path starts at the root of the repository of the session and must stay in it.
+- `min_grade` is the lowest grade that is delivered. A lower value delivers more items, and more of them are not useful.
 
 ## Periodic drain and compaction
 

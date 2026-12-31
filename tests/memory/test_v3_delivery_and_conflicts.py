@@ -1,4 +1,4 @@
-"""Tests for v3 conflict-aware delivery, R3 snapshots, R8 resurfacing, grade filtering, and fair ranking."""
+"""Tests for v3 conflict-aware delivery, R3 snapshots, R8 resurfacing, and grade filtering."""
 
 from __future__ import annotations
 
@@ -85,14 +85,13 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
         s2: {"sha256": rev2, "read_seq": 2},
     }
     plan1 = plan_delivery(
-        [CandidatePick(id=s2, grade=3, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=s2, grade=8)],
         snap,
         session_id="sess-c1",
         session_round=0,
         injected={s1: {}, s2: {}},
         read_map=read_map,
         seen_conflicts={},
-        turn_key="t1",
     )
     assert "[CONFLICT" in plan1.chunks[0].text
     assert s1 in plan1.chunks[0].text and s2 in plan1.chunks[0].text
@@ -103,26 +102,24 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
 
     seen_c = {cg_key: {"state_hash": cg_hash, "round": 1}}
     plan2 = plan_delivery(
-        [CandidatePick(id=s2, grade=3, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=s2, grade=8)],
         snap,
         session_id="sess-c1",
         session_round=1,
         injected={s1: {}, s2: {}},
         read_map=read_map,
         seen_conflicts=seen_c,
-        turn_key="t2",
     )
     assert plan2.chunks == ()
 
     plan13 = plan_delivery(
-        [CandidatePick(id=s2, grade=3, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=s2, grade=8)],
         snap,
         session_id="sess-c1",
         session_round=12,
         injected={s1: {}, s2: {}},
         read_map=read_map,
         seen_conflicts=seen_c,
-        turn_key="t13",
     )
     assert (
         "[CONFLICT" in plan13.chunks[0].text
@@ -154,8 +151,8 @@ def test_large_conflict_group_is_split_into_whole_pairs_across_posts(
     )
     plan = plan_delivery(
         [
-            CandidatePick(id=hub, grade=3, source_key="buffer", source_rank=0),
-            CandidatePick(id=single, grade=2, source_key="buffer", source_rank=1),
+            CandidatePick(id=hub, grade=8),
+            CandidatePick(id=single, grade=5),
         ],
         load_selector_snapshot(StoreLayout(synced=synced), state_dir=state),
         session_id="sess-big-conflict",
@@ -163,7 +160,6 @@ def test_large_conflict_group_is_split_into_whole_pairs_across_posts(
         injected={},
         read_map={},
         seen_conflicts={},
-        turn_key="t",
     )
     assert len(plan.chunks) >= 3
     for chunk in plan.chunks:
@@ -216,14 +212,13 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
         StoreLayout(synced=synced, local=local), state_dir=state
     )
     plan_chg = plan_delivery(
-        [CandidatePick(id=l1, grade=3, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=l1, grade=8)],
         snap1,
         session_id="s-r3",
         session_round=0,
         injected={},
         read_map={},
         seen_conflicts={},
-        turn_key="chg",
     )
     assert "partner changed" in plan_chg.chunks[0].text
     assert "Original synced claim" in plan_chg.chunks[0].text
@@ -241,14 +236,13 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
         StoreLayout(synced=synced, local=local), state_dir=state
     )
     plan_red = plan_delivery(
-        [CandidatePick(id=l1, grade=3, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=l1, grade=8)],
         snap2,
         session_id="s-r3",
         session_round=0,
         injected={},
         read_map={},
         seen_conflicts={},
-        turn_key="red",
     )
     assert f"redirected -> {s_new}" in plan_red.chunks[0].text
     assert "Original synced claim" in plan_red.chunks[0].text
@@ -259,23 +253,22 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
         StoreLayout(synced=synced, local=local), state_dir=state
     )
     plan_orph = plan_delivery(
-        [CandidatePick(id=l1, grade=3, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=l1, grade=8)],
         snap3,
         session_id="s-r3",
         session_round=0,
         injected={},
         read_map={},
         seen_conflicts={},
-        turn_key="orph",
     )
     assert "orphaned synced partner" in plan_orph.chunks[0].text
     assert "Original synced claim" in plan_orph.chunks[0].text
 
 
-def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncated(
+def test_low_grades_are_dropped_while_conflicts_deliver_untruncated(
     tmp_path: Path,
 ) -> None:
-    assert MIN_DELIVERY_GRADE == 2
+    assert MIN_DELIVERY_GRADE == 4
     synced, state = tmp_path / "synced", tmp_path / "state"
     s1, s2, s3, s4 = synced_id(1), synced_id(2), synced_id(3), synced_id(4)
     _, r1 = _write_item(
@@ -284,8 +277,8 @@ def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncat
     _, r2 = _write_item(
         synced, s2, keywords="k2 " * 20, summary="Conflict side B " + "b" * 100
     )
-    _write_item(synced, s3, keywords="bg", summary="Grade 1 sink item")
-    _write_item(synced, s4, keywords="rel", summary="Grade 2 item")
+    _write_item(synced, s3, keywords="bg", summary="Low grade item")
+    _write_item(synced, s4, keywords="rel", summary="Useful item")
     id_a, id_b = canonical_conflict_pair(s1, s2)
     (synced / "v3" / "conflicts.json").write_text(
         format_conflicts_json(
@@ -297,8 +290,8 @@ def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncat
 
     plan_only_g1 = plan_delivery(
         [
-            CandidatePick(id=s1, grade=1, source_key="buffer", source_rank=0),
-            CandidatePick(id=s3, grade=1, source_key="global", source_rank=0),
+            CandidatePick(id=s1, grade=3),
+            CandidatePick(id=s3, grade=3),
         ],
         snap,
         session_id="sess-g1",
@@ -306,15 +299,14 @@ def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncat
         injected={},
         read_map={},
         seen_conflicts={},
-        turn_key="g1",
     )
     assert plan_only_g1.chunks == ()
     plan_mixed = plan_delivery(
         [
-            CandidatePick(id=s1, grade=3, source_key="buffer", source_rank=0),
-            CandidatePick(id=s3, grade=1, source_key="global", source_rank=0),
-            CandidatePick(id=s4, grade=1, source_key="global", source_rank=1),
-            CandidatePick(id=s4, grade=2, source_key="channel:ops", source_rank=0),
+            CandidatePick(id=s1, grade=8),
+            CandidatePick(id=s3, grade=3),
+            CandidatePick(id=s4, grade=3),
+            CandidatePick(id=s4, grade=5),
         ],
         snap,
         session_id="sess-g2",
@@ -322,7 +314,6 @@ def test_grade_1_sink_dropped_while_grade_2_plus_and_conflicts_deliver_untruncat
         injected={},
         read_map={},
         seen_conflicts={},
-        turn_key="g2",
     )
     assert "[CONFLICT" in plan_mixed.chunks[0].text
     assert s1 in plan_mixed.chunks[0].text and s2 in plan_mixed.chunks[0].text
@@ -346,8 +337,8 @@ def test_12_round_resurfacing_and_read_suppression(
 
     p11 = plan_delivery(
         [
-            CandidatePick(id=s1, grade=2, source_key="global", source_rank=0),
-            CandidatePick(id=s2, grade=3, source_key="global", source_rank=1),
+            CandidatePick(id=s1, grade=5),
+            CandidatePick(id=s2, grade=8),
         ],
         snap,
         session_id="sess-res",
@@ -355,14 +346,13 @@ def test_12_round_resurfacing_and_read_suppression(
         injected=injected,
         read_map=read_map,
         seen_conflicts={},
-        turn_key="r12",
     )
     assert p11.chunks == ()
 
     p12 = plan_delivery(
         [
-            CandidatePick(id=s1, grade=2, source_key="global", source_rank=0),
-            CandidatePick(id=s2, grade=3, source_key="global", source_rank=1),
+            CandidatePick(id=s1, grade=5),
+            CandidatePick(id=s2, grade=8),
         ],
         snap,
         session_id="sess-res",
@@ -370,6 +360,5 @@ def test_12_round_resurfacing_and_read_suppression(
         injected=injected,
         read_map=read_map,
         seen_conflicts={},
-        turn_key="r13",
     )
     assert [m.id for m in p12.chunks[0].delivered_items] == [s1]

@@ -19,8 +19,8 @@ from agentkit.memory._selector_format import (
     paginate_root_requests,
 )
 from agentkit.memory._selector_parse import (
-    _clamp_grade,
     parse_channel_reply,
+    parse_check_reply,
     parse_root_reply,
 )
 from agentkit.memory._selector_runtime import (
@@ -31,6 +31,7 @@ from agentkit.memory._selector_runtime import (
     cache_put,
 )
 from agentkit.memory._session_state import (
+    SessionTask,
     _load_session_state,
     _session_path,
 )
@@ -38,6 +39,7 @@ from agentkit.memory.helper_plugin import handle, requests
 from tests.memory._support import (
     BatchResult,
     SelectorCtx,
+    handle_checked,
     synced_id,
     write_channel,
     write_item,
@@ -66,17 +68,15 @@ def test_i01_mixed_ok_and_permanent_error_keeps_valid_picks_without_retry(
             "prompt": "Check",
         },
     )
-    ctx = SelectorCtx(
-        events=events, cursor=None, options={"host_config": str(cfg)}, final_round=True
-    )
+    ctx = SelectorCtx(events=events, cursor=None, options={"host_config": str(cfg)})
     reqs = requests(ctx)
     assert [r.key for r in reqs] == ["root", "global"]
 
     mixed = (
-        BatchResult("root", _ok(json.dumps({"channels": [], "picks": [[s_buf, 3]]}))),
+        BatchResult("root", _ok(json.dumps({"channels": [], "picks": [s_buf]}))),
         BatchResult("global", _err("input_too_large", "too big")),
     )
-    posts = handle(ctx, mixed)
+    posts = handle_checked(ctx, mixed)
     assert isinstance(posts, tuple) and len(posts) == 1
     assert s_buf in posts[0].text
     logs = [
@@ -147,7 +147,6 @@ def test_i05_pagination_strictly_respects_token_budget_with_huge_delta_and_long_
 
     ch_pages = paginate_channel_requests(
         "ch1",
-        "Label",
         [(s2, "x" * 2000)],
         huge_ctx,
         key_prefix="channel:ch1",
@@ -159,7 +158,7 @@ def test_i05_pagination_strictly_respects_token_budget_with_huge_delta_and_long_
 
     assert (
         paginate_channel_requests(
-            "ch1", "Label", [(s2, "short")], "ctx", key_prefix="c", max_input_tokens=50
+            "ch1", [(s2, "short")], "ctx", key_prefix="c", max_input_tokens=50
         )
         == []
     )
@@ -208,11 +207,7 @@ def test_i13_reply_validation_rejects_items_not_presented_on_page(
         (
             BatchResult(
                 "root",
-                _ok(
-                    json.dumps(
-                        {"channels": [], "picks": [[s_glob, 3], [s_unopened, 3]]}
-                    )
-                ),
+                _ok(json.dumps({"channels": [], "picks": [s_glob, s_unopened]})),
             ),
             BatchResult("global", _ok(json.dumps({"picks": []}))),
         ),
@@ -255,7 +250,7 @@ def test_i20_wave1_cache_eviction_requests_retry_instead_of_partial_delivery(
         (
             BatchResult(
                 "root",
-                _ok(json.dumps({"channels": ["backend"], "picks": [[s_buf, 3]]})),
+                _ok(json.dumps({"channels": ["backend"], "picks": [s_buf]})),
             ),
         ),
     )
@@ -267,12 +262,17 @@ def test_i20_wave1_cache_eviction_requests_retry_instead_of_partial_delivery(
         cache_put(
             (str(state), f"other-{i}", f"tok-{i}"),
             SelectorRunState(
-                snapshot=snap, cwd="", repo="", turn_context="", wave_index=1
+                snapshot=snap,
+                cwd="",
+                repo="",
+                turn_context="",
+                task=SessionTask(),
+                wave_index=1,
             ),
         )
     res = handle(
-        ctx._replace(final_round=True),
-        (BatchResult("channel:backend", _ok(json.dumps({"picks": [[s_be, 3]]}))),),
+        ctx,
+        (BatchResult("channel:backend", _ok(json.dumps({"picks": [s_be]}))),),
     )
     assert getattr(res, "agentkit_helper_control", None) == "retry_batch"
     assert "wave0_state_lost" in res.reason
@@ -281,22 +281,18 @@ def test_i20_wave1_cache_eviction_requests_retry_instead_of_partial_delivery(
     assert cache_get((str(state), "other-0", "tok-0")) is None
 
 
-def test_i21_i30_unified_clamp_grade_and_non_finite_json_floats() -> None:
-    assert _clamp_grade(2.6) == 3
-    assert _clamp_grade(3.0) == 3
-    assert _clamp_grade(0) == 1
-    assert _clamp_grade(float("nan")) == 2
-    assert _clamp_grade(float("inf")) == 2
-    assert _clamp_grade(float("-inf")) == 2
+def test_scan_replies_keep_the_reply_order_and_drop_old_grades() -> None:
+    reply = '{"picks": [["s-03k9ma10002", NaN], "s-03k9ma10001", "s-03k9ma10002", 7]}'
+    assert parse_channel_reply(reply) == ("s-03k9ma10002", "s-03k9ma10001")
+    parsed = parse_root_reply('{"channels": ["ops", "backend"], "picks": []}')
+    assert parsed is not None and parsed.channels == ("ops", "backend")
 
-    parsed_ch = parse_channel_reply(
-        '{"picks": [["s-03k9ma10001", NaN], ["s-03k9ma10002", Infinity], ["s-03k9ma10003", -Infinity], ["s-03k9ma10004", 2.6]]}'
-    )
-    assert parsed_ch == {
-        "s-03k9ma10001": 2,
-        "s-03k9ma10002": 2,
-        "s-03k9ma10003": 2,
-        "s-03k9ma10004": 3,
-    }
-    parsed_root = parse_root_reply('{"channels": [["backend", NaN]], "picks": []}')
-    assert parsed_root is not None and parsed_root.channels == {"backend": 2}
+
+def test_check_reply_rounds_scores_down_and_ignores_values_without_a_score() -> None:
+    reply = """Here is the JSON:
+```json
+{"a": ["none", 0], "b": ["edit x", 3.9], "c": 7, "d": ["edit y", NaN], "e": ["none"]}
+```"""
+    assert parse_check_reply(reply) == {"a": 0, "b": 3, "c": 7}
+    assert parse_check_reply("{}") is None
+    assert parse_check_reply("no JSON") is None

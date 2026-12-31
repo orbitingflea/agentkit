@@ -63,14 +63,13 @@ def test_i18_multi_local_conflict_preserves_warnings_and_local_only_renders_snap
         StoreLayout(synced=synced, local=local), state_dir=state
     )
     plan_both = plan_delivery(
-        [CandidatePick(id=l1, grade=3, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=l1, grade=8)],
         snap_both,
         session_id="s-i18a",
         session_round=0,
         injected={},
         read_map={},
         seen_conflicts={},
-        turn_key="k1",
     )
     assert "partner changed" in plan_both.chunks[0].text
     assert "Synced v1 claim" in plan_both.chunks[0].text
@@ -78,14 +77,13 @@ def test_i18_multi_local_conflict_preserves_warnings_and_local_only_renders_snap
 
     snap_local = load_selector_snapshot(StoreLayout(local=local), state_dir=state)
     plan_local = plan_delivery(
-        [CandidatePick(id=l1, grade=3, source_key="buffer", source_rank=0)],
+        [CandidatePick(id=l1, grade=8)],
         snap_local,
         session_id="s-i18b",
         session_round=0,
         injected={},
         read_map={},
         seen_conflicts={},
-        turn_key="k2",
     )
     assert "synced pool unavailable; preserved snapshot" in plan_local.chunks[0].text
     assert "Synced v1 claim" in plan_local.chunks[0].text

@@ -1,4 +1,4 @@
-"""Behavioral tests for v3 two-wave pagination and batch merging in `agentkit.memory.helper_plugin`."""
+"""Behavioral tests for v3 request pagination and batch merging in `agentkit.memory.helper_plugin`."""
 
 from __future__ import annotations
 
@@ -9,10 +9,11 @@ from agentkit.memory import (
     Pool,
     load_session_context,
 )
-from agentkit.memory.helper_plugin import handle, requests
+from agentkit.memory.helper_plugin import requests
 from tests.memory._support import (
     BatchResult,
     SelectorCtx,
+    handle_checked,
     local_id,
     synced_id,
     write_channel,
@@ -98,7 +99,7 @@ def test_requests_builds_wave0_root_and_global_without_already_injected(
     assert f"- {s1} [2026-12-13]" in global_req.system_prompt
 
 
-def test_handle_merges_wave_batch_results_fairly_without_pool_bias(
+def test_handle_orders_the_cards_of_all_pools_by_grade(
     tmp_path: Path,
 ) -> None:
     cfg, synced, local, state_dir = write_paths_config(tmp_path)
@@ -120,14 +121,13 @@ def test_handle_merges_wave_batch_results_fairly_without_pool_bias(
         ),
         cursor=None,
         options={"host_config": str(cfg)},
-        final_round=True,
     )
     assert [r.key for r in requests(ctx)] == ["root", "global"]
     batch = (
-        BatchResult("global", _ok_record(json.dumps({"picks": [[s1, 2], [s2, 1]]}))),
-        BatchResult("root", _ok_record(json.dumps({"picks": [[l1, 3]]}))),
+        BatchResult("global", _ok_record(json.dumps({"picks": [s1, s2]}))),
+        BatchResult("root", _ok_record(json.dumps({"picks": [l1]}))),
     )
-    posts = handle(ctx, batch)
+    posts = handle_checked(ctx, batch, {l1: 9, s1: 4, s2: 3})
     assert len(posts) == 1
     assert posts[0].text.index(l1) < posts[0].text.index(s1)
     assert s2 not in posts[0].text

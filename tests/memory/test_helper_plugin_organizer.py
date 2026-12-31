@@ -16,8 +16,8 @@ from agentkit.memory import (
     init_v3_pool,
     load_session_context,
 )
-from agentkit.memory.helper_plugin import handle, requests
-from tests.memory._support import BatchResult, SelectorCtx
+from agentkit.memory.helper_plugin import requests
+from tests.memory._support import BatchResult, SelectorCtx, handle_checked
 
 S1 = "s-03k9ma10001"
 SRC = "session:sess-1@a1b2c3d4#L1-L2#sha:0123456789ab"
@@ -51,7 +51,7 @@ def _setup_plugin_env(tmp_path: Path) -> tuple[Path, Path, Path]:
 def _ok_results() -> tuple[BatchResult, ...]:
     record = SimpleNamespace(
         status="ok",
-        reply=json.dumps({"picks": [[S1, 2]]}),
+        reply=json.dumps({"picks": [S1]}),
         error_kind=None,
         error_message="",
         duration_ms=100,
@@ -78,10 +78,9 @@ def test_helper_plugin_skips_when_organizer_env_is_truthy(
         ),
         cursor=None,
         options={"host_config": str(cfg)},
-        final_round=True,
     )
     assert requests(ctx) == ()
-    assert handle(ctx, _ok_results()) == ()
+    assert handle_checked(ctx, _ok_results()) == ()
     assert not (state_dir / "selector.jsonl").exists()
 
 
@@ -109,10 +108,9 @@ def test_helper_plugin_skips_automated_and_organizer_prompt(
             ),
             cursor=None,
             options={"host_config": str(cfg)},
-            final_round=True,
         )
         assert requests(ctx) == ()
-        assert handle(ctx, _ok_results()) == ()
+        assert handle_checked(ctx, _ok_results()) == ()
 
     monkeypatch.setenv(ORGANIZER_ENV_VAR, "0")
     normal_ctx = SelectorCtx(
@@ -128,10 +126,9 @@ def test_helper_plugin_skips_automated_and_organizer_prompt(
         ),
         cursor=None,
         options={"host_config": str(cfg)},
-        final_round=True,
     )
     assert [r.key for r in requests(normal_ctx)] == ["root"]
-    posts = handle(normal_ctx, _ok_results())
+    posts = handle_checked(normal_ctx, _ok_results())
     assert len(posts) == 1
     posts[0].on_delivered()
     assert load_session_context("sess-normal", state_dir=state_dir).injected == (S1,)

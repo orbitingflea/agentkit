@@ -8,6 +8,7 @@ batch replaces the plan.
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime
 import secrets
 from collections.abc import Collection, Sequence
@@ -48,6 +49,20 @@ def load_delivery(state_dir: Path, session: str) -> SessionDelivery | None:
     """Return the saved plan of the latest batch of `session`, if any."""
     _validate_session_id(session)
     return _load_session_state(_session_path(state_dir, session)).delivery
+
+
+def with_unsent(state: _SessionState) -> _SessionState:
+    """Return a copy of `state` as it will be after the delivery of all unsent posts."""
+    planned = copy.deepcopy(state)
+    for post in planned.delivery.posts if planned.delivery is not None else ():
+        planned.apply_post(post, planned.round + 1)
+    return planned
+
+
+def state_with_unsent(state_dir: Path, session: str) -> _SessionState:
+    """Load the state of `session` as it will be after the delivery of all unsent posts."""
+    _validate_session_id(session)
+    return with_unsent(_load_session_state(_session_path(state_dir, session)))
 
 
 def settle_posts(

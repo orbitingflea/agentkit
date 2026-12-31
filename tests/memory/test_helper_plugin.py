@@ -30,7 +30,7 @@ from agentkit.memory._session_state import (
     _session_path,
 )
 from agentkit.memory.helper_plugin import PLUGIN, handle, requests
-from tests.memory._support import BatchResult, write_paths_config
+from tests.memory._support import BatchResult, handle_checked, write_paths_config
 
 S1 = "s-03k9ma10001"
 S999 = "s-03k9ma1zzzz"
@@ -53,13 +53,13 @@ class _Ctx(NamedTuple):
     cursor: Any
     options: dict[str, Any]
     delivered_receipts: tuple[str, ...] = ()
-    final_round: bool = True
+    final_round: bool = False
 
 
 def _handle_root(ctx: _Ctx, record: Any) -> Any:
-    """Build Wave 0, answer its only `root` request with `record`, and handle the reply."""
+    """Build Wave 0, answer its only `root` request with `record`, and finish the run."""
     assert [r.key for r in requests(ctx)] == ["root"]
-    return handle(ctx, (BatchResult("root", record),))
+    return handle_checked(ctx, (BatchResult("root", record),))
 
 
 def _write_item(
@@ -167,7 +167,7 @@ def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:
         cursor=_Cursor(transcript, 2, 100, 0, delta="User: Check rules"),
         options={"host_config": str(cfg)},
     )
-    posts1 = _handle_root(ctx1, _ok_record(json.dumps({"picks": [[S1, 2], [S999, 2]]})))
+    posts1 = _handle_root(ctx1, _ok_record(json.dumps({"picks": [S1, S999]})))
     assert len(posts1) == 1
     assert S1 in posts1[0].text
     assert S999 not in posts1[0].text
@@ -189,8 +189,22 @@ def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:
     assert [m.id for m in replayed.replayed_items] == [L1]
 
     logs = _read_selector_log(state_dir)
-    assert [r.get("unknown_ids") for r in logs] == [[S999], None, [], None]
-    assert [r.get("newly_injected") for r in logs] == [None, [S1], None, [L1]]
+    assert [r.get("unknown_ids") for r in logs] == [
+        [S999],
+        [],
+        None,
+        [],
+        [],
+        None,
+    ]
+    assert [r.get("newly_injected") for r in logs] == [
+        None,
+        None,
+        [S1],
+        None,
+        None,
+        [L1],
+    ]
 
 
 def test_error_and_empty_reply_retry_the_batch_and_log_audit_row(
@@ -256,8 +270,7 @@ def _large_batch(tmp_path: Path, count: int) -> tuple[_Ctx, Any, list[str], Path
         cursor=None,
         options={"host_config": str(cfg)},
     )
-    picks = [[item_id, 2] for item_id in ids]
-    return ctx, _ok_record(json.dumps({"picks": picks})), ids, state_dir
+    return ctx, _ok_record(json.dumps({"picks": ids})), ids, state_dir
 
 
 def _delivered_ids(state_dir: Path) -> list[str]:
@@ -318,7 +331,7 @@ def test_unsent_posts_go_out_before_the_posts_of_a_changed_batch(
             Mock(side_effect=OSError("pool is not readable")),
         )
         assert [p.key for p in _resumed_posts(grown)] == [p.key for p in posts[1:]]
-    picks = [[ids[-1], 3], [late_id, 3]]
+    picks = [ids[-1], late_id]
     retry_posts = _handle_root(grown, _ok_record(json.dumps({"picks": picks})))
     assert [(p.key, p.text) for p in retry_posts[:-1]] == [
         (p.key, p.text) for p in posts[1:]
@@ -332,7 +345,7 @@ def test_unsent_posts_go_out_before_the_posts_of_a_changed_batch(
 
 def test_every_post_of_a_very_large_batch_is_recorded(tmp_path: Path) -> None:
     ctx, reply, ids, state_dir = _large_batch(tmp_path, 900)
-    posts = handle(ctx, [BatchResult(r.key, reply) for r in requests(ctx)])
+    posts = handle_checked(ctx, [BatchResult(r.key, reply) for r in requests(ctx)])
     assert len(posts) > 32
     for post in posts:
         post.on_delivered()
@@ -435,10 +448,11 @@ def test_replay_while_a_batch_is_planned_loses_no_card(
 
 
 def test_unsaved_delivery_plan_retries_the_batch(tmp_path: Path) -> None:
-    ctx, reply, _, state_dir = _large_batch(tmp_path, 1)
+    ctx, reply, ids, state_dir = _large_batch(tmp_path, 1)
     assert [r.key for r in requests(ctx)] == ["root"]
+    assert handle(ctx, (BatchResult("root", reply),)).requests
     (state_dir / "sessions").write_text("not a folder", encoding="utf-8")
-    retry = handle(ctx, (BatchResult("root", reply),))
+    retry = handle(ctx, (BatchResult("check", _ok_record(f'{{"{ids[0]}": 8}}')),))
     assert retry.agentkit_helper_control == "retry_batch"
     assert "cannot save the delivery plan" in retry.reason
 
