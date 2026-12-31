@@ -38,7 +38,7 @@ from tests.doc.conftest import commit as _commit
 from tests.doc.conftest import init_repo as _init_repo
 
 _INCREMENTAL_SHA256 = "e7ed517e4afa682752f0449f7e3b2f1755cbf1414f5463fbde7823f8970e0da1"
-_REFRESH_SHA256 = "5effeb80cded097677dc468a0561b8fcb08a5159311fb274211f58e59ee88eb0"
+_REFRESH_SHA256 = "e287ed9b5c60db5e8416db0b50c39e9fab56ad40adc92858dbdff16347560e67"
 _SKILL_PATH = files("agentkit").joinpath("assets/doc/skills/agentkit-doc/SKILL.md")
 
 
