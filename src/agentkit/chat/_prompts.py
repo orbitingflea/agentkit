@@ -143,7 +143,7 @@ def meeting_reply_hint(socket_path: str | Path) -> str:
 
 
 def meeting_call_prompt(socket_path: str | Path) -> str:
-    """Tell the agents of a meeting to answer with T3 Code's `voice_speak`."""
+    """Tell the agents of a meeting to answer with T3 Code's voice_speak tool."""
     return render("chat/prompts#call", cli=_t3_cli(socket_path), extra="")
 
 
