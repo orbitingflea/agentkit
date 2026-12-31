@@ -34,6 +34,13 @@ class StreamSnapshot(NamedTuple):
             seen,
             self.read_from,
             delta,
+            tuple(
+                event.text
+                for event in self.source.events
+                if event.kind in ("user", "agent_message")
+                and event.line is not None
+                and event.line > seen
+            ),
         )
 
     def checkpoint(self) -> Checkpoint:

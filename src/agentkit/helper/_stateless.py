@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -22,7 +22,12 @@ from agentkit.helper import (
     _slots,
 )
 from agentkit.helper._batch import Batch
-from agentkit.helper._launch import sample_launch, with_launch
+from agentkit.helper._launch import (
+    LaunchDistribution,
+    parse_request_launches,
+    sample_launch,
+    with_launch,
+)
 from agentkit.helper._reply import _LoadedItem, _turn_prompt
 from agentkit.helper._slots import SlotLease
 
@@ -75,7 +80,12 @@ def _unpack_batch_request(item: Any) -> BatchRequest:
         raise TypeError(
             f"batch request prompt must be str, got {type(prompt).__name__}"
         )
-    return BatchRequest(key=key, system_prompt=sys_prompt, prompt=prompt)
+    launch = getattr(item, "launch", "")
+    if not isinstance(launch, str):
+        raise TypeError(
+            f"batch request launch must be str, got {type(launch).__name__}"
+        )
+    return BatchRequest(key=key, system_prompt=sys_prompt, prompt=prompt, launch=launch)
 
 
 def _unpack_requests(raw: Any) -> tuple[BatchRequest, ...]:
@@ -129,8 +139,9 @@ def _execute_wave(
     *,
     parallelism: int,
     first_wave: bool,
+    named_launches: Mapping[str, LaunchDistribution],
 ) -> tuple[tuple[BatchResult, ...], float]:
-    launches = [sample_launch(b.dist) for _ in reqs]
+    launches = [sample_launch(named_launches.get(r.launch, b.dist)) for r in reqs]
     slots_dir, cap = b.root.state_root / "slots", _config.max_concurrency(b.conf)
 
     def _run(i: int, lease: SlotLease) -> BatchResult:
@@ -222,6 +233,10 @@ def _run_batch_requests(
         b.handled_plugins.append(name)
         return b.finish_idle(talk=None)
 
+    try:
+        named_launches = parse_request_launches(b.helper.get("request_launches"))
+    except (TypeError, ValueError) as exc:
+        return b.retain(f"invalid request_launches config: {exc}", clear_crashes=False)
     tools, _ = b.tools_and_preamble([item])
     max_rounds = _config.positive_int(
         b.helper, "max_rounds", _config.DEFAULT_MAX_ROUNDS
@@ -237,6 +252,7 @@ def _run_batch_requests(
             reqs,
             parallelism=parallelism,
             first_wave=(round_index == 1),
+            named_launches=named_launches,
         )
         any_ok = any(getattr(r.record, "status", None) == "ok" for r in batch_results)
         all_perm = all(

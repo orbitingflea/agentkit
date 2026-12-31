@@ -66,6 +66,7 @@ class Cursor(NamedTuple):
     last_seen_line: int
     committed_line: int = 0
     delta: str = ""
+    requests: tuple[str, ...] = ()
 
 
 class Ctx(NamedTuple):
@@ -89,6 +90,7 @@ class BatchRequest(NamedTuple):
     key: str
     system_prompt: str | None
     prompt: str
+    launch: str = ""
 
 
 class BatchResult(NamedTuple):
