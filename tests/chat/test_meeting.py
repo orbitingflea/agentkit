@@ -152,9 +152,11 @@ def test_join_audio_chat_echo_and_close_end_to_end(
             assert voice["threadId"] == existing_tid
             assert "[voice] Alice" in voice["text"]
             [clip] = voice["attachments"]
-            assert clip["mimeType"] == "audio/wav"
-            assert fake.uploads[clip["id"]][:4] == b"RIFF"
+            assert clip["name"].endswith(".m4a")
+            assert clip["mimeType"] == "audio/mp4"
+            assert fake.uploads[clip["id"]][4:8] == b"ftyp"
             assert fake.turn_endpoint_audios
+            assert fake.turn_endpoint_audios[0][:4] == b"RIFF"
 
             post_hook(ended())
             [thread] = core.list_threads("meeting")

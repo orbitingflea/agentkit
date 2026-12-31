@@ -37,7 +37,7 @@ status: stable
 4. Sign in, handle any verification prompt, and click Join manually in the visible Chrome window.
 5. Keep the in-meeting Chat panel open to read incoming meeting chat (the connector clicks Chat once after joining if the panel starts closed).
 
-Managed launches create an isolated per-process null audio sink (`PULSE_SINK`) so only that Chrome window's meeting audio streams at 16 kHz mono PCM16 into the shared voice segmenter and attaches WAV clips to T3 Code turns.[^audio] Active speaker labels and in-meeting chat are read and posted over loopback Chrome DevTools Protocol (CDP).[^cdp] A chat message is stored once, by Zoom's own message ID. Where the page has no such ID, a page reload stores the visible messages again as history, which does not wake the agent.[^adapter]
+Managed launches create an isolated per-process null audio sink (`PULSE_SINK`) so only that Chrome window's meeting audio streams at 16 kHz mono PCM16 into the shared voice segmenter and attaches compressed M4A (AAC) clips (falling back to WAV when `ffmpeg` is unavailable) to T3 Code turns.[^audio] Active speaker labels and in-meeting chat are read and posted over loopback Chrome DevTools Protocol (CDP).[^cdp] A chat message is stored once, by Zoom's own message ID. Where the page has no such ID, a page reload stores the visible messages again as history, which does not wake the agent.[^adapter]
 
 [^adapter]: Zoom Web adapter
 [^audio]: Zoom Web audio capture

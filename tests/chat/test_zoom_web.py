@@ -134,8 +134,8 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
         assert core.find_thread_by_key("zoom-web", "zoom-1234567890") is not None
         assert dom.sent == ["Line A\nLine B"]
         assert len(runtime.audio) == 1
-        wav_name, wav_bytes = runtime.audio[0]
-        assert wav_name.endswith(".wav") and wav_bytes[:4] == b"RIFF"
+        audio_name, audio_bytes = runtime.audio[0]
+        assert audio_name.endswith(".m4a") and audio_bytes[4:8] == b"ftyp"
 
         dom.state = ZoomPageState(
             url="https://app.zoom.us/wc/1234567890/join",
@@ -171,7 +171,8 @@ def test_voice_attachments_chat_echo_dynamic_key_and_restart(tmp_path: Path) -> 
         adapter2.push_audio_pcm(silence(0.5))
         adapter2.tick_audio()
         wait_until(lambda: len(runtime2.calls) == 1)
-        assert runtime2.audio[0][1][:4] == b"RIFF"
+        assert runtime2.audio[0][0].endswith(".m4a")
+        assert runtime2.audio[0][1][4:8] == b"ftyp"
 
 
 def test_a_slow_post_stops_neither_the_audio_nor_the_page(tmp_path: Path) -> None:
