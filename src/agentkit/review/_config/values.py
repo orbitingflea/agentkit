@@ -133,6 +133,12 @@ def _as_pos_int(val: object, where: str) -> int:
     return val
 
 
+def _as_nonneg_int(val: object, where: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        raise ConfigError(f"{where}: expected non-negative integer")
+    return val
+
+
 def _expand_abs_path(text: str, where: str) -> Path:
     if "\0" in text:
         raise ConfigError(f"{where}: path contains NUL byte")

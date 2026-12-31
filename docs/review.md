@@ -16,6 +16,9 @@ sources:
   - id: proc
     resource: "../src/agentkit/agent/_proc.py"
     title: "Runner process and memory cap"
+  - id: runner
+    resource: "../src/agentkit/review/_runner.py"
+    title: "Launch of one reviewer"
   - id: inspect
     resource: "../src/agentkit/review/_inspect.py"
     title: "Read-only review tools"
@@ -79,7 +82,7 @@ choices = [
 
 Install `agentkit` from the repository root with `pip install .`. Put each configured CLI runner (`claude`, `codex`, or `agy`) on the host `PATH`. If the one on `PATH` is a wrapper script, [name the real program](agent.md#linux-cli-and-sandbox-constraints-agy-codex-bwrap). Log in once interactively on the host so its login file exists. Built-in runners also need `git` in a system folder such as `/usr/bin`, and [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`). `agentkit review pr` also requires an authenticated GitHub CLI (`gh`) on `PATH`. `agentkit review` runs each built-in runner through `agentkit`'s empty-root `bwrap` sandbox with a throwaway `$HOME` directory. The sandbox clears the inherited environment, then sets the host `PATH`, a `HOME` that points at the throwaway home, locale, a few fixed git variables, a few runner-specific variables, and the variables in `pass_env` and `secret_env`. Code mounts stay read-only.
 
-Every built-in runner gets the same read-only tools[^inspect] and no shell, which keeps reviewers from running tests or copying the repository. This tool list is a [mistake guard](guardrails.md), and `bwrap` is the security boundary. The tools read files, list folders, match paths, search text with `rg`, and run `git diff`, `git show`, `git log` and `git status`. They open only the files under review and the attachments. `codex` and `agy` also keep [a few tools of their own](agent.md#limits-of-the-tool-allowlist), none of which runs shell commands. Custom runners choose their own tools.
+Every built-in runner gets the same read-only tools[^inspect] and no shell, which keeps reviewers from running tests or copying the repository. This tool list is a [mistake guard](guardrails.md), and `bwrap` is the security boundary, unless you [turn the sandbox off](#without-a-sandbox). The tools read files, list folders, match paths, search text with `rg`, and run `git diff`, `git show`, `git log` and `git status`. They open only the files under review and the attachments. `codex` and `agy` also keep [a few tools of their own](agent.md#limits-of-the-tool-allowlist), none of which runs shell commands. Custom runners choose their own tools.
 
 Example `~/.config/agentkit-review/host.toml`:
 
@@ -125,7 +128,7 @@ classifier = "agy"
 
 `limits.staging_dir` is required and has no default. Input snapshots and the temporary repositories of `agentkit review pr` and the push gate go there. Put it on the same filesystem as your repositories so that snapshots can share Git history through reflinks instead of copying it.
 
-`limits.memory_limit_mb` is the memory cap of each runner in MiB. It must be positive and defaults to 1024, so built-in runners also need `memrun` on `PATH` and a running `memgated` ([requirements](agent.md#headless-launcher-python)).[^host][^proc]
+`limits.memory_limit_mb` is the memory cap of each runner in MiB. `0` turns the cap off. The default is 1024, with which built-in runners also need `memrun` on `PATH` and a running `memgated` ([requirements](agent.md#headless-launcher-python)).[^host][^proc]
 
 Each `[harnesses.<runner>]` table accepts three optional lists of strings:
 
@@ -275,6 +278,32 @@ The proxy writes an asset above 16 MiB to a temporary file and checks a descript
 
 Check the content of a large asset before you upload it, because the proxy does not. A `.zst` asset above 16 MiB needs `zstd` on `PATH`, and the proxy refuses it otherwise. Temporary files go to the folder that `TMPDIR` names, or to the temporary folder of the system. That folder needs space for all uploads at the same time. When it is full, the proxy answers 507.
 
+### Without a sandbox
+
+Use this mode only on a disposable machine, such as a container that cannot start `bwrap`. Set `sandbox` at the top of `host.toml`, before the first table:
+
+```toml
+sandbox = false # default: true
+
+[limits]
+staging_dir = "~/.cache/agentkit-review"
+memory_limit_mb = 0 # where memrun cannot run
+```
+
+Only `host.toml` can turn the sandbox off. If `bwrap` is missing and `sandbox` is not `false`, built-in reviewers fail with `setup_failed`.[^host]
+
+Built-in reviewers then start directly on the host, in an empty temporary folder.[^runner] They keep the same read-only tools and get no shell, and `codex` also runs with `--sandbox read-only`. These limits are [mistake guards](guardrails.md): no security boundary protects the machine or its files from the reviewer.
+
+The runners use the real home folder and the whole host environment:
+
+- They use the logins of the host. `auth_files` and `secret_env` only select the values to mask, and `pass_env` has no effect.
+- They can load your global instruction files, such as `~/.codex/AGENTS.md`.
+- `agy` keeps its conversation state in `~/.gemini/antigravity-cli`.
+- `AGENTKIT_CLAUDE_BIN`, `AGENTKIT_CODEX_BIN` and `AGENTKIT_AGY_BIN` have no effect on Linux.
+- A launch hook that returns mounts still needs `bwrap`.
+
+Custom runners are not affected.
+
 ## Windows
 
 `agentkit review` runs natively on Windows 11. It needs [what `agentkit run` needs there](agent.md#windows), Git for Windows, `rg.exe` and, for pull requests, `gh.exe`. Differences from the sections above:
@@ -302,6 +331,7 @@ Check the content of a large asset before you upload it, because the proxy does 
 [^review-md]: REVIEW.md loader
 [^proc]: Runner process and memory cap
 [^inspect]: Read-only review tools
+[^runner]: Launch of one reviewer
 [^sandbox]: Sandbox and secret masking
 [^gitleaks]: gitleaks pre-scan
 [^proxy]: GitHub write proxy

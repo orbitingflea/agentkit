@@ -319,6 +319,7 @@ class HostConfigWriter:
         runners: Mapping[str, tuple[Path, str]] | None = None,
         extra_rules: Sequence[str | Path] = (),
         privacy_rules: Sequence[str | Path] = (),
+        sandbox: bool | str | None = None,
         extra_toml: str = "",
     ) -> Path:
         path = self.root / name
@@ -329,6 +330,8 @@ class HostConfigWriter:
             f"runs_database = {_toml_value(False if runs_database is None else runs_database)}",
             f"calls_database = {_toml_value(False if calls_database is None else calls_database)}",
         ]
+        if sandbox is not None:
+            lines.append(f"sandbox = {_toml_value(sandbox)}")
         if extra_rules:
             lines.append(f"extra_rules = {_toml_value([str(i) for i in extra_rules])}")
         if limits:

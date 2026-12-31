@@ -1,4 +1,4 @@
-"""Read-only code and Git tools that built-in reviewers call inside the sandbox."""
+"""Read-only code and Git tools that built-in reviewers call."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import agentkit
 from agentkit._mcp import McpToolReply, McpToolSpec, object_schema, serve_stdio_mcp
 from agentkit.agent import find_program
 from agentkit.review import CODE_MOUNT
-from agentkit.review._git import git_program
+from agentkit.review._git import clean_env, git_program
 
 SERVER_NAME = "review"
 _TOOLS_MOUNT = PurePosixPath("/agentkit-tools")
@@ -104,7 +104,7 @@ class Inspector:
     """Tools over the read-only mounts of one review.
 
     ``roots`` maps the name of each mount in the prompt to its folder or file, with the
-    code first. Both are the same path, except on Windows, which has no mount names.
+    code first. Both are the same path inside bwrap, which shows each mount at its name.
     """
 
     def __init__(self, roots: Mapping[str, Path], *, rg: str, git: str = "git") -> None:
@@ -138,13 +138,12 @@ class Inspector:
         ok: tuple[int, ...] = (0,),
         rename: tuple[Path, str] | None = None,
     ) -> str:
-        env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
         with (
             tempfile.TemporaryFile() as errors,
             subprocess.Popen(
                 argv,
                 cwd=cwd,
-                env=env,
+                env=clean_env(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=errors,
@@ -441,10 +440,10 @@ def _windows_git_home() -> tuple[Path, str]:
 
 
 def server_launch(
-    mounts: Mapping[PurePosixPath, Path],
+    mounts: Mapping[PurePosixPath, Path], *, sandbox: bool = True
 ) -> tuple[tuple[str, ...], dict[PurePosixPath, Path]]:
-    """Return the command that starts the tool server inside the sandbox of a review
-    with ``mounts``, and the extra read-only mounts that the server needs."""
+    """Return the command that starts the tool server of a review with ``mounts``, and
+    the extra read-only mounts that the server needs inside a sandbox."""
     # A virtual environment keeps its interpreter elsewhere; the server needs only that one.
     base = os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)
     package = Path(agentkit.__file__).parent
@@ -457,13 +456,15 @@ def server_launch(
         raise FileNotFoundError("rg (ripgrep) not found; built-in reviewers need it")
     extra = {_RG: Path(rg), _PACKAGE: package}
     names = [CODE_MOUNT, *sorted(mount for mount in mounts if mount != CODE_MOUNT)]
-    if sys.platform != "win32":
+    if sandbox and sys.platform != "win32":
         roots = [str(name) for name in names for _ in range(2)]
         paths = (str(_PACKAGE), str(_RG), "git")
     else:
-        # The Windows sandbox shows every mount at its host path.
-        git_home, git = _windows_git_home()
-        extra |= {_PYTHON: Path(sys.base_prefix), _GIT: git_home}
+        # Only bwrap can show a folder under another name.
+        git = "git"
+        if sys.platform == "win32":
+            git_home, git = _windows_git_home()
+            extra |= {_PYTHON: Path(sys.base_prefix), _GIT: git_home}
         extra = {name: Path(os.path.realpath(path)) for name, path in extra.items()}
         roots = [arg for name in names for arg in (str(name), str(mounts[name]))]
         paths = (str(extra[_PACKAGE]), str(extra[_RG]), git)

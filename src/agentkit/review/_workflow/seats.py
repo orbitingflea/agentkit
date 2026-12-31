@@ -175,6 +175,7 @@ class SeatRunner:
                 timeout_seconds=self.host.limits.time_limit_seconds,
                 memory_limit_mb=self.host.limits.memory_limit_mb,
                 scratch_dir=self.host.limits.scratch_dir,
+                sandbox=self.host.sandbox,
                 custom_runners=self.host.runners,
                 runner_override=self.runner_override,
                 harness_options=self.host.harnesses,
