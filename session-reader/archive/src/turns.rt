@@ -3,6 +3,7 @@ use crate::rows::{payload, table};
 use events::text::filled;
 use events::{Event, Kind, arguments, unwrap};
 use json::{Value, object};
+use std::collections::BTreeSet;
 
 fn inputs(kind: &str) -> Option<&'static [&'static str]> {
     match kind {
@@ -53,10 +54,12 @@ fn call(kind: &str, row: &Value, record: &Value) -> Option<Event> {
     })
 }
 
-fn is_finished_here(row: &Value, record: &Value) -> bool {
+/// A call below a message answers that message. A call below another turn is of a different agent.
+fn is_finished_here(row: &Value, record: &Value, message_ids: &BTreeSet<&str>) -> bool {
     let is_absent = |value: Option<&Value>| matches!(value, None | Some(Value::Null));
     let status = row.get("status");
-    is_absent(record.get("parentItemId"))
+    let parent = record.get("parentItemId");
+    (is_absent(parent) || parent.and_then(Value::as_text).is_some_and(|id| message_ids.contains(id)))
         && (is_absent(status) || status.and_then(Value::as_text) == Some("completed"))
 }
 
@@ -101,12 +104,17 @@ pub fn decode(
 ) -> Option<(Vec<Event>, usize)> {
     let mut out = Vec::new();
     let mut count = 0usize;
+    let message_ids: BTreeSet<&str> = table(tables, "turn_items")
+        .into_iter()
+        .filter(|row| row.get("type").and_then(Value::as_text).and_then(role).is_some())
+        .filter_map(|row| row.get("turn_item_id")?.as_text())
+        .collect();
     for row in table(tables, "turn_items") {
         let record = payload(row)?;
         let kind = row.get("type")?.as_text()?;
         let items = if let Some(role) = role(kind) {
             messages.turn(role, row, &record)?
-        } else if !is_for_messages || !is_call(kind) || is_finished_here(row, &record) {
+        } else if !is_for_messages || !is_call(kind) || is_finished_here(row, &record, &message_ids) {
             vec![event(row, &record, is_for_messages)?]
         } else {
             Vec::new()

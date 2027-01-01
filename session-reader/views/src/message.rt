@@ -1,9 +1,15 @@
 use crate::incoming::{Templates, incoming};
 use crate::sent::sent;
+use crate::spoken::heard;
 use events::{Event, Kind};
 use std::collections::HashMap;
 
-/// Keeps direct dialogue, and folds each edit of a chat message into its first delivery.
+fn reply(call: &Event, answer: &Event, text: &str) -> Event {
+    let ts = answer.ts.clone().or(call.ts.clone());
+    Event { line: call.line, ts, run_id: call.run_id.clone(), ..Event::new(Kind::Assistant, text) }
+}
+
+/// Keeps direct dialogue with the spoken replies, and folds each edit of a chat message into its first delivery.
 pub fn project(events: Vec<Event>, templates: &Templates) -> Vec<Event> {
     let mut out: Vec<Event> = Vec::new();
     let mut places: HashMap<String, usize> = HashMap::new();
@@ -44,6 +50,10 @@ pub fn project(events: Vec<Event>, templates: &Templates) -> Vec<Event> {
             }
             _ => continue,
         };
+        if let Some(text) = heard(&call, &event) {
+            out.push(reply(&call, &event, &text));
+            continue;
+        }
         let Some((key, text)) = sent(&call, &event) else {
             continue;
         };
@@ -53,8 +63,7 @@ pub fn project(events: Vec<Event>, templates: &Templates) -> Vec<Event> {
             continue;
         }
         places.insert(key, out.len());
-        let ts = event.ts.or(call.ts);
-        out.push(Event { line: call.line, ts, run_id: call.run_id, ..Event::new(Kind::Assistant, &text) });
+        out.push(reply(&call, &event, &text));
     }
     out
 }
@@ -89,5 +98,34 @@ mod tests {
         let out = project(events, &Templates::default());
         let texts: Vec<&str> = out.iter().map(|event| event.text.as_str()).collect();
         assert_eq!(texts, vec!["[agentkit chat m-1] bye", "[agentkit chat m-2] hi\nthere"]);
+    }
+
+    fn speech(status: &str, heard: u32, end: u32) -> String {
+        format!(
+            r#"{{"spokenMessage":{{"status":"{status}","text":"好😀。 Next.","heardCount":{heard},"totalSentences":2,"cutoffCharIndex":{end}}}}}"#
+        )
+    }
+
+    #[test]
+    fn shows_what_the_user_heard() {
+        let said = |output: String, is_error: bool| Event {
+            tool_name: Some("mcp__t3-code__voice_speak".to_string()),
+            is_error: Some(is_error),
+            output: Some(output),
+            ..Event::new(Kind::ToolCall, "")
+        };
+        let whole = speech("completed", 2, 10);
+        let parts = json::Value::List(vec![json::object(vec![("text", json::text(&whole))])]);
+        let events = vec![
+            said(whole.clone(), false),
+            said(speech("interrupted", 1, 4), false),
+            said(speech("interrupted", 0, 0), false),
+            said(speech("speaking", 1, 4), false),
+            said(whole, true),
+            said(json::write(&parts), false),
+        ];
+        let out = project(events, &Templates::default());
+        let texts: Vec<&str> = out.iter().map(|event| event.text.as_str()).collect();
+        assert_eq!(texts, vec!["好😀。 Next.", "好😀。", "好😀。 Next."]);
     }
 }

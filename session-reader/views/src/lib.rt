@@ -5,6 +5,7 @@
 mod incoming;
 mod message;
 mod sent;
+mod spoken;
 mod work;
 
 pub use incoming::Templates;
