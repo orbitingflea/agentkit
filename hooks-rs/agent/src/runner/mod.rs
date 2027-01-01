@@ -16,7 +16,7 @@ pub use t3_command::check_t3_command;
 
 use crate::adapters::{neutral_output, parse_native_event, render_decisions, SessionEvent};
 use crate::inbox::{sweep_old_inbox, InboxDelivery};
-use crate::launch::{is_native_subagent, LaunchContext};
+use crate::launch::{is_native_subagent, launched_by_program, LaunchContext};
 use crate::shapes::{
     log_error, log_record, or_logged, parse_json_unbounded_allow_overflow_null, runner_paths,
     Agent, Decision, HookEventName, HookReply, JsonObject, RunnerPaths,
@@ -60,15 +60,13 @@ pub fn run_hooks_transaction(
             return Err("the hook input is not a JSON object".to_string());
         };
         let parsed = parse_native_event(agent, native_event, raw, &paths)?;
-        let automated = std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1");
-
         let mut launch_ctx = LaunchContext::new(agent, raw, &paths);
 
         let is_session_start = parsed
             .events
             .iter()
             .any(|e| e.event_name() == HookEventName::SessionStart);
-        if is_session_start && !automated {
+        if is_session_start && !launched_by_program() {
             if let Some(first) = parsed.events.first() {
                 if !is_native_subagent(agent, raw, &first.session_id) {
                     or_logged(
@@ -105,11 +103,11 @@ pub fn run_hooks_transaction(
             rules.extend(project.rules);
 
             for event in &parsed.events {
-                let matching = select_rules(&rules, event, automated);
+                let matching = select_rules(&rules, event, &mut launch_ctx);
                 if matching.is_empty() {
                     continue;
                 }
-                let (replies, _) = decide(event, &mut launch_ctx, automated, &matching, &paths);
+                let (replies, _) = decide(event, &mut launch_ctx, &matching, &paths);
                 results.push((event.session_event(), replies));
             }
         }

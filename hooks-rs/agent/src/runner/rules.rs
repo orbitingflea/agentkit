@@ -1,5 +1,6 @@
 use crate::adapters::EventWithoutLaunch;
 use crate::config::{module_config, ConfigProblem, LoadedHostConfig};
+use crate::launch::LaunchContext;
 use crate::shapes::{
     is_no_entry, path_dirname, path_join, path_join3, Agent, HookEventName, HookRule, LoadedRule,
     RuleConflict, RuleSet, RunnerPaths, ToolClass, MAX_HOOK_TIMEOUT_SECONDS,
@@ -348,7 +349,7 @@ pub(crate) fn load_hook_rules(cwd: &str, paths: &RunnerPaths) -> HookRules {
 pub(super) fn select_rules<'a>(
     rules: &'a [LoadedRule],
     event: &EventWithoutLaunch,
-    automated: bool,
+    launch_ctx: &mut LaunchContext,
 ) -> Vec<&'a LoadedRule> {
     let event_name = event.event_name();
     let tool_class = event.tool_class();
@@ -361,10 +362,12 @@ pub(super) fn select_rules<'a>(
                     .as_deref()
                     .unwrap_or(&Agent::ALL)
                     .contains(&event.agent)
-                && r.automated.is_none_or(|a| a == automated)
                 && r.tool_classes
                     .as_deref()
                     .is_none_or(|classes| tool_class.is_some_and(|tc| classes.contains(&tc)))
+                // Last, because it can start the slow launch detection.
+                && r.automated
+                    .is_none_or(|a| a == launch_ctx.automated(&event.session_id))
         })
         .collect()
 }

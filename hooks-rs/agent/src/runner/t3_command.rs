@@ -106,16 +106,15 @@ pub fn check_t3_command(input: impl std::io::Read, home: Option<&str>) -> Option
     {
         return None;
     }
-    let automated = std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1");
+    let raw = JsonObject::new();
+    let mut launch_ctx = LaunchContext::with_launch(event.agent, &raw, &paths, launch);
     let mut rules = user.rules;
     rules.extend(project.rules);
-    let matching = select_rules(&rules, &event, automated);
+    let matching = select_rules(&rules, &event, &mut launch_ctx);
     if matching.is_empty() {
         return None;
     }
-    let raw = JsonObject::new();
-    let mut launch_ctx = LaunchContext::with_launch(event.agent, &raw, &paths, launch);
-    let (replies, failed) = decide(&event, &mut launch_ctx, automated, &matching, &paths);
+    let (replies, failed) = decide(&event, &mut launch_ctx, &matching, &paths);
     if failed {
         return None;
     }

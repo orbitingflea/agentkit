@@ -159,7 +159,6 @@ fn run_hook(loaded: &LoadedRule, event_name: HookEventName, cwd: &str, stdin: &s
 pub(super) fn decide(
     event: &EventWithoutLaunch,
     launch_ctx: &mut LaunchContext,
-    automated: bool,
     matching: &[&LoadedRule],
     paths: &RunnerPaths,
 ) -> (Vec<Option<HookReply>>, bool) {
@@ -167,6 +166,7 @@ pub(super) fn decide(
         InboxRoute::T3 { token, .. } => token.clone(),
         InboxRoute::None | InboxRoute::Session => None,
     };
+    let automated = launch_ctx.automated(&event.session_id);
     let launch = launch_ctx.launch(&event.session_id);
     let payload = event.to_hook_event_json(launch, automated, inbox_target.as_deref());
     let Ok(stdin) = serde_json::to_string(&payload) else {

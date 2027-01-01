@@ -40,6 +40,16 @@ impl Launch {
         }
         None
     }
+
+    pub fn is_fast_voice_agent(&self) -> bool {
+        self.t3_thread_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with(VOICE_FAST_THREAD_PREFIX))
+    }
+}
+
+pub(crate) fn launched_by_program() -> bool {
+    std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,12 +106,17 @@ impl<'a> LaunchContext<'a> {
             .get_or_insert_with(|| detect_launch(self.agent, self.raw, session_id))
     }
 
+    /// Whether the session works unseen: a program launched it, or it is T3's fast voice agent.
+    pub fn automated(&mut self, session_id: &str) -> bool {
+        launched_by_program() || self.launch(session_id).is_fast_voice_agent()
+    }
+
     pub fn allows_session_start_sweep(&mut self, session_id: &str) -> bool {
         let launch = self.launch(session_id);
         match launch.launch {
             AgentLaunch::Subagent => false,
             AgentLaunch::T3Thread | AgentLaunch::T3Delegate => {
-                launch.scheduled_fresh == Some(false)
+                launch.scheduled_fresh == Some(false) && !launch.is_fast_voice_agent()
             }
             _ => true,
         }
@@ -160,6 +175,7 @@ pub struct LaunchFacts<'a> {
 }
 
 const DELEGATED_THREAD_PREFIX: &str = "thread:delegated-task:";
+const VOICE_FAST_THREAD_PREFIX: &str = "voice-fast:";
 
 fn non_empty_value(v: Option<&Value>) -> bool {
     v.and_then(Value::as_str).is_some_and(|s| !s.is_empty())
