@@ -127,7 +127,7 @@ def execute_pr_review(
         local_repo = None
         local_info = None
 
-    protected_paths: list[Path] = []
+    protected_paths: list[Path] = list(host.source_paths)
     if local_info is not None:
         local_roots = repo_roots(local_info)
         check_boundaries(host, None, local_roots)

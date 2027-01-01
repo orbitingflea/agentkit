@@ -473,6 +473,22 @@ def test_execute_pr_review_locks_and_reaps_pr_repo_stage(
     assert res.status == "ok"
     assert observed == {"reaped_stale": True, "has_sentinel": True, "locked": True}
     assert list(stage_root.iterdir()) == []
+
+    host_holder = stage_root / "agentkit-review-pr-repo-host"
+    host_holder.mkdir(parents=True)
+    (host_holder / _SENTINEL).write_text("", encoding="ascii")
+    nested_host = host_holder / "host.toml"
+    nested_host.write_text(host.read_text(encoding="utf-8"), encoding="utf-8")
+    res_nested_host = execute_pr_review(
+        pr.url,
+        repo=git_repo.path,
+        host_config=nested_host,
+        runner_override=scripted_runner({"issues": []}).override(),
+        github_client=FakeGitHubClient(repo_path=git_repo.path, pr=pr),
+    )
+    assert res_nested_host.status == "ok"
+    assert nested_host.is_file()
+
     with open_stage(stage_root):
         pass
 
@@ -525,6 +541,20 @@ def test_gh_cli_ensure_pr_repo_fetches_shallow_and_deepens_without_local_repo(
     origin.git("checkout", "-q", "-b", "root-merge-pr", main_shas[-1])
     origin.git("merge", "-q", "--no-ff", "-m", "merge root side", root_side_tip)
     root_merge_head = origin.head_sha()
+
+    origin.git("checkout", "-q", "-b", "long-base-side", main_shas[125])
+    long_base_first = origin.commit("long base 0", files={"lb.py": "lb = 0\n"})
+    for idx in range(1, 40):
+        origin.commit(f"long base {idx}", files={"lb.py": f"lb = {idx}\n"})
+    long_base_tip = origin.head_sha()
+    origin.git("checkout", "-q", "-b", "merged-base", main_shas[-1])
+    origin.git("merge", "-q", "--no-ff", "-m", "merge long base side", long_base_tip)
+    merged_base_sha = origin.head_sha()
+    origin.git("checkout", "-q", "-b", "topic-from-long-base", long_base_first)
+    topic_tip = origin.commit("topic change", files={"topic.py": "t = 1\n"})
+    origin.git("checkout", "-q", "-b", "nested-merge-pr", merged_base_sha)
+    origin.git("merge", "-q", "--no-ff", "-m", "merge topic", topic_tip)
+    nested_merge_head = origin.head_sha()
 
     origin.git("checkout", "-q", "main")
     origin_uri = origin.path.as_uri()
@@ -606,6 +636,24 @@ def test_gh_cli_ensure_pr_repo_fetches_shallow_and_deepens_without_local_repo(
         bare_root_merge, "rev-list", root_merge_head, f"^{base_sha}"
     ).stdout
     assert actual_root_merge_commits == expected_root_merge_commits
+
+    dest_nested_merge = tmp_path / "dest_nested_merge"
+    dest_nested_merge.mkdir()
+    nested_merge_pr = _make_pr(merged_base_sha, nested_merge_head, number=25)
+    bare_nested_merge = client.ensure_pr_repo(
+        nested_merge_pr, dest_dir=dest_nested_merge
+    )
+    assert merge_base(bare_nested_merge, merged_base_sha, nested_merge_head) == (
+        merged_base_sha
+    )
+    assert (bare_nested_merge / "shallow").is_file()
+    expected_nested_commits = run_git(
+        origin.path, "rev-list", nested_merge_head, f"^{merged_base_sha}"
+    ).stdout
+    actual_nested_commits = run_git(
+        bare_nested_merge, "rev-list", nested_merge_head, f"^{merged_base_sha}"
+    ).stdout
+    assert actual_nested_commits == expected_nested_commits
 
     dest_since = tmp_path / "dest_since"
     dest_since.mkdir()

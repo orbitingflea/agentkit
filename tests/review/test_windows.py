@@ -259,6 +259,24 @@ def test_windows_reaps_pr_repo_and_push_gate_stages(tmp_path: Path) -> None:
             assert (stage / _SENTINEL).is_file()
         assert not stage.exists()
 
+    protected_stage = staging / "agentkit-review-pr-repo-protected"
+    protected_stage.mkdir()
+    (protected_stage / _SENTINEL).touch()
+    (protected_stage / "keep.txt").write_text("keep", encoding="utf-8")
+    with (
+        open_stage(
+            staging,
+            prefix="agentkit-review-push-gate-",
+            protected_dirs=frozenset(
+                {(protected_stage.stat().st_dev, protected_stage.stat().st_ino)}
+            ),
+        ),
+        open_stage(staging),
+    ):
+        assert (protected_stage / "keep.txt").exists()
+    with open_stage(staging):
+        assert not protected_stage.exists()
+
     with (
         pytest.raises(ValueError, match="unsupported stage prefix"),
         open_stage(staging, prefix="unrelated-"),

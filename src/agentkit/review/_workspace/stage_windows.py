@@ -13,6 +13,7 @@ from pathlib import Path
 from agentkit.agent import remove_lock_file, try_lock_file
 from agentkit.review import ConfigError, InputError
 from agentkit.review._workspace.stage import (
+    _ACTIVE_PROTECTED_DIRS,
     _MANAGED_STAGE_PREFIXES,
     _SENTINEL,
     _STAGE_PREFIX,
@@ -82,8 +83,9 @@ def open_stage(
     if prefix not in _MANAGED_STAGE_PREFIXES:
         raise ValueError(f"unsupported stage prefix: {prefix!r}")
     staging = Path(os.path.realpath(staging_dir))
+    effective_protected = _ACTIVE_PROTECTED_DIRS.get() | protected_dirs
     with contextlib.suppress(OSError):
-        _reap_stale_stages(staging, protected_dirs)
+        _reap_stale_stages(staging, effective_protected)
     try:
         stage = Path(tempfile.mkdtemp(prefix=prefix, dir=staging))
     except OSError as exc:
@@ -93,6 +95,7 @@ def open_stage(
         with contextlib.suppress(OSError):
             stage.rmdir()
         raise ConfigError(f"cannot lock a stage in staging_dir {staging}")
+    token = _ACTIVE_PROTECTED_DIRS.set(effective_protected)
     try:
         yield stage
     except StageBusy:
@@ -106,3 +109,5 @@ def open_stage(
     else:
         with contextlib.suppress(OSError, InputError):
             remove_stage(stage, fd)
+    finally:
+        _ACTIVE_PROTECTED_DIRS.reset(token)

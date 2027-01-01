@@ -153,19 +153,31 @@ def _range_hits_boundary(repo_dir: Path, tip: str, stop: str) -> bool:
     return proc.returncode != 0 or bool(proc.stdout.strip())
 
 
-def _has_complete_merge_base(
-    repo_dir: Path, left: str, right: str, *, shallow: bool
+def _has_complete_diff(
+    repo_dir: Path, base_oid: str, head_oid: str, *, shallow: bool
 ) -> bool:
     try:
-        mb = merge_base(repo_dir, left, right)
+        merge_base(repo_dir, base_oid, head_oid)
     except InputError:
         return False
-    return not (
-        shallow
-        and (
-            _range_hits_boundary(repo_dir, left, mb)
-            or _range_hits_boundary(repo_dir, right, mb)
-        )
+    if not shallow:
+        return True
+    proc = run_git(
+        repo_dir, "rev-list", "--parents", head_oid, f"^{base_oid}", check=False
+    )
+    if proc.returncode != 0:
+        return False
+    in_range: set[str] = set()
+    parents: set[str] = set()
+    for line in proc.stdout.decode("ascii").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            return False
+        in_range.add(parts[0])
+        parents.update(parts[1:])
+    return all(
+        boundary == base_oid or not _range_hits_boundary(repo_dir, base_oid, boundary)
+        for boundary in parents - in_range
     )
 
 
@@ -183,15 +195,13 @@ def _has_pr_history(
     except InputError:
         return False
     is_shallow = _is_shallow_repo(repo_dir, shallow_file)
-    if not _has_complete_merge_base(repo_dir, base_oid, head_oid, shallow=is_shallow):
+    if not _has_complete_diff(repo_dir, base_oid, head_oid, shallow=is_shallow):
         return False
     if is_shallow:
         for extra_oid in extra_oids:
-            if not _has_complete_merge_base(
+            if not _has_complete_diff(
                 repo_dir, base_oid, extra_oid, shallow=True
-            ) or not _has_complete_merge_base(
-                repo_dir, extra_oid, head_oid, shallow=True
-            ):
+            ) or not _has_complete_diff(repo_dir, extra_oid, head_oid, shallow=True):
                 return False
     return True
 
@@ -209,9 +219,10 @@ def _fetch_remote_targets(
     extra_revs: tuple[str, ...],
     *,
     shallow: bool,
-) -> subprocess.CompletedProcess[bytes]:
+) -> tuple[subprocess.CompletedProcess[bytes], bool]:
     if not shallow:
-        return _run_remote_git(bare, "fetch", "--no-tags", "--", remote_url, *targets)
+        proc = _run_remote_git(bare, "fetch", "--no-tags", "--", remote_url, *targets)
+        return proc, proc.returncode == 0 and _has_pr_history(bare, pr, extra_revs)
     proc = _run_remote_git(
         bare,
         "fetch",
@@ -221,11 +232,13 @@ def _fetch_remote_targets(
         remote_url,
         *targets,
     )
-    if proc.returncode != 0 or _has_pr_history(bare, pr, extra_revs):
-        return proc
+    if proc.returncode != 0:
+        return proc, False
+    if _has_pr_history(bare, pr, extra_revs):
+        return proc, True
     for step in _DEEPEN_STEPS:
         if not (bare / "shallow").is_file():
-            return proc
+            return proc, False
         proc = _run_remote_git(
             bare,
             "fetch",
@@ -235,13 +248,18 @@ def _fetch_remote_targets(
             remote_url,
             *targets,
         )
-        if proc.returncode != 0 or _has_pr_history(bare, pr, extra_revs):
-            return proc
+        if proc.returncode != 0:
+            return proc, False
+        if _has_pr_history(bare, pr, extra_revs):
+            return proc, True
     if (bare / "shallow").is_file():
         proc = _run_remote_git(
             bare, "fetch", "--no-tags", "--unshallow", "--", remote_url, *targets
         )
-    return proc
+        if proc.returncode != 0:
+            return proc, False
+        return proc, _has_pr_history(bare, pr, extra_revs)
+    return proc, False
 
 
 def _validate_fetch_rev(rev: str, label: str) -> str:
@@ -414,20 +432,20 @@ class GhCliGitHubClient:
             or matching_local.shallow is not None
             or not _bare_has_refs(bare)
         )
-        proc = _fetch_remote_targets(
+        proc, has_history = _fetch_remote_targets(
             bare, remote_url, fetch_targets, pr, extra_revs, shallow=use_shallow
         )
-        if proc.returncode != 0 or not _has_pr_history(bare, pr, extra_revs):
+        if not has_history:
             fallback_refs = [f"refs/pull/{pr.number}/head"]
             if pr.base_ref:
                 fallback_refs.append(
                     f"+refs/heads/{pr.base_ref}:refs/heads/{pr.base_ref}"
                 )
             fallback_refs.extend(s for s in extra_specs if s not in fallback_refs)
-            proc2 = _fetch_remote_targets(
+            proc2, has_history2 = _fetch_remote_targets(
                 bare, remote_url, fallback_refs, pr, extra_revs, shallow=use_shallow
             )
-            if not _has_pr_history(bare, pr, extra_revs):
+            if not has_history2:
                 detail = (
                     proc2.stderr.decode("utf-8", "replace").strip()
                     or proc.stderr.decode("utf-8", "replace").strip()

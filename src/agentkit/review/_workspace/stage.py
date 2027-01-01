@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import errno
 import os
 import stat
@@ -28,6 +29,9 @@ _MANAGED_STAGE_PREFIXES: tuple[str, ...] = (
     PUSH_GATE_STAGE_PREFIX,
 )
 _STAGE_ACQUIRE_ATTEMPTS = 5
+_ACTIVE_PROTECTED_DIRS: contextvars.ContextVar[frozenset[tuple[int, int]]] = (
+    contextvars.ContextVar("_ACTIVE_PROTECTED_DIRS", default=frozenset())
+)
 
 
 class StageBusy(KeyboardInterrupt):
@@ -248,8 +252,9 @@ def open_stage(
         raise ValueError(f"unsupported stage prefix: {prefix!r}")
     uid = os.geteuid()
     real_staging = Path(os.path.realpath(staging_dir))
+    effective_protected = _ACTIVE_PROTECTED_DIRS.get() | protected_dirs
     with contextlib.suppress(OSError):
-        _reap_stale_stages(real_staging, uid, protected_dirs)
+        _reap_stale_stages(real_staging, uid, effective_protected)
 
     fd = -1
     busy = False
@@ -303,12 +308,14 @@ def open_stage(
                 f"cannot lock a stage in staging_dir {real_staging}: "
                 f"{_STAGE_ACQUIRE_ATTEMPTS} attempts lost a race"
             )
+        token = _ACTIVE_PROTECTED_DIRS.set(effective_protected)
         try:
             yield stage
         except StageBusy:
             busy = True
             raise
         finally:
+            _ACTIVE_PROTECTED_DIRS.reset(token)
             if not busy:
                 with contextlib.suppress(OSError):
                     remove_stage(stage, fd)

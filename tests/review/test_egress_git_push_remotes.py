@@ -877,3 +877,17 @@ def test_push_gate_locks_and_reaps_staging_dir(
         "locked": True,
     }
     assert list(staging.iterdir()) == []
+
+    nested_stage = staging / "agentkit-review-pr-repo-held"
+    nested_stage.mkdir(parents=True)
+    (nested_stage / _SENTINEL).write_text("", encoding="ascii")
+    _, nested_work = init_pair(nested_stage)
+    _dated_commit(nested_work, "b.txt", "b\n", "b", 1700000001)
+    rc2 = run_git_push_gate(
+        ["-C", str(nested_work), "push", "origin", "main"],
+        host_config=host_toml,
+        runner_override={"fake": _runner},
+        stderr=io.StringIO(),
+    )
+    assert rc2 == 0
+    assert (nested_work / "b.txt").is_file()

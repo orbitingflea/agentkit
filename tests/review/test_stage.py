@@ -820,6 +820,23 @@ def test_reaps_abandoned_pr_repo_and_push_gate_stages(tmp_path: Path) -> None:
         with stage_mod.open_stage(staging):
             assert not abandoned.exists()
 
+    protected_stage = _make_stage(
+        staging,
+        "agentkit-review-pr-repo-protected",
+        files={"keep.txt": "keep\n"},
+    )
+    with (
+        stage_mod.open_stage(
+            staging,
+            prefix=stage_mod.PUSH_GATE_STAGE_PREFIX,
+            protected_dirs=stage_mod._ancestor_dir_ids([protected_stage / "keep.txt"]),
+        ),
+        stage_mod.open_stage(staging),
+    ):
+        assert _text(protected_stage / "keep.txt") == "keep\n"
+    with stage_mod.open_stage(staging):
+        assert not protected_stage.exists()
+
     with (
         pytest.raises(ValueError, match="unsupported stage prefix"),
         stage_mod.open_stage(staging, prefix="unrelated-"),

@@ -132,7 +132,7 @@ classifier = "agy"
 # min_classifiers = 1 # optional, defaults to all classifiers
 ```
 
-`limits.staging_dir` is required and has no default. Input snapshots and the temporary repositories of `agentkit review pr` and the push gate all use locked staging folders there, so any folder left behind by a killed process is removed on the next run.[^stage] Put it on the same filesystem as your repositories so that snapshots can share Git history through reflinks instead of copying it.
+`limits.staging_dir` is required and has no default. Input snapshots and the temporary repositories of `agentkit review pr` and the push gate all use locked staging folders there, so any abandoned sentinel-marked folder left behind by a killed process is removed on the next run.[^stage] Put it on the same filesystem as your repositories so that snapshots can share Git history through reflinks instead of copying it.
 
 `limits.memory_limit_mb` is the memory cap of each runner in MiB. `0` turns the cap off. The default is 1024, with which built-in runners also need `memrun` on `PATH` and a running `memgated` ([requirements](agent.md#headless-launcher-python)).[^host][^proc]
 
