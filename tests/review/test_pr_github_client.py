@@ -396,3 +396,284 @@ def test_execute_pr_review_boundary_checks_skip_unrelated_cwd_and_cover_full_rep
             github_client=bare_client,
         )
     assert not common_stage.exists()
+
+
+def test_execute_pr_review_locks_and_reaps_pr_repo_stage(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any, scripted_runner: Any
+) -> None:
+    import os
+    import sys
+
+    from agentkit.agent import try_lock_file
+    from agentkit.review._pr.run import execute_pr_review
+    from agentkit.review._workspace import open_stage
+    from agentkit.review._workspace.stage import _SENTINEL
+
+    base_sha = git_repo.commit(
+        "base",
+        files={
+            "rules.md": "No bugs.\n",
+            "agentkit.review.toml": '[code_review]\nrules = ["rules.md"]\n',
+            "a.py": "x = 1\n",
+        },
+    )
+    git_repo.branch("feat")
+    head_sha = git_repo.commit("feat", files={"a.py": "x = 2\n"})
+    pr = _make_pr(base_sha, head_sha, number=13)
+
+    stage_root = tmp_path / "staging"
+    stale_pr = stage_root / "agentkit-review-pr-repo-stale"
+    stale_pr.mkdir(parents=True)
+    (stale_pr / _SENTINEL).write_text("", encoding="ascii")
+    (stale_pr / "leftover.txt").write_text("old\n", encoding="utf-8")
+
+    observed: dict[str, bool] = {}
+
+    def _is_stage_locked(stage_dir: Path) -> bool:
+        if sys.platform == "win32":
+            lock_fd = try_lock_file(stage_dir / _SENTINEL)
+            if lock_fd is None:
+                return True
+            os.close(lock_fd)
+            return False
+        import fcntl
+
+        from agentkit.review._workspace.stage import _DIR_FLAGS
+
+        fd = os.open(stage_dir, _DIR_FLAGS)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return False
+            except BlockingIOError:
+                return True
+        finally:
+            os.close(fd)
+
+    class _CheckingClient(FakeGitHubClient):
+        def ensure_pr_repo(self, pr: Any, *, dest_dir: Path, **kw: Any) -> Path:
+            observed["reaped_stale"] = not stale_pr.exists()
+            observed["has_sentinel"] = (dest_dir / _SENTINEL).is_file()
+            observed["locked"] = _is_stage_locked(dest_dir)
+            return super().ensure_pr_repo(pr, dest_dir=dest_dir, **kw)
+
+    host = host_config_writer(
+        "pr_locked_stage.toml",
+        limits={"staging_dir": stage_root},
+        profiles={"a": ("fake", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+    )
+    res = execute_pr_review(
+        pr.url,
+        repo=git_repo.path,
+        host_config=host,
+        runner_override=scripted_runner({"issues": []}).override(),
+        github_client=_CheckingClient(repo_path=git_repo.path, pr=pr),
+    )
+    assert res.status == "ok"
+    assert observed == {"reaped_stale": True, "has_sentinel": True, "locked": True}
+    assert list(stage_root.iterdir()) == []
+
+    host_holder = stage_root / "agentkit-review-pr-repo-host"
+    host_holder.mkdir(parents=True)
+    (host_holder / _SENTINEL).write_text("", encoding="ascii")
+    nested_host = host_holder / "host.toml"
+    nested_host.write_text(host.read_text(encoding="utf-8"), encoding="utf-8")
+    res_nested_host = execute_pr_review(
+        pr.url,
+        repo=git_repo.path,
+        host_config=nested_host,
+        runner_override=scripted_runner({"issues": []}).override(),
+        github_client=FakeGitHubClient(repo_path=git_repo.path, pr=pr),
+    )
+    assert res_nested_host.status == "ok"
+    assert nested_host.is_file()
+
+    with open_stage(stage_root):
+        pass
+
+
+def test_gh_cli_ensure_pr_repo_fetches_shallow_and_deepens_without_local_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: Any
+) -> None:
+    import shutil
+
+    from agentkit.review import CODE_MOUNT, GitTarget
+    from agentkit.review._git import merge_base, resolve_commit, run_git
+    from agentkit.review._inspect import Inspector, call_tool
+    from agentkit.review._pr import github as gh_mod
+    from agentkit.review._workspace import freeze_workspace, resolve_inputs
+
+    origin = type(git_repo).init(tmp_path / "origin")
+    origin.git("config", "uploadpack.allowAnySHA1InWant", "true")
+    ancient_sha = origin.commit(
+        "ancient big history", files={"ancient.txt": "x" * 65_536 + "\n"}
+    )
+    (origin.path / "ancient.txt").unlink()
+    origin.git("add", "-u")
+    origin.git("commit", "-q", "-m", "drop ancient")
+
+    main_shas: list[str] = []
+    for idx in range(140):
+        main_shas.append(
+            origin.commit(f"main {idx}", files={"app.py": f"val = {idx}\n"})
+        )
+    base_sha = main_shas[-1]
+
+    origin.git("checkout", "-q", "-b", "recent-pr", main_shas[-2])
+    recent_head = origin.commit("recent pr", files={"app.py": "val = 999\n"})
+
+    origin.git("checkout", "-q", "-b", "old-pr", main_shas[90])
+    old_head = origin.commit("old pr", files={"old.py": "old = 1\n"})
+    origin.git("update-ref", "refs/pull/22/head", old_head)
+
+    origin.git("checkout", "-q", "-b", "side-branch", main_shas[85])
+    for idx in range(40):
+        origin.commit(f"side {idx}", files={"side.py": f"s = {idx}\n"})
+    side_tip = origin.head_sha()
+    origin.git("checkout", "-q", "-b", "merge-pr", main_shas[-1])
+    origin.git("merge", "-q", "--no-ff", "-m", "merge side", side_tip)
+    merge_head = origin.head_sha()
+
+    origin.git("checkout", "-q", "-b", "root-side", main_shas[1])
+    origin.commit("short root branch", files={"root_side.py": "r = 1\n"})
+    root_side_tip = origin.head_sha()
+    origin.git("checkout", "-q", "-b", "root-merge-pr", main_shas[-1])
+    origin.git("merge", "-q", "--no-ff", "-m", "merge root side", root_side_tip)
+    root_merge_head = origin.head_sha()
+
+    origin.git("checkout", "-q", "-b", "long-base-side", main_shas[125])
+    long_base_first = origin.commit("long base 0", files={"lb.py": "lb = 0\n"})
+    for idx in range(1, 40):
+        origin.commit(f"long base {idx}", files={"lb.py": f"lb = {idx}\n"})
+    long_base_tip = origin.head_sha()
+    origin.git("checkout", "-q", "-b", "merged-base", main_shas[-1])
+    origin.git("merge", "-q", "--no-ff", "-m", "merge long base side", long_base_tip)
+    merged_base_sha = origin.head_sha()
+    origin.git("checkout", "-q", "-b", "topic-from-long-base", long_base_first)
+    topic_tip = origin.commit("topic change", files={"topic.py": "t = 1\n"})
+    origin.git("checkout", "-q", "-b", "nested-merge-pr", merged_base_sha)
+    origin.git("merge", "-q", "--no-ff", "-m", "merge topic", topic_tip)
+    nested_merge_head = origin.head_sha()
+
+    origin.git("checkout", "-q", "main")
+    origin_uri = origin.path.as_uri()
+    real_run_remote = gh_mod._run_remote_git
+
+    def _redirect_remote(where: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+        rewritten = tuple(
+            origin_uri if arg == "https://github.com/alice/demo.git" else arg
+            for arg in args
+        )
+        return real_run_remote(where, *rewritten)
+
+    monkeypatch.setattr(gh_mod, "_run_remote_git", _redirect_remote)
+    client = GhCliGitHubClient()
+
+    dest_recent = tmp_path / "dest_recent"
+    dest_recent.mkdir()
+    recent_pr = _make_pr(base_sha, recent_head, number=21)
+    bare_recent = client.ensure_pr_repo(recent_pr, dest_dir=dest_recent)
+    assert (bare_recent / "shallow").is_file()
+    assert (
+        run_git(
+            bare_recent, "cat-file", "-e", f"{ancient_sha}^{{commit}}", check=False
+        ).returncode
+        != 0
+    )
+    assert merge_base(bare_recent, base_sha, recent_head) == main_shas[-2]
+
+    resolved = resolve_inputs(
+        GitTarget(repo=bare_recent, base=base_sha, head=recent_head), {}
+    )
+    with freeze_workspace(resolved, staging_dir=tmp_path / "stage_recent") as ws:
+        code = ws.mounts[CODE_MOUNT]
+        rg = shutil.which("rg", path="/usr/bin:/bin") or shutil.which("rg") or "rg"
+        inspector = Inspector({"/code": code}, rg=rg)
+        assert not call_tool(inspector, "git_status", {}).is_error
+        diff_reply = call_tool(inspector, "git_diff", {})
+        assert not diff_reply.is_error and "val = 999" in diff_reply.text
+        show_reply = call_tool(inspector, "git_show", {"object": "HEAD:app.py"})
+        assert not show_reply.is_error and "val = 138" in show_reply.text
+        log_reply = call_tool(inspector, "git_log", {"max_count": 10})
+        assert not log_reply.is_error and "main 138" in log_reply.text
+
+    dest_old = tmp_path / "dest_old"
+    dest_old.mkdir()
+    old_pr = _make_pr(base_sha, old_head, number=22)
+    bare_old = client.ensure_pr_repo(old_pr, dest_dir=dest_old)
+    assert merge_base(bare_old, base_sha, old_head) == main_shas[90]
+    assert (bare_old / "shallow").is_file()
+    assert (
+        run_git(
+            bare_old, "cat-file", "-e", f"{ancient_sha}^{{commit}}", check=False
+        ).returncode
+        != 0
+    )
+
+    dest_merge = tmp_path / "dest_merge"
+    dest_merge.mkdir()
+    merge_pr = _make_pr(base_sha, merge_head, number=23)
+    bare_merge = client.ensure_pr_repo(merge_pr, dest_dir=dest_merge)
+    assert merge_base(bare_merge, base_sha, merge_head) == base_sha
+    expected_merge_commits = run_git(
+        origin.path, "rev-list", merge_head, f"^{base_sha}"
+    ).stdout
+    actual_merge_commits = run_git(
+        bare_merge, "rev-list", merge_head, f"^{base_sha}"
+    ).stdout
+    assert actual_merge_commits == expected_merge_commits
+
+    dest_root_merge = tmp_path / "dest_root_merge"
+    dest_root_merge.mkdir()
+    root_merge_pr = _make_pr(base_sha, root_merge_head, number=24)
+    bare_root_merge = client.ensure_pr_repo(root_merge_pr, dest_dir=dest_root_merge)
+    assert merge_base(bare_root_merge, base_sha, root_merge_head) == base_sha
+    expected_root_merge_commits = run_git(
+        origin.path, "rev-list", root_merge_head, f"^{base_sha}"
+    ).stdout
+    actual_root_merge_commits = run_git(
+        bare_root_merge, "rev-list", root_merge_head, f"^{base_sha}"
+    ).stdout
+    assert actual_root_merge_commits == expected_root_merge_commits
+
+    dest_nested_merge = tmp_path / "dest_nested_merge"
+    dest_nested_merge.mkdir()
+    nested_merge_pr = _make_pr(merged_base_sha, nested_merge_head, number=25)
+    bare_nested_merge = client.ensure_pr_repo(
+        nested_merge_pr, dest_dir=dest_nested_merge
+    )
+    assert merge_base(bare_nested_merge, merged_base_sha, nested_merge_head) == (
+        merged_base_sha
+    )
+    assert (bare_nested_merge / "shallow").is_file()
+    expected_nested_commits = run_git(
+        origin.path, "rev-list", nested_merge_head, f"^{merged_base_sha}"
+    ).stdout
+    actual_nested_commits = run_git(
+        bare_nested_merge, "rev-list", nested_merge_head, f"^{merged_base_sha}"
+    ).stdout
+    assert actual_nested_commits == expected_nested_commits
+
+    dest_since = tmp_path / "dest_since"
+    dest_since.mkdir()
+    bare_since = client.ensure_pr_repo(
+        recent_pr, dest_dir=dest_since, extra_revs=(main_shas[90],)
+    )
+    assert resolve_commit(bare_since, main_shas[90]) == main_shas[90]
+    assert merge_base(bare_since, base_sha, main_shas[90]) == main_shas[90]
+    assert merge_base(bare_since, main_shas[90], recent_head) == main_shas[90]
+
+    origin.git("config", "uploadpack.allowAnySHA1InWant", "false")
+    dest_fallback = tmp_path / "dest_fallback"
+    dest_fallback.mkdir()
+    fallback_pr = _make_pr(main_shas[100], old_head, number=22)
+    bare_fallback = client.ensure_pr_repo(fallback_pr, dest_dir=dest_fallback)
+    assert merge_base(bare_fallback, main_shas[100], old_head) == main_shas[90]
+    assert (bare_fallback / "shallow").is_file()
+    assert (
+        run_git(
+            bare_fallback, "cat-file", "-e", f"{ancient_sha}^{{commit}}", check=False
+        ).returncode
+        != 0
+    )

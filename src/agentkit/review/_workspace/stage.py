@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import errno
 import os
 import stat
@@ -20,7 +21,17 @@ if sys.platform != "win32":
 
 _SENTINEL = ".agentkit-review-stage-sentinel"
 _STAGE_PREFIX = "agentkit-review-run-"
+PR_REPO_STAGE_PREFIX = "agentkit-review-pr-repo-"
+PUSH_GATE_STAGE_PREFIX = "agentkit-review-push-gate-"
+_MANAGED_STAGE_PREFIXES: tuple[str, ...] = (
+    _STAGE_PREFIX,
+    PR_REPO_STAGE_PREFIX,
+    PUSH_GATE_STAGE_PREFIX,
+)
 _STAGE_ACQUIRE_ATTEMPTS = 5
+_ACTIVE_PROTECTED_DIRS: contextvars.ContextVar[frozenset[tuple[int, int]]] = (
+    contextvars.ContextVar("_ACTIVE_PROTECTED_DIRS", default=frozenset())
+)
 
 
 class StageBusy(KeyboardInterrupt):
@@ -201,10 +212,10 @@ def _reap_stale_stages(
     uid: int,
     protected_dirs: frozenset[tuple[int, int]] = frozenset(),
 ) -> None:
-    """Reclaim unlocked same-UID agentkit-review-run-* stages holding _SENTINEL."""
+    """Reclaim unlocked same-UID managed stages holding _SENTINEL."""
     with os.scandir(real_staging) as it:
         for entry in it:
-            if not entry.name.startswith(_STAGE_PREFIX):
+            if not entry.name.startswith(_MANAGED_STAGE_PREFIXES):
                 continue
             path = entry.path
             dir_fd = -1
@@ -233,13 +244,17 @@ def _reap_stale_stages(
 def open_stage(
     staging_dir: Path,
     *,
+    prefix: str = _STAGE_PREFIX,
     protected_dirs: frozenset[tuple[int, int]] = frozenset(),
 ) -> Generator[Path, None, None]:
-    """Acquire an flock-protected agentkit-review-run-* stage or raise ConfigError."""
+    """Acquire an flock-protected managed stage directory or raise ConfigError."""
+    if prefix not in _MANAGED_STAGE_PREFIXES:
+        raise ValueError(f"unsupported stage prefix: {prefix!r}")
     uid = os.geteuid()
     real_staging = Path(os.path.realpath(staging_dir))
+    effective_protected = _ACTIVE_PROTECTED_DIRS.get() | protected_dirs
     with contextlib.suppress(OSError):
-        _reap_stale_stages(real_staging, uid, protected_dirs)
+        _reap_stale_stages(real_staging, uid, effective_protected)
 
     fd = -1
     busy = False
@@ -254,7 +269,7 @@ def open_stage(
 
     try:
         for _ in range(_STAGE_ACQUIRE_ATTEMPTS):
-            stage = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=real_staging))
+            stage = Path(tempfile.mkdtemp(prefix=prefix, dir=real_staging))
             try:
                 fd = os.open(stage, _DIR_FLAGS)
                 st = os.fstat(fd)
@@ -293,12 +308,14 @@ def open_stage(
                 f"cannot lock a stage in staging_dir {real_staging}: "
                 f"{_STAGE_ACQUIRE_ATTEMPTS} attempts lost a race"
             )
+        token = _ACTIVE_PROTECTED_DIRS.set(effective_protected)
         try:
             yield stage
         except StageBusy:
             busy = True
             raise
         finally:
+            _ACTIVE_PROTECTED_DIRS.reset(token)
             if not busy:
                 with contextlib.suppress(OSError):
                     remove_stage(stage, fd)

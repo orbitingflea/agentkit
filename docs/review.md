@@ -40,6 +40,12 @@ sources:
   - id: filing
     resource: "../src/agentkit/review/_pr/issues.py"
     title: "Filing of PR findings"
+  - id: stage
+    resource: "../src/agentkit/review/_workspace/stage.py"
+    title: "Locked staging directories and stale stage reaping"
+  - id: pr-github
+    resource: "../src/agentkit/review/_pr/github.py"
+    title: "GitHub PR metadata and shallow repository fetch"
 generated:
   by: claude-code/claude-opus-5-6
   at: 2026-12-31T19:02:11+00:00
@@ -126,7 +132,7 @@ classifier = "agy"
 # min_classifiers = 1 # optional, defaults to all classifiers
 ```
 
-`limits.staging_dir` is required and has no default. Input snapshots and the temporary repositories of `agentkit review pr` and the push gate go there. Put it on the same filesystem as your repositories so that snapshots can share Git history through reflinks instead of copying it.
+`limits.staging_dir` is required and has no default. Input snapshots and the temporary repositories of `agentkit review pr` and the push gate all use locked staging folders there, so any abandoned sentinel-marked folder left behind by a killed process is removed on the next run.[^stage] Put it on the same filesystem as your repositories so that snapshots can share Git history through reflinks instead of copying it.
 
 `limits.memory_limit_mb` is the memory cap of each runner in MiB. `0` turns the cap off. The default is 1024, with which built-in runners also need `memrun` on `PATH` and a running `memgated` ([requirements](agent.md#headless-launcher-python)).[^host][^proc]
 
@@ -196,7 +202,7 @@ When `code-review` or `pr` returns `status == "ok"`, the JSON output includes a 
 
 ## Pull requests
 
-`agentkit review pr <URL>` reviews a GitHub pull request, which can be open, merged or closed. It only reads from GitHub. Pass `--since REV` to review only the commits after `REV`.
+`agentkit review pr <URL>` reviews a GitHub pull request, which can be open, merged or closed. It only reads from GitHub. Pass `--since REV` to review only the commits after `REV`. When a matching local checkout has the pull request's history, it is reused directly; when a matching full checkout lacks the pull request's commits, it borrows that checkout's history and fetches the missing commits; otherwise it fetches a shallow slice from GitHub and deepens it only as needed to reach the merge-base and reviewed commits.[^pr-github]
 
 If the pull request was merged before the review started and the review is complete, each finding is filed in the [issue tracker](issue.md) with its verdict as the label, and its output entry names the `issue`. Known secrets are masked first. Nothing is filed when the `issue` module is disabled, or for a pull request that is open or was closed without a merge; in those cases the findings are only in the output. To file what is left once the pull request is merged, name the saved review and its findings by the `run_id` and `id` in that output:[^filing]
 
@@ -355,3 +361,5 @@ Custom runners are not affected.
 [^git-windows]: Git wrapper for Windows
 [^release-asset]: Large release asset inspection
 [^filing]: Filing of PR findings
+[^stage]: Locked staging directories and stale stage reaping
+[^pr-github]: GitHub PR metadata and shallow repository fetch

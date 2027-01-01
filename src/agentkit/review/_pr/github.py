@@ -32,6 +32,8 @@ _PR_URL_RE = re.compile(
 )
 _PR_SLUG_RE = re.compile(r"^([^/\s#]+)/([^/\s#]+)#(\d+)$")
 _PR_NUM_RE = re.compile(r"^#?(\d+)$")
+_INITIAL_FETCH_DEPTH = 32
+_DEEPEN_STEPS: tuple[int, ...] = (32, 64, 128, 256, 512)
 
 
 def parse_pr_ref(raw: str, *, default_repo_slug: str | None = None) -> PrRef:
@@ -128,16 +130,136 @@ def _has_commits(repo_dir: Path, revs: tuple[str, ...]) -> bool:
     return True
 
 
-def _has_pr_history(
-    repo_dir: Path, pr: PrMetadata, extra_revs: tuple[str, ...]
-) -> bool:
-    if not _has_commits(repo_dir, (pr.base_sha, pr.head_sha, *extra_revs)):
+def _is_shallow_repo(repo_dir: Path, shallow_file: Path | None = None) -> bool:
+    shallow_path = shallow_file if shallow_file is not None else repo_dir / "shallow"
+    return shallow_path.is_file() and bool(
+        shallow_path.read_text(encoding="ascii").strip()
+    )
+
+
+def _range_hits_boundary(repo_dir: Path, tip: str, stop: str) -> bool:
+    if tip == stop:
         return False
+    proc = run_git(
+        repo_dir,
+        "rev-list",
+        "--max-parents=0",
+        "-n",
+        "1",
+        tip,
+        f"^{stop}",
+        check=False,
+    )
+    return proc.returncode != 0 or bool(proc.stdout.strip())
+
+
+def _has_complete_diff(
+    repo_dir: Path, base_oid: str, head_oid: str, *, shallow: bool
+) -> bool:
     try:
-        merge_base(repo_dir, pr.base_sha, pr.head_sha)
+        merge_base(repo_dir, base_oid, head_oid)
     except InputError:
         return False
+    if not shallow:
+        return True
+    proc = run_git(
+        repo_dir, "rev-list", "--parents", head_oid, f"^{base_oid}", check=False
+    )
+    if proc.returncode != 0:
+        return False
+    in_range: set[str] = set()
+    parents: set[str] = set()
+    for line in proc.stdout.decode("ascii").splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            return False
+        in_range.add(parts[0])
+        parents.update(parts[1:])
+    return all(
+        boundary == base_oid or not _range_hits_boundary(repo_dir, base_oid, boundary)
+        for boundary in parents - in_range
+    )
+
+
+def _has_pr_history(
+    repo_dir: Path,
+    pr: PrMetadata,
+    extra_revs: tuple[str, ...],
+    *,
+    shallow_file: Path | None = None,
+) -> bool:
+    try:
+        base_oid = resolve_commit(repo_dir, pr.base_sha)
+        head_oid = resolve_commit(repo_dir, pr.head_sha)
+        extra_oids = tuple(resolve_commit(repo_dir, rev) for rev in extra_revs)
+    except InputError:
+        return False
+    is_shallow = _is_shallow_repo(repo_dir, shallow_file)
+    if not _has_complete_diff(repo_dir, base_oid, head_oid, shallow=is_shallow):
+        return False
+    if is_shallow:
+        for extra_oid in extra_oids:
+            if not _has_complete_diff(
+                repo_dir, base_oid, extra_oid, shallow=True
+            ) or not _has_complete_diff(repo_dir, extra_oid, head_oid, shallow=True):
+                return False
     return True
+
+
+def _bare_has_refs(bare: Path) -> bool:
+    proc = run_git(bare, "for-each-ref", "--count=1", check=False)
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
+def _fetch_remote_targets(
+    bare: Path,
+    remote_url: str,
+    targets: list[str],
+    pr: PrMetadata,
+    extra_revs: tuple[str, ...],
+    *,
+    shallow: bool,
+) -> tuple[subprocess.CompletedProcess[bytes], bool]:
+    if not shallow:
+        proc = _run_remote_git(bare, "fetch", "--no-tags", "--", remote_url, *targets)
+        return proc, proc.returncode == 0 and _has_pr_history(bare, pr, extra_revs)
+    proc = _run_remote_git(
+        bare,
+        "fetch",
+        "--no-tags",
+        f"--depth={_INITIAL_FETCH_DEPTH}",
+        "--",
+        remote_url,
+        *targets,
+    )
+    if proc.returncode != 0:
+        return proc, False
+    if _has_pr_history(bare, pr, extra_revs):
+        return proc, True
+    for step in _DEEPEN_STEPS:
+        if not (bare / "shallow").is_file():
+            return proc, False
+        proc = _run_remote_git(
+            bare,
+            "fetch",
+            "--no-tags",
+            f"--deepen={step}",
+            "--",
+            remote_url,
+            *targets,
+        )
+        if proc.returncode != 0:
+            return proc, False
+        if _has_pr_history(bare, pr, extra_revs):
+            return proc, True
+    if (bare / "shallow").is_file():
+        proc = _run_remote_git(
+            bare, "fetch", "--no-tags", "--unshallow", "--", remote_url, *targets
+        )
+        if proc.returncode != 0:
+            return proc, False
+        return proc, _has_pr_history(bare, pr, extra_revs)
+    return proc, False
 
 
 def _validate_fetch_rev(rev: str, label: str) -> str:
@@ -258,7 +380,7 @@ class GhCliGitHubClient:
         matching_local: RepoInfo | None = None
         if local_repo is not None:
             info = discover_repo(local_repo)
-            if _has_pr_history(info.git_dir, pr, extra_revs):
+            if _has_pr_history(info.git_dir, pr, extra_revs, shallow_file=info.shallow):
                 return local_repo
             if infer_github_repo_slug(info.git_dir) == pr.repo_slug:
                 matching_local = info
@@ -302,21 +424,28 @@ class GhCliGitHubClient:
                 return bare
 
         extra_specs = _resolve_remote_refspecs(bare, remote_url, extra_revs)
-        fetch_targets: list[str] = [pr.base_sha, pr.head_sha, *extra_specs]
-        proc = _run_remote_git(
-            bare, "fetch", "--no-tags", "--", remote_url, *fetch_targets
+        fetch_targets: list[str] = list(
+            dict.fromkeys((pr.base_sha, pr.head_sha, *extra_specs))
         )
-        if proc.returncode != 0 or not _has_pr_history(bare, pr, extra_revs):
+        use_shallow = (
+            matching_local is None
+            or matching_local.shallow is not None
+            or not _bare_has_refs(bare)
+        )
+        proc, has_history = _fetch_remote_targets(
+            bare, remote_url, fetch_targets, pr, extra_revs, shallow=use_shallow
+        )
+        if not has_history:
             fallback_refs = [f"refs/pull/{pr.number}/head"]
             if pr.base_ref:
                 fallback_refs.append(
                     f"+refs/heads/{pr.base_ref}:refs/heads/{pr.base_ref}"
                 )
             fallback_refs.extend(s for s in extra_specs if s not in fallback_refs)
-            proc2 = _run_remote_git(
-                bare, "fetch", "--no-tags", "--", remote_url, *fallback_refs
+            proc2, has_history2 = _fetch_remote_targets(
+                bare, remote_url, fallback_refs, pr, extra_revs, shallow=use_shallow
             )
-            if not _has_pr_history(bare, pr, extra_revs):
+            if not has_history2:
                 detail = (
                     proc2.stderr.decode("utf-8", "replace").strip()
                     or proc.stderr.decode("utf-8", "replace").strip()

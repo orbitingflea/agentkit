@@ -226,6 +226,64 @@ def test_stale_stage_cleanup_never_follows_a_link(tmp_path: Path) -> None:
         assert (other / "a.txt").exists()
 
 
+def test_windows_reaps_pr_repo_and_push_gate_stages(tmp_path: Path) -> None:
+    staging, other = tmp_path / "staging", tmp_path / "other"
+    staging.mkdir()
+    other.mkdir()
+    for name in (_SENTINEL, "keep.txt"):
+        (other / name).touch()
+    pr_stale = staging / "agentkit-review-pr-repo-old"
+    pg_stale = staging / "agentkit-review-push-gate-old"
+    for stage in (pr_stale, pg_stale):
+        sub = stage / "repo" / "pack"
+        sub.mkdir(parents=True)
+        (stage / _SENTINEL).touch()
+        pack = sub / "p.pack"
+        pack.write_text("x", encoding="utf-8")
+        pack.chmod(0o400)
+        sub.chmod(0o500)
+    unmanaged = staging / "agentkit-review-pr-repo-unmanaged"
+    unmanaged.mkdir()
+    (unmanaged / "keep.txt").write_text("keep", encoding="utf-8")
+    link_directory(other, staging / "agentkit-review-push-gate-link")
+
+    with open_stage(staging):
+        assert not pr_stale.exists()
+        assert not pg_stale.exists()
+        assert (unmanaged / "keep.txt").exists()
+        assert (other / "keep.txt").exists()
+
+    for prefix in ("agentkit-review-pr-repo-", "agentkit-review-push-gate-"):
+        with open_stage(staging, prefix=prefix) as stage:
+            assert stage.name.startswith(prefix)
+            assert (stage / _SENTINEL).is_file()
+        assert not stage.exists()
+
+    protected_stage = staging / "agentkit-review-pr-repo-protected"
+    protected_stage.mkdir()
+    (protected_stage / _SENTINEL).touch()
+    (protected_stage / "keep.txt").write_text("keep", encoding="utf-8")
+    with (
+        open_stage(
+            staging,
+            prefix="agentkit-review-push-gate-",
+            protected_dirs=frozenset(
+                {(protected_stage.stat().st_dev, protected_stage.stat().st_ino)}
+            ),
+        ),
+        open_stage(staging),
+    ):
+        assert (protected_stage / "keep.txt").exists()
+    with open_stage(staging):
+        assert not protected_stage.exists()
+
+    with (
+        pytest.raises(ValueError, match="unsupported stage prefix"),
+        open_stage(staging, prefix="unrelated-"),
+    ):
+        pass
+
+
 def test_gitleaks_paths_are_plain_files_on_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

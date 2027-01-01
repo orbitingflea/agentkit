@@ -766,3 +766,79 @@ def test_open_stage_rewinds_reused_dir_fd_before_cleanup(
             os.chmod(code, 0o555)
         assert not stage.exists()
         assert list(staging.iterdir()) == []
+
+
+def test_reaps_abandoned_pr_repo_and_push_gate_stages(tmp_path: Path) -> None:
+    staging = _make_dir(tmp_path, "staging")
+    pr_stale = _make_stage(
+        staging,
+        "agentkit-review-pr-repo-stale",
+        files={"pr-repo.git/objects/pack/p.pack": "pack\n"},
+    )
+    pg_stale = _make_stage(
+        staging,
+        "agentkit-review-push-gate-stale",
+        files={"published.git/HEAD": "ref: refs/heads/main\n"},
+    )
+    pr_unsentinel = _make_stage(
+        staging,
+        "agentkit-review-pr-repo-unmanaged",
+        sentinel=None,
+        files={"keep.txt": "keep\n"},
+    )
+    pg_unsentinel = _make_stage(
+        staging,
+        "agentkit-review-push-gate-unmanaged",
+        sentinel=None,
+        files={"keep.txt": "keep\n"},
+    )
+    os.chmod(pr_stale / "pr-repo.git" / "objects" / "pack" / "p.pack", 0o444)
+    os.chmod(pr_stale / "pr-repo.git" / "objects" / "pack", 0o500)
+
+    with _check_fds(), stage_mod.open_stage(staging):
+        assert not pr_stale.exists()
+        assert not pg_stale.exists()
+        assert _text(pr_unsentinel / "keep.txt") == "keep\n"
+        assert _text(pg_unsentinel / "keep.txt") == "keep\n"
+
+    child_code = (
+        "import sys; from pathlib import Path\n"
+        "from agentkit.review._workspace.stage import open_stage\n"
+        "stg, pfx = Path(sys.argv[1]), sys.argv[2]\n"
+        "with open_stage(stg, prefix=pfx) as s:\n"
+        "    (s / 'data.bin').write_text('x\\n', encoding='utf-8')\n"
+        "    print(s, flush=True); sys.stdin.read()\n"
+    )
+    for prefix in (stage_mod.PR_REPO_STAGE_PREFIX, stage_mod.PUSH_GATE_STAGE_PREFIX):
+        with _spawn_stage_child(child_code, staging, prefix) as (proc, abandoned):
+            assert abandoned.name.startswith(prefix)
+            with stage_mod.open_stage(staging) as active:
+                assert active != abandoned and abandoned.is_dir()
+            proc.send_signal(signal.SIGKILL)
+            proc.wait(timeout=5)
+        assert abandoned.is_dir()
+        with stage_mod.open_stage(staging):
+            assert not abandoned.exists()
+
+    protected_stage = _make_stage(
+        staging,
+        "agentkit-review-pr-repo-protected",
+        files={"keep.txt": "keep\n"},
+    )
+    with (
+        stage_mod.open_stage(
+            staging,
+            prefix=stage_mod.PUSH_GATE_STAGE_PREFIX,
+            protected_dirs=stage_mod._ancestor_dir_ids([protected_stage / "keep.txt"]),
+        ),
+        stage_mod.open_stage(staging),
+    ):
+        assert _text(protected_stage / "keep.txt") == "keep\n"
+    with stage_mod.open_stage(staging):
+        assert not protected_stage.exists()
+
+    with (
+        pytest.raises(ValueError, match="unsupported stage prefix"),
+        stage_mod.open_stage(staging, prefix="unrelated-"),
+    ):
+        pass

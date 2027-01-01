@@ -805,3 +805,89 @@ def test_push_gate_prints_why_staging_dir_is_unusable(
     )
     assert rc == 1
     assert "git push blocked" in err.getvalue() and staging in err.getvalue()
+
+
+def test_push_gate_locks_and_reaps_staging_dir(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    import sys
+
+    from agentkit.agent import try_lock_file
+    from agentkit.review._workspace.stage import _SENTINEL
+
+    _, work = init_pair(tmp_path)
+    _dated_commit(work, "a.txt", "a\n", "a", 1700000000)
+
+    staging = tmp_path / "staging"
+    stale_pg = staging / "agentkit-review-push-gate-stale"
+    stale_pg.mkdir(parents=True)
+    (stale_pg / _SENTINEL).write_text("", encoding="ascii")
+    (stale_pg / "leftover.txt").write_text("old\n", encoding="utf-8")
+
+    observed: dict[str, bool] = {}
+
+    def _is_stage_locked(stage_dir: Path) -> bool:
+        if sys.platform == "win32":
+            lock_fd = try_lock_file(stage_dir / _SENTINEL)
+            if lock_fd is None:
+                return True
+            os.close(lock_fd)
+            return False
+        import fcntl
+
+        from agentkit.review._workspace.stage import _DIR_FLAGS
+
+        fd = os.open(stage_dir, _DIR_FLAGS)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return False
+            except BlockingIOError:
+                return True
+        finally:
+            os.close(fd)
+
+    def _runner(_req: SeatRequest) -> SeatResult:
+        dirs = list(staging.glob("agentkit-review-push-gate-*"))
+        observed["reaped_stale"] = not stale_pg.exists()
+        observed["one_stage"] = len(dirs) == 1
+        if dirs:
+            stage = dirs[0]
+            observed["has_sentinel"] = (stage / _SENTINEL).is_file()
+            observed["locked"] = _is_stage_locked(stage)
+        return SeatResult(reply='{"choice": "clean", "reason": "ok"}')
+
+    host_toml = host_config_writer.privacy(
+        limits={"staging_dir": staging},
+        runs_database=tmp_path / "runs.sqlite",
+        extra_toml=GATE_ALL_REMOTES,
+    )
+    err = io.StringIO()
+    rc = run_git_push_gate(
+        ["-C", str(work), "push", "origin", "main"],
+        host_config=host_toml,
+        runner_override={"fake": _runner},
+        stderr=err,
+    )
+    assert rc == 0, err.getvalue()
+    assert observed == {
+        "reaped_stale": True,
+        "one_stage": True,
+        "has_sentinel": True,
+        "locked": True,
+    }
+    assert list(staging.iterdir()) == []
+
+    nested_stage = staging / "agentkit-review-pr-repo-held"
+    nested_stage.mkdir(parents=True)
+    (nested_stage / _SENTINEL).write_text("", encoding="ascii")
+    _, nested_work = init_pair(nested_stage)
+    _dated_commit(nested_work, "b.txt", "b\n", "b", 1700000001)
+    rc2 = run_git_push_gate(
+        ["-C", str(nested_work), "push", "origin", "main"],
+        host_config=host_toml,
+        runner_override={"fake": _runner},
+        stderr=io.StringIO(),
+    )
+    assert rc2 == 0
+    assert (nested_work / "b.txt").is_file()
