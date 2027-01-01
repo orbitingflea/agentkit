@@ -142,18 +142,20 @@ def encode_m4a_from_wav(wav_bytes: bytes) -> bytes | None:
 
 
 def ingest_clip(ingest: Callable[..., _T], clip: AudioClip) -> _T:
-    """Pass `clip` to `ingest` as a message with its compressed M4A or fallback WAV recording."""
+    """Pass `clip` to `ingest` as a message with a recording that T3 Code knows is speech."""
     text = format_voice_message(clip)
     if not clip.wav_bytes:
         return ingest(text, blocks_post=False)
+    recording = f"recording-{time.time_ns() // 1_000_000}"
     m4a_bytes = encode_m4a_from_wav(clip.wav_bytes)
-    payload, ext = (
-        (m4a_bytes, "m4a") if m4a_bytes is not None else (clip.wav_bytes, "wav")
+    name, payload = (
+        (f"{recording}-{round(clip.duration_s * 1000)}ms.m4a", m4a_bytes)
+        if m4a_bytes is not None
+        else (f"{recording}.wav", clip.wav_bytes)
     )
     with tempfile.TemporaryFile() as fp:
         fp.write(payload)
         fp.seek(0)
-        name = f"{clip.utterance_id}-{clip.chunk_index}.{ext}"
         return ingest(text, blocks_post=False, files=[(name, fp)])
 
 
