@@ -234,3 +234,43 @@ fn an_unusable_public_session_record_never_falls_back_to_the_inherited_thread() 
 
     fs::remove_dir_all(&base).unwrap();
 }
+
+#[test]
+fn only_the_fast_voice_agents_threads_count_as_automated() {
+    let paths = runner_paths(Some("/srv/test"));
+    let env = HashMap::from([("T3CODE_BASE_DIR".to_owned(), "/srv/t3".to_owned())]);
+    for (agent, argv) in [
+        (Agent::Codex, vec!["codex", "app-server"]),
+        (
+            Agent::Claude,
+            vec!["claude", "--input-format", "stream-json"],
+        ),
+        (Agent::Agy, vec!["agy", "acp"]),
+    ] {
+        for (thread_id, automated) in [
+            ("thread-1", false),
+            ("thread:delegated-task:9", false),
+            ("voice-fast:thread-1", true),
+            ("voice-fast:voice-fast-compaction:1", true),
+        ] {
+            let mut raw = JsonObject::new();
+            raw.insert(
+                "t3Session".into(),
+                json!({"v":1,"threadId":thread_id,"sessionId":"native","scheduledFresh":false}),
+            );
+            let launch = classify_launch(&LaunchFacts {
+                agent,
+                raw: &raw,
+                env: &env,
+                session_id: "native",
+                agent_argv: Some(argv.iter().map(|arg| arg.to_string()).collect()),
+                parent_argv: None,
+                t3_server_verified: true,
+                canonical_base_dir: Some("/srv/t3".into()),
+            });
+            assert_eq!(launch.t3_thread_id.as_deref(), Some(thread_id));
+            let mut context = LaunchContext::with_launch(agent, &raw, &paths, launch);
+            assert_eq!(context.automated("native"), automated, "{agent:?} {thread_id}");
+        }
+    }
+}

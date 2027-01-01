@@ -106,6 +106,18 @@ fn t3_supplies_the_shell_event_and_does_not_execute_the_command() {
 }
 
 #[test]
+fn rules_for_people_skip_the_fast_voice_agent() {
+    let sb = Sandbox::new();
+    let mut guard = shell("cat >/dev/null; echo blocked >&2; exit 2");
+    guard["automated"] = json!(false);
+    sb.user_rule("guard", guard);
+    let mut req = sb.request();
+    assert_eq!(sb.decision(&req)["decision"], "deny");
+    req["threadId"] = json!("voice-fast:thread-1");
+    assert_ne!(sb.decision(&req)["decision"], "deny");
+}
+
+#[test]
 fn the_memory_guard_inside_the_program_applies_to_t3() {
     let sb = Sandbox::new();
     let config = sb.home.join(".config/agentkit-memory");
