@@ -59,7 +59,7 @@ The command starts in the agent's working folder and gets one JSON object, a `Ho
 | `event`                  | all                                   | The event name from the table above.                                                       |
 | `agent`                  | all                                   | `claude`, `codex` or `agy`.                                                                |
 | `launch`                 | all                                   | How the agent was started. See [Launch](#launch).                                          |
-| `automated`              | all                                   | `true` when `AGENTKIT_AUTOMATED` is `"1"` (set by `agentkit`'s Python launcher); `false` otherwise. Independent of `headless-cli` vs `interactive-cli`; suppresses T3 thread claiming. |
+| `automated`              | all                                   | `true` when `AGENTKIT_AUTOMATED` is `"1"` (set by `agentkit`'s Python launcher; suppresses T3 thread claiming) or the session is T3's fast voice agent (its thread id starts with `voice-fast:`); `false` otherwise. Independent of `headless-cli` vs `interactive-cli`. |
 | `session_id`             | all                                   | The agent's id of the conversation.                                                        |
 | `t3_thread_id`           | all                                   | The T3 Code thread the agent works for. Only present when the runner found one.            |
 | `t3_base_dir`            | all                                   | The canonical T3 Code data directory for a T3 scheduled fresh-session run; omitted otherwise. |

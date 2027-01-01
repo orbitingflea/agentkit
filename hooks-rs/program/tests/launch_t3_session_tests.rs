@@ -270,7 +270,11 @@ fn only_the_fast_voice_agents_threads_count_as_automated() {
             });
             assert_eq!(launch.t3_thread_id.as_deref(), Some(thread_id));
             let mut context = LaunchContext::with_launch(agent, &raw, &paths, launch);
-            assert_eq!(context.automated("native"), automated, "{agent:?} {thread_id}");
+            assert_eq!(
+                context.automated("native"),
+                automated,
+                "{agent:?} {thread_id}"
+            );
         }
     }
 }

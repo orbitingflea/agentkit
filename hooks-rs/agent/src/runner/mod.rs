@@ -60,9 +60,11 @@ pub fn run_hooks_transaction(
             return Err("the hook input is not a JSON object".to_string());
         };
         let parsed = parse_native_event(agent, native_event, raw, &paths)?;
-        let automated = std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1");
-
         let mut launch_ctx = LaunchContext::new(agent, raw, &paths);
+        let automated = parsed
+            .events
+            .first()
+            .is_some_and(|event| launch_ctx.automated(&event.session_id));
 
         let is_session_start = parsed
             .events

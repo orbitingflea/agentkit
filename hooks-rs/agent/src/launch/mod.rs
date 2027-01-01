@@ -96,6 +96,16 @@ impl<'a> LaunchContext<'a> {
             .get_or_insert_with(|| detect_launch(self.agent, self.raw, session_id))
     }
 
+    /// Whether the session works unseen: a program launched it, or it is T3's fast voice agent.
+    pub fn automated(&mut self, session_id: &str) -> bool {
+        std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1")
+            || self
+                .launch(session_id)
+                .t3_thread_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with(VOICE_FAST_THREAD_PREFIX))
+    }
+
     pub fn allows_session_start_sweep(&mut self, session_id: &str) -> bool {
         let launch = self.launch(session_id);
         match launch.launch {
@@ -160,6 +170,7 @@ pub struct LaunchFacts<'a> {
 }
 
 const DELEGATED_THREAD_PREFIX: &str = "thread:delegated-task:";
+const VOICE_FAST_THREAD_PREFIX: &str = "voice-fast:";
 
 fn non_empty_value(v: Option<&Value>) -> bool {
     v.and_then(Value::as_str).is_some_and(|s| !s.is_empty())

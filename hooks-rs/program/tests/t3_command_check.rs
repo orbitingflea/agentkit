@@ -111,10 +111,11 @@ fn rules_for_people_skip_the_fast_voice_agent() {
     let mut guard = shell("cat >/dev/null; echo blocked >&2; exit 2");
     guard["automated"] = json!(false);
     sb.user_rule("guard", guard);
+    sb.user_rule("allow", shell("cat >/dev/null"));
     let mut req = sb.request();
     assert_eq!(sb.decision(&req)["decision"], "deny");
     req["threadId"] = json!("voice-fast:thread-1");
-    assert_ne!(sb.decision(&req)["decision"], "deny");
+    assert_eq!(sb.decision(&req)["decision"], "allow");
 }
 
 #[test]
