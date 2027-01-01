@@ -42,8 +42,11 @@ from agentkit.review._egress.git_push_commits import (
     prepare_ref_update,
     read_published_commits,
 )
-from agentkit.review._git import git_program
+from agentkit.review._git import discover_repo, git_program
 from agentkit.review._workflow.privacy import CHECK_ERRORS, execute_privacy_check
+from agentkit.review._workspace import PUSH_GATE_STAGE_PREFIX, open_stage
+from agentkit.review._workspace.inputs import repo_roots
+from agentkit.review._workspace.stage import _ancestor_dir_ids
 
 _ZERO_SHA_RE = re.compile(r"^0+$")
 _MAX_HOOK_PAYLOAD_BYTES = 16 * 1024 * 1024
@@ -211,11 +214,15 @@ def _check_invocation(
             check for check in host.push_gate.checks if not check.should_skip(repo_slug)
         ]
         checks: list[BranchCheck] = []
+        protected_paths = list(repo_roots(discover_repo(repo_path)))
+        if cwd is not None:
+            protected_paths.append(cwd)
         host.limits.staging_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix="agentkit-review-push-gate-", dir=host.limits.staging_dir
-        ) as td:
-            scratch_root = Path(td)
+        with open_stage(
+            host.limits.staging_dir,
+            prefix=PUSH_GATE_STAGE_PREFIX,
+            protected_dirs=_ancestor_dir_ids(protected_paths),
+        ) as scratch_root:
             published = read_published_commits(
                 repo_path,
                 remote_url=remote_url,

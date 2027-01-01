@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
@@ -10,6 +9,7 @@ from agentkit._issue_tracker import IssueTracker
 from agentkit.modules import enabled as enabled_modules
 from agentkit.review import (
     DEFAULT_PROJECT_FILE,
+    Attachment,
     AttachmentInput,
     ConfigError,
     GitTarget,
@@ -38,7 +38,9 @@ from agentkit.review._pr.issues import file_run_findings, format_issue_hint
 from agentkit.review._pr.models import PrReviewResult, scrub_pr_result
 from agentkit.review._runner import initial_scrubber
 from agentkit.review._workflow.run import execute_review, read_pr_review
+from agentkit.review._workspace import PR_REPO_STAGE_PREFIX, open_stage
 from agentkit.review._workspace.inputs import repo_roots
+from agentkit.review._workspace.stage import _ancestor_dir_ids
 
 
 def _infer_local_repo_and_slug(
@@ -115,20 +117,36 @@ def execute_pr_review(
         repo is None
         and local_info is not None
         and local_slug != initial_pr.repo_slug
-        and not _has_pr_history(local_info.git_dir, initial_pr, extra_revs)
+        and not _has_pr_history(
+            local_info.git_dir,
+            initial_pr,
+            extra_revs,
+            shallow_file=local_info.shallow,
+        )
     ):
         local_repo = None
         local_info = None
 
+    protected_paths: list[Path] = []
     if local_info is not None:
-        check_boundaries(host, None, repo_roots(local_info))
+        local_roots = repo_roots(local_info)
+        check_boundaries(host, None, local_roots)
+        protected_paths.extend(local_roots)
+    if config_file is not None:
+        protected_paths.append(config_file)
+    for raw in (attachments or {}).values():
+        src = raw.content if isinstance(raw, Attachment) else raw
+        if isinstance(src, Path):
+            protected_paths.append(src)
     host.limits.staging_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        prefix="agentkit-review-pr-repo-", dir=host.limits.staging_dir
+    with open_stage(
+        host.limits.staging_dir,
+        prefix=PR_REPO_STAGE_PREFIX,
+        protected_dirs=_ancestor_dir_ids(protected_paths),
     ) as tmp_dir:
         repo_path = gh.ensure_pr_repo(
             initial_pr,
-            dest_dir=Path(tmp_dir),
+            dest_dir=tmp_dir,
             local_repo=local_repo,
             extra_revs=extra_revs,
         )

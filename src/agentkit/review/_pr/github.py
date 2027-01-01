@@ -32,6 +32,8 @@ _PR_URL_RE = re.compile(
 )
 _PR_SLUG_RE = re.compile(r"^([^/\s#]+)/([^/\s#]+)#(\d+)$")
 _PR_NUM_RE = re.compile(r"^#?(\d+)$")
+_INITIAL_FETCH_DEPTH = 32
+_DEEPEN_STEPS: tuple[int, ...] = (32, 64, 128, 256, 512)
 
 
 def parse_pr_ref(raw: str, *, default_repo_slug: str | None = None) -> PrRef:
@@ -128,16 +130,111 @@ def _has_commits(repo_dir: Path, revs: tuple[str, ...]) -> bool:
     return True
 
 
-def _has_pr_history(
-    repo_dir: Path, pr: PrMetadata, extra_revs: tuple[str, ...]
+def _range_hits_shallow(
+    repo_dir: Path, tip: str, stop: str, shallow_commits: frozenset[str]
 ) -> bool:
-    if not _has_commits(repo_dir, (pr.base_sha, pr.head_sha, *extra_revs)):
+    if tip == stop:
         return False
+    proc = run_git(repo_dir, "rev-list", tip, f"^{stop}", check=False)
+    if proc.returncode != 0:
+        return True
+    return not shallow_commits.isdisjoint(proc.stdout.decode("ascii").split())
+
+
+def _has_complete_merge_base(
+    repo_dir: Path, left: str, right: str, shallow_commits: frozenset[str]
+) -> bool:
     try:
-        merge_base(repo_dir, pr.base_sha, pr.head_sha)
+        mb = merge_base(repo_dir, left, right)
     except InputError:
         return False
+    return not (
+        shallow_commits
+        and (
+            _range_hits_shallow(repo_dir, left, mb, shallow_commits)
+            or _range_hits_shallow(repo_dir, right, mb, shallow_commits)
+        )
+    )
+
+
+def _has_pr_history(
+    repo_dir: Path,
+    pr: PrMetadata,
+    extra_revs: tuple[str, ...],
+    *,
+    shallow_file: Path | None = None,
+) -> bool:
+    try:
+        base_oid = resolve_commit(repo_dir, pr.base_sha)
+        head_oid = resolve_commit(repo_dir, pr.head_sha)
+        extra_oids = tuple(resolve_commit(repo_dir, rev) for rev in extra_revs)
+    except InputError:
+        return False
+    shallow_path = shallow_file if shallow_file is not None else repo_dir / "shallow"
+    shallow_commits = (
+        frozenset(shallow_path.read_text(encoding="ascii").split())
+        if shallow_path.is_file()
+        else frozenset()
+    )
+    if not _has_complete_merge_base(repo_dir, base_oid, head_oid, shallow_commits):
+        return False
+    if shallow_commits:
+        for extra_oid in extra_oids:
+            if not _has_complete_merge_base(
+                repo_dir, base_oid, extra_oid, shallow_commits
+            ) or not _has_complete_merge_base(
+                repo_dir, extra_oid, head_oid, shallow_commits
+            ):
+                return False
     return True
+
+
+def _bare_has_refs(bare: Path) -> bool:
+    proc = run_git(bare, "for-each-ref", "--count=1", check=False)
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
+def _fetch_remote_targets(
+    bare: Path,
+    remote_url: str,
+    targets: list[str],
+    pr: PrMetadata,
+    extra_revs: tuple[str, ...],
+    *,
+    shallow: bool,
+) -> subprocess.CompletedProcess[bytes]:
+    if not shallow:
+        return _run_remote_git(bare, "fetch", "--no-tags", "--", remote_url, *targets)
+    proc = _run_remote_git(
+        bare,
+        "fetch",
+        "--no-tags",
+        f"--depth={_INITIAL_FETCH_DEPTH}",
+        "--",
+        remote_url,
+        *targets,
+    )
+    if proc.returncode != 0 or _has_pr_history(bare, pr, extra_revs):
+        return proc
+    for step in _DEEPEN_STEPS:
+        if not (bare / "shallow").is_file():
+            return proc
+        proc = _run_remote_git(
+            bare,
+            "fetch",
+            "--no-tags",
+            f"--deepen={step}",
+            "--",
+            remote_url,
+            *targets,
+        )
+        if proc.returncode != 0 or _has_pr_history(bare, pr, extra_revs):
+            return proc
+    if (bare / "shallow").is_file():
+        proc = _run_remote_git(
+            bare, "fetch", "--no-tags", "--unshallow", "--", remote_url, *targets
+        )
+    return proc
 
 
 def _validate_fetch_rev(rev: str, label: str) -> str:
@@ -258,7 +355,7 @@ class GhCliGitHubClient:
         matching_local: RepoInfo | None = None
         if local_repo is not None:
             info = discover_repo(local_repo)
-            if _has_pr_history(info.git_dir, pr, extra_revs):
+            if _has_pr_history(info.git_dir, pr, extra_revs, shallow_file=info.shallow):
                 return local_repo
             if infer_github_repo_slug(info.git_dir) == pr.repo_slug:
                 matching_local = info
@@ -302,9 +399,16 @@ class GhCliGitHubClient:
                 return bare
 
         extra_specs = _resolve_remote_refspecs(bare, remote_url, extra_revs)
-        fetch_targets: list[str] = [pr.base_sha, pr.head_sha, *extra_specs]
-        proc = _run_remote_git(
-            bare, "fetch", "--no-tags", "--", remote_url, *fetch_targets
+        fetch_targets: list[str] = list(
+            dict.fromkeys((pr.base_sha, pr.head_sha, *extra_specs))
+        )
+        use_shallow = (
+            matching_local is None
+            or matching_local.shallow is not None
+            or not _bare_has_refs(bare)
+        )
+        proc = _fetch_remote_targets(
+            bare, remote_url, fetch_targets, pr, extra_revs, shallow=use_shallow
         )
         if proc.returncode != 0 or not _has_pr_history(bare, pr, extra_revs):
             fallback_refs = [f"refs/pull/{pr.number}/head"]
@@ -313,8 +417,8 @@ class GhCliGitHubClient:
                     f"+refs/heads/{pr.base_ref}:refs/heads/{pr.base_ref}"
                 )
             fallback_refs.extend(s for s in extra_specs if s not in fallback_refs)
-            proc2 = _run_remote_git(
-                bare, "fetch", "--no-tags", "--", remote_url, *fallback_refs
+            proc2 = _fetch_remote_targets(
+                bare, remote_url, fallback_refs, pr, extra_revs, shallow=use_shallow
             )
             if not _has_pr_history(bare, pr, extra_revs):
                 detail = (

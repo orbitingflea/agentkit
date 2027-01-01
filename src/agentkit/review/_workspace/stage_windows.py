@@ -12,7 +12,12 @@ from pathlib import Path
 
 from agentkit.agent import remove_lock_file, try_lock_file
 from agentkit.review import ConfigError, InputError
-from agentkit.review._workspace.stage import _SENTINEL, _STAGE_PREFIX, StageBusy
+from agentkit.review._workspace.stage import (
+    _MANAGED_STAGE_PREFIXES,
+    _SENTINEL,
+    _STAGE_PREFIX,
+    StageBusy,
+)
 from agentkit.review._workspace.tree import is_junction, walk_tree
 
 
@@ -51,7 +56,9 @@ def _empty_stage(stage: Path, sentinel: Path) -> bool:
 def _reap_stale_stages(
     staging: Path, protected_dirs: frozenset[tuple[int, int]]
 ) -> None:
-    for stage in staging.glob(f"{_STAGE_PREFIX}*"):
+    for stage in staging.iterdir():
+        if not stage.name.startswith(_MANAGED_STAGE_PREFIXES):
+            continue
         with contextlib.suppress(OSError, InputError):
             st = stage.lstat()
             if not stat.S_ISDIR(st.st_mode) or is_junction(st):
@@ -68,14 +75,17 @@ def _reap_stale_stages(
 def open_stage(
     staging_dir: Path,
     *,
+    prefix: str = _STAGE_PREFIX,
     protected_dirs: frozenset[tuple[int, int]] = frozenset(),
 ) -> Generator[Path, None, None]:
-    """Create a locked agentkit-review-run-* stage, and delete it afterwards."""
+    """Create a locked managed stage directory, and delete it afterwards."""
+    if prefix not in _MANAGED_STAGE_PREFIXES:
+        raise ValueError(f"unsupported stage prefix: {prefix!r}")
     staging = Path(os.path.realpath(staging_dir))
     with contextlib.suppress(OSError):
         _reap_stale_stages(staging, protected_dirs)
     try:
-        stage = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=staging))
+        stage = Path(tempfile.mkdtemp(prefix=prefix, dir=staging))
     except OSError as exc:
         raise ConfigError(f"cannot create a stage in {staging}: {exc}") from exc
     fd = try_lock_file(stage / _SENTINEL)
