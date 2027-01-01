@@ -4,7 +4,9 @@ use crate::inbox::{
     inbox_root, inbox_target_has_work, sync_inbox, InboxCallTarget, InboxClaim, InboxDelivery,
     InboxFacts, InboxItem, InboxTargetInput,
 };
-use crate::launch::{is_native_subagent, t3_session, InboxRoute, LaunchContext, T3Identity};
+use crate::launch::{
+    is_native_subagent, launched_by_program, t3_session, InboxRoute, LaunchContext, T3Identity,
+};
 use crate::shapes::{
     log_error, log_record, or_logged, state_folder_exists, utf16_len, Agent, AgentLaunch, Decision,
     HookEventName, HookReply, JsonObject, RunnerPaths,
@@ -152,7 +154,6 @@ pub(super) fn answer_inbox(
             T3Identity::Session(s) if !s.scheduled_fresh => Some(s.thread_id.as_str()),
             _ => None,
         };
-        let automated = std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1");
         if !answer_inbox_needs_launch_detection(
             agent,
             inbox,
@@ -160,7 +161,7 @@ pub(super) fn answer_inbox(
             slot_kind,
             Some(base_dir),
             thread_id,
-            automated,
+            launched_by_program(),
             paths,
             &record,
         ) {

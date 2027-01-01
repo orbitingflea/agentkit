@@ -40,6 +40,16 @@ impl Launch {
         }
         None
     }
+
+    pub fn is_fast_voice_agent(&self) -> bool {
+        self.t3_thread_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with(VOICE_FAST_THREAD_PREFIX))
+    }
+}
+
+pub(crate) fn launched_by_program() -> bool {
+    std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,12 +108,7 @@ impl<'a> LaunchContext<'a> {
 
     /// Whether the session works unseen: a program launched it, or it is T3's fast voice agent.
     pub fn automated(&mut self, session_id: &str) -> bool {
-        std::env::var("AGENTKIT_AUTOMATED").as_deref() == Ok("1")
-            || self
-                .launch(session_id)
-                .t3_thread_id
-                .as_deref()
-                .is_some_and(|id| id.starts_with(VOICE_FAST_THREAD_PREFIX))
+        launched_by_program() || self.launch(session_id).is_fast_voice_agent()
     }
 
     pub fn allows_session_start_sweep(&mut self, session_id: &str) -> bool {
@@ -111,7 +116,7 @@ impl<'a> LaunchContext<'a> {
         match launch.launch {
             AgentLaunch::Subagent => false,
             AgentLaunch::T3Thread | AgentLaunch::T3Delegate => {
-                launch.scheduled_fresh == Some(false)
+                launch.scheduled_fresh == Some(false) && !launch.is_fast_voice_agent()
             }
             _ => true,
         }
