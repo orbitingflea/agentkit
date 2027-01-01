@@ -9,11 +9,26 @@ from pathlib import Path
 from typing import Any, cast
 
 from agentkit.chat._fsio import append_line, read_lines
-from agentkit.chat._types import LogEntry, Message, MessageRole, ThreadLog
+from agentkit.chat._types import (
+    LogEntry,
+    Message,
+    MessageMarks,
+    MessageRole,
+    ThreadLog,
+)
+from agentkit.chat._voice_part import VoicePart
 
 _ADD_FIELDS = frozenset({"op", "id", "role", "text", "ts", "ext_id"})
 _ADD_OPTIONAL_FIELDS = frozenset(
-    {"reply_to", "files", "author_id", "reply_hint", "addressed", "blocks_post"}
+    {
+        "reply_to",
+        "files",
+        "author_id",
+        "reply_hint",
+        "addressed",
+        "blocks_post",
+        "voice_part",
+    }
 )
 _EDIT_FIELDS = frozenset({"op", "id", "text"})
 _EDIT_OPTIONAL_FIELDS = frozenset({"ext_id"})
@@ -26,6 +41,17 @@ def is_file_names(value: object) -> bool:
     return isinstance(value, list) and all(
         isinstance(name, str) and name for name in value
     )
+
+
+def check_marks(marks: MessageMarks) -> None:
+    hint, part = marks.get("reply_hint"), marks.get("voice_part")
+    if not isinstance(hint, (str, type(None))):
+        raise TypeError("reply_hint must be a string or None")
+    if not isinstance(part, (VoicePart, type(None))):
+        raise TypeError("voice_part must be a VoicePart or None")
+    for name in ("addressed", "blocks_post"):
+        if not isinstance(marks.get(name, True), bool):
+            raise TypeError(f"{name} must be a bool")
 
 
 def encode_add(message: Message, ext_id: str = "") -> dict[str, Any]:
@@ -49,6 +75,8 @@ def encode_add(message: Message, ext_id: str = "") -> dict[str, Any]:
         record["addressed"] = False
     if not message.blocks_post:
         record["blocks_post"] = False
+    if message.voice_part is not None:
+        record["voice_part"] = message.voice_part.to_record()
     return record
 
 
@@ -92,6 +120,12 @@ def _fold_add(
         or not isinstance(blocks_post, bool)
     ):
         raise ValueError(f"Malformed add record at {path}:{line_no}")
+    try:
+        voice_part = (
+            VoicePart.from_record(raw["voice_part"]) if "voice_part" in raw else None
+        )
+    except ValueError as exc:
+        raise ValueError(f"Malformed add record at {path}:{line_no}") from exc
     role = raw["role"]
     if role not in ("user", "agent"):
         raise ValueError(f"Invalid message role {role!r} at {path}:{line_no}")
@@ -112,6 +146,7 @@ def _fold_add(
                 reply_hint=reply_hint,
                 addressed=addressed,
                 blocks_post=blocks_post,
+                voice_part=voice_part,
             ),
             deleted=False,
             ext_id=raw["ext_id"],

@@ -13,6 +13,7 @@ import pytest
 from support.audio import FAKE_M4A, fake_ffmpeg_m4a, has_ffmpeg_aac, tone
 
 from agentkit.chat._voice_connector import encode_m4a_from_wav, ingest_clip
+from agentkit.chat._voice_part import VoicePart
 from agentkit.chat._voice_segmenter import AudioClip, encode_wav_pcm16
 
 
@@ -36,9 +37,11 @@ def _capture_ingest(clip: AudioClip) -> tuple[str, list[tuple[str, bytes]]]:
         text: str,
         *,
         blocks_post: bool = True,
+        voice_part: VoicePart | None = None,
         files: Sequence[tuple[str, Any]] = (),
     ) -> None:
         assert blocks_post is False
+        assert voice_part == clip.voice_part
         recorded.append((text, [(name, fp.read()) for name, fp in files]))
 
     ingest_clip(ingest, clip)
@@ -123,7 +126,7 @@ def test_ingest_clip_skips_attachment_when_wav_empty(
 
     monkeypatch.setattr(subprocess, "run", unexpected)
     assert encode_m4a_from_wav(b"") is None
-    _, files = _capture_ingest(_sample_clip(b""))
+    _, files = _capture_ingest(replace(_sample_clip(b""), chunk_index=2))
     assert files == []
     assert not called
 

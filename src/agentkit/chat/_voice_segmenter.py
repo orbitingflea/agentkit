@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import logging
 import math
+import secrets
 import threading
 import time
 import wave
@@ -12,10 +13,10 @@ from array import array
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
 
 from agentkit._markdown import render
 from agentkit.chat._validate import check_positive_int, check_seconds
+from agentkit.chat._voice_part import VoiceChunkRole, VoicePart
 
 __all__ = [
     "AudioClip",
@@ -28,7 +29,6 @@ __all__ = [
 
 logger = logging.getLogger("agentkit.chat.voice_segmenter")
 
-ClipKind = Literal["preliminary", "final"]
 TurnEndpointFn = Callable[[bytes], bool]
 _TIME_EPS = 1e-9
 
@@ -96,8 +96,15 @@ class AudioClip:
     wav_bytes: bytes
     duration_s: float
     utterance_id: str
-    kind: ClipKind
+    kind: VoiceChunkRole
     chunk_index: int = 1
+
+    @property
+    def voice_part(self) -> VoicePart | None:
+        """Return the clip's place in its utterance, or `None` if it is all of it."""
+        if self.kind == "final" and self.chunk_index == 1:
+            return None
+        return VoicePart(self.utterance_id, self.kind)
 
 
 def encode_wav_pcm16(pcm: bytes, sample_rate: int = 16_000) -> bytes:
@@ -199,7 +206,6 @@ class MultiSpeakerSegmenter:
         self._lock = threading.Lock()
         self._tracks: dict[str, _SpeakerTrack] = {}
         self._speaker_names: dict[str, str] = {}
-        self._utterance_seq = 0
 
         f_s = self._cfg.frame_s
         self._pre_roll_frames = max(0, round(self._cfg.pre_roll_s / f_s))
@@ -373,10 +379,9 @@ class MultiSpeakerSegmenter:
     def _begin_utterance_locked(
         self, track: _SpeakerTrack, *, is_continuation: bool = False
     ) -> None:
-        self._utterance_seq += 1
         track.active = True
         track.is_continuation = is_continuation
-        track.utterance_id = f"u-{self._utterance_seq}"
+        track.utterance_id = f"u-{secrets.token_hex(6)}"
 
     def _step_frame_locked(
         self,
@@ -509,7 +514,7 @@ class MultiSpeakerSegmenter:
         speaker_id: str,
         utterance_id: str,
         pcm: bytes,
-        kind: ClipKind,
+        kind: VoiceChunkRole,
         chunk_index: int,
     ) -> AudioClip:
         return AudioClip(

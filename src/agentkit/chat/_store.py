@@ -11,7 +11,7 @@ from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Unpack, cast
 
 from agentkit.chat import _log
 from agentkit.chat._attachments import (
@@ -29,7 +29,14 @@ from agentkit.chat._store_cache import (
     StatSig,
     stat_sig,
 )
-from agentkit.chat._types import LogEntry, Message, MessageRole, Thread, ThreadLog
+from agentkit.chat._types import (
+    LogEntry,
+    Message,
+    MessageMarks,
+    MessageRole,
+    Thread,
+    ThreadLog,
+)
 from agentkit.chat._validate import (
     ThreadStatus,
     check_status,
@@ -298,17 +305,12 @@ class ThreadStore:
         files: Sequence[str] = (),
         author_id: str | None = None,
         *,
-        reply_hint: str | None = None,
-        addressed: bool = True,
-        blocks_post: bool = True,
         staged: StagedFiles | None = None,
+        **marks: Unpack[MessageMarks],
     ) -> Message:
-        for v, nm in ((author_id, "author_id"), (reply_hint, "reply_hint")):
-            if v is not None and not isinstance(v, str):
-                raise TypeError(f"{nm} must be a string or None")
-        for v, nm in ((addressed, "addressed"), (blocks_post, "blocks_post")):
-            if not isinstance(v, bool):
-                raise TypeError(f"{nm} must be a bool")
+        if author_id is not None and not isinstance(author_id, str):
+            raise TypeError("author_id must be a string or None")
+        _log.check_marks(marks)
         check_str(ext_id, "ext_id")
         check_str(reply_to, "reply_to")
         if (
@@ -337,9 +339,7 @@ class ThreadStore:
                 reply_to,
                 tuple(files),
                 author_id,
-                reply_hint,
-                addressed,
-                blocks_post,
+                **marks,
             )
             _log.append_record(path, _log.encode_add(msg, ext_id=ext_id))
             self._log_cache.record_append((p, tid), path, cached, msg, ext_id)

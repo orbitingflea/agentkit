@@ -13,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
-from agentkit.chat._types import DeliveryUnknown, PartialDelivery
+from agentkit.chat._types import DeliveryUnknown, MessageMarks, PartialDelivery
 from agentkit.chat._validate import positive_int
 from agentkit.chat._voice_segmenter import (
     AudioClip,
@@ -144,8 +144,9 @@ def encode_m4a_from_wav(wav_bytes: bytes) -> bytes | None:
 def ingest_clip(ingest: Callable[..., _T], clip: AudioClip) -> _T:
     """Pass `clip` to `ingest` as a message with a recording that T3 Code knows is speech."""
     text = format_voice_message(clip)
+    marks: MessageMarks = {"blocks_post": False, "voice_part": clip.voice_part}
     if not clip.wav_bytes:
-        return ingest(text, blocks_post=False)
+        return ingest(text, **marks)
     recording = f"recording-{time.time_ns() // 1_000_000}"
     m4a_bytes = encode_m4a_from_wav(clip.wav_bytes)
     name, payload = (
@@ -156,7 +157,7 @@ def ingest_clip(ingest: Callable[..., _T], clip: AudioClip) -> _T:
     with tempfile.TemporaryFile() as fp:
         fp.write(payload)
         fp.seek(0)
-        return ingest(text, blocks_post=False, files=[(name, fp)])
+        return ingest(text, files=[(name, fp)], **marks)
 
 
 def split_chat_text(text: str, max_chars: int = DEFAULT_MAX_CHAT_CHARS) -> list[str]:
