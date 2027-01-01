@@ -19,6 +19,9 @@ sources:
   - id: sweep
     resource: "../src/agentkit/helper/_cli.py"
     title: "Sweep"
+  - id: workers
+    resource: "../src/agentkit/helper/_workers.py"
+    title: "Worker slots"
   - id: talks
     resource: "../src/agentkit/helper/talks.py"
     title: "Recent talk reader"
@@ -27,7 +30,7 @@ sources:
     title: "Example helper configuration"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2027-01-01T15:37:45+00:00
+  at: 2027-01-01T15:52:51+00:00
 status: stable
 ---
 
@@ -47,7 +50,9 @@ Install the runner with `cargo install --locked --path hooks-rs/program`. `agent
 
 The hook checks `launches` and `when` before loading plugins or the agent launcher. It queues events under `$XDG_STATE_HOME/agentkit-helper/` (default `~/.local/state/agentkit-helper/`). Normal T3 threads share one state directory across session rotations; scheduled fresh runs (`scheduled_fresh = true`) stay isolated per session and read only their T3 `runId` (requires T3 Code `runId` session records and view filtering; batches missing `t3_run_id` warn and drop). Only one worker drains a state directory and helper at a time.
 
-`max_concurrency` (default 4, 0 for no limit) limits both the worker processes and the model calls that run at once in a state folder. Each worker holds one lock file in `workers/`. The sweep divides all pending helper folders between the free workers, and each worker handles its folders in turn.[^sweep] When no worker is free, the hook only queues the event, and a worker that started too late exits without doing work. The next sweep hands over what they left.[^hook]
+`max_concurrency` (default 4, 0 for no limit) limits both the worker processes and the model calls that run at once in a state folder. Each worker holds one lock file in `workers/`.[^workers] The hook and the sweep claim a free lock file for each worker that they start. A claim ends when the worker takes a lock file, or after 30 seconds. When no lock file is free, the hook only queues the event, and the sweep waits up to 45 seconds for one. The sweep divides all pending helper folders between the workers that it starts.[^sweep]
+
+A worker handles its folders in turn. It repeats a folder that keeps getting events for at most 30 seconds from its start, so that other folders get a turn. The next sweep continues with the events that remain.[^sweep]
 
 `work_tokens` needs a positive `idle_s`. With both, optional `min_work_tokens` (`0 < min_work_tokens <= work_tokens`) keeps short sessions silent even after `idle_s`; once reached, normal `work_tokens` and `idle_s` tail checks apply.[^config]
 
@@ -82,5 +87,6 @@ Stateful helpers reuse an `agentkit.agent.Session` and rotate at `max_context` o
 [^stateless]: Stateless helper runner
 [^reply]: Plugin reply handling
 [^sweep]: Sweep
+[^workers]: Worker slots
 [^talks]: Recent talk reader
 [^example]: Example helper configuration

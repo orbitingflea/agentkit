@@ -19,6 +19,7 @@ MODULE_LAYERS: dict[str, int] = {
     "_transcript": 2,
     "_root": 2,
     "_slots": 2,
+    "_workers": 3,
     "_agent": 2,
     "talks": 2,
     "_deliver": 2,

@@ -16,7 +16,7 @@ use agentkit_hook_common::t3::{decode_t3_target, js_trim, T3_TOKEN_PREFIX};
 use serde_json::{Map, Value};
 
 pub use io::{atomic_write_bytes, enqueue_bytes, try_probe_lock};
-use io::{free_workers, mark_active};
+use io::{claim_workers, mark_active};
 use spawn::spawn_workers;
 pub use state::{due, load_state, HelperState};
 
@@ -218,7 +218,7 @@ pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
         }
     }
     let extra_env = forward_env_names(&conf);
-    let workers = free_workers(&state_home, max_concurrency(&conf), to_spawn.len());
+    let workers = claim_workers(&state_home, max_concurrency(&conf), to_spawn.len());
     spawn_workers(&to_spawn, workers, &extra_env);
     if lost.is_empty() {
         Ok(())

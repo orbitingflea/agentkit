@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from agentkit.helper import _cli, _slots
+from agentkit.helper import _cli, _slots, _workers
 from agentkit.helper._root import Root
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -221,7 +223,7 @@ def test_worker_continues_with_the_next_root_after_an_error(
     roots = [_queue_one(tree.state_root, f"sess-{i}") for i in range(3)]
     done: list[Path] = []
 
-    def run(root: Path, _conf: Any) -> None:
+    def run(root: Path, _conf: Any, _until: float) -> None:
         if root == roots[0]:
             raise RuntimeError("boom")
         done.append(root)
@@ -230,6 +232,62 @@ def test_worker_continues_with_the_next_root_after_an_error(
     assert _cli.work(roots, {"max_concurrency": 1}) is False
     assert done == roots[1:]
     assert _cli.work(roots[1:], {"max_concurrency": 1}) is True
+
+
+def test_a_busy_root_leaves_its_worker_to_other_roots(
+    tree: Any, monkeypatch: Any
+) -> None:
+    roots = [_queue_one(tree.state_root, f"sess-{i}") for i in range(3)]
+    monkeypatch.setattr(_cli, "WORKER_S", 0.3, raising=False)
+    batches: list[Path] = []
+
+    def batch(root: Path, _conf: Any) -> bool:
+        # A new event arrives during each batch.
+        batches.append(root)
+        time.sleep(0.02)
+        if len(batches) > 100:
+            raise AssertionError("the worker never leaves the busy root")
+        return True
+
+    monkeypatch.setattr(_cli, "batch", batch)
+    assert _cli.work(roots, {"max_concurrency": 1}) is True
+    assert batches.count(roots[0]) > 1
+    assert batches[-2:] == roots[1:]
+    assert all(map(_queued, roots))
+
+
+def test_sweep_waits_for_a_worker_slot(tree: Any, monkeypatch: Any) -> None:
+    root = _queue_one(tree.state_root, "sess-waits")
+    spawned: list[Path] = []
+    monkeypatch.setattr(_cli, "spawn", lambda *roots, **_kw: spawned.extend(roots))
+    held = _workers.take_worker(tree.state_root, 1)
+    assert held is not None
+    assert _cli.sweep(tree.state_root, cap=1) == []
+    timer = threading.Timer(0.3, held.release)
+    timer.start()
+    assert _cli.sweep(tree.state_root, cap=1, wait_s=10) == [root]
+    timer.join()
+    assert spawned == [root]
+
+
+def test_a_claimed_worker_slot_is_not_given_out_twice(tree: Any) -> None:
+    state_root = tree.state_root
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+        claims = pool.map(lambda _: _workers.claim_workers(state_root, 4, 2), range(40))
+        assert sum(claims) == 4
+
+    # A worker takes a claimed slot. The slot is free when the worker ends.
+    lease = _workers.take_worker(state_root, 4)
+    assert lease is not None
+    assert _workers.claim_workers(state_root, 4, 4) == 0
+    lease.release()
+    assert _workers.claim_workers(state_root, 4, 4) == 1
+
+    # A claim ends by itself when no worker starts.
+    for slot in (state_root / "workers").iterdir():
+        old = time.time() - _workers.CLAIM_S - 1
+        os.utime(slot, (old, old))
+    assert _workers.claim_workers(state_root, 4, 9) == 4
 
 
 def test_sigkill_of_polling_waiter_leaves_state_and_queue_untouched(
