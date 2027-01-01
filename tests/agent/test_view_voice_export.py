@@ -188,6 +188,50 @@ def test_archived_chat_reads_projected_voice_text_verbatim(
     assert capsysbinary.readouterr().out == raw
 
 
+def test_archived_voice_message_marks_selections(tmp_path: Path) -> None:
+    marker = "[Voice](t3-context://v1/file/file_1)"
+    fixture = t3_fixture()
+    msg_rows, turn_rows = _user_rows(
+        [
+            (
+                marker,
+                [
+                    {
+                        "attachmentId": "a1",
+                        "status": "completed",
+                        "transcript": "Rename this to that.",
+                        "selectionOffsets": [7],
+                    }
+                ],
+            )
+        ]
+    )
+    context = {
+        "version": 1,
+        "records": [
+            {"kind": "file", "contextId": "file_1", "attachmentId": "a1"},
+            {
+                "kind": "fork-live-voice",
+                "contextId": "voice_1",
+                "payload": {"selections": [{"atMs": 900, "text": "save button"}]},
+            },
+        ],
+    }
+    for row in (*msg_rows, *turn_rows):
+        payload = json.loads(row["payload_json"])
+        payload["voiceTranscripts"] = {"a1": payload["voiceTranscripts"][0]}
+        payload["context"] = context
+        row["payload_json"] = json.dumps(payload)
+    fixture["tables"][T3_PREFIX + "messages"] = msg_rows
+    fixture["tables"][T3_PREFIX + "turn_items"] = turn_rows
+    t3_write(tmp_path, fixture)
+
+    view = agentkit.agent.read_session_view(thread_id=T3_THREAD, view="messages")
+    assert [e.text for e in view.events] == [
+        'Rename [selected: "save button"] this to that.'
+    ]
+
+
 def test_archived_voice_messages_bypass_control_and_notice_classification(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
