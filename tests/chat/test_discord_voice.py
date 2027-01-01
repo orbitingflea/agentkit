@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 import sys
 import time
 import wave
@@ -200,7 +201,8 @@ def test_agent_receives_the_audio_of_each_clip(tmp_path: Path) -> None:
         wait_until(lambda: len(h.runtime.audio) == 1)
         [(name, audio)] = h.runtime.audio
     if has_ffmpeg_aac():
-        assert name == "u-1-1.m4a"
+        recording = re.fullmatch(r"recording-\d{13}-(\d+)ms\.m4a", name)
+        assert recording is not None and 900 <= int(recording[1]) <= 1200
         assert audio[4:8] == b"ftyp"
         with av.open(io.BytesIO(audio), format="mov") as container:
             stream = container.streams.audio[0]
@@ -212,7 +214,7 @@ def test_agent_receives_the_audio_of_each_clip(tmp_path: Path) -> None:
             assert stream.duration is not None and stream.time_base is not None
             assert 0.9 <= float(stream.duration * stream.time_base) <= 1.2
     else:
-        assert name == "u-1-1.wav"
+        assert re.fullmatch(r"recording-\d{13}\.wav", name)
         with wave.open(io.BytesIO(audio)) as wav:
             assert (wav.getframerate(), wav.getnchannels()) == (16_000, 1)
             assert 0.9 <= wav.getnframes() / 16_000 <= 1.1

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -51,12 +53,14 @@ def test_ingest_clip_attaches_m4a_when_ffmpeg_succeeds(
     monkeypatch.setattr(subprocess, "run", fake_ffmpeg_m4a)
     text, files = _capture_ingest(clip)
     assert "[voice] Alice" in text
-    assert files == [("u-1-1.m4a", FAKE_M4A)]
+    [(name, audio)] = files
+    assert re.fullmatch(r"recording-\d{13}-1000ms\.m4a", name)
+    assert audio == FAKE_M4A
 
 
 @pytest.mark.skipif(not has_ffmpeg_aac(), reason="ffmpeg with AAC encoder unavailable")
 def test_encode_m4a_from_wav_compresses_with_real_ffmpeg(tmp_path: Path) -> None:
-    clip = _sample_clip(encode_wav_pcm16(tone(2.0)))
+    clip = replace(_sample_clip(encode_wav_pcm16(tone(2.0))), duration_s=2.0)
     m4a = encode_m4a_from_wav(clip.wav_bytes)
     assert m4a is not None
     assert m4a[4:8] == b"ftyp"
@@ -103,7 +107,7 @@ def test_encode_m4a_from_wav_compresses_with_real_ffmpeg(tmp_path: Path) -> None
     text, files = _capture_ingest(clip)
     assert "[voice] Alice" in text
     assert len(files) == 1
-    assert files[0][0] == "u-1-1.m4a"
+    assert re.fullmatch(r"recording-\d{13}-2000ms\.m4a", files[0][0])
     assert files[0][1][4:8] == b"ftyp"
 
 
@@ -148,4 +152,6 @@ def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     _, files = _capture_ingest(clip)
-    assert files == [("u-1-1.wav", clip.wav_bytes)]
+    [(name, audio)] = files
+    assert re.fullmatch(r"recording-\d{13}\.wav", name)
+    assert audio == clip.wav_bytes
