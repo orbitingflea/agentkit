@@ -237,18 +237,27 @@ class ZoomWebDom:
     def __init__(self, client: CdpClient) -> None:
         self._client = client
         self._page_lock = threading.Lock()
+        self._live_tab = ""
+
+    def _read_page(self) -> Mapping[str, Any]:
+        """Read the tab in use. Only a tab that showed a live meeting can end it."""
+        tab = self._client.connect()
+        raw = self._client.evaluate(_POLL_STATE_JS)
+        if not isinstance(raw, Mapping):
+            return {}
+        if raw.get("hasEnded") and tab != self._live_tab:
+            return {**raw, "inMeeting": False, "hasEnded": False}
+        if raw.get("inMeeting"):
+            self._live_tab = tab
+        return raw
 
     def poll_state(self) -> ZoomPageState:
         """Inspect the active Zoom Web tab for meeting presence, speaker, and chat."""
         with self._page_lock:
-            raw = self._client.evaluate(_POLL_STATE_JS)
-            if (
-                not isinstance(raw, Mapping)
-                or not (raw.get("inMeeting") or raw.get("hasEnded"))
-            ) and self._client.refresh_target():
-                raw = self._client.evaluate(_POLL_STATE_JS)
-        if not isinstance(raw, Mapping):
-            return ZoomPageState()
+            raw = self._read_page()
+            is_found = raw.get("inMeeting") or raw.get("hasEnded")
+            if not is_found and self._client.refresh_target():
+                raw = self._read_page()
         title = str(raw.get("title", "")).strip().removesuffix(" - Zoom").strip()
         raw_self = " ".join(str(raw.get("selfName", "")).split())
         self_name = _SELF_SUFFIX_RE.sub("", raw_self).strip() if raw_self else ""

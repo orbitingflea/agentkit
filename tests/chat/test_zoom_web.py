@@ -427,10 +427,6 @@ def test_the_end_of_the_meeting_delivers_the_last_words_and_stops(
         running = threading.Thread(target=adapter.run, args=(threading.Event(),))
         running.start()
         adapter.push_audio_pcm(tone(0.6))
-        dom.state = ZoomPageState()  # A page that reloads does not end the meeting.
-        running.join(0.3)
-        assert running.is_alive()
-
         dom.state = replace(
             live,
             has_ended=True,

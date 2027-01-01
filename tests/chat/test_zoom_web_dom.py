@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from typing import Any
+from typing import Any, ClassVar, cast
 
 import pytest
 
@@ -194,3 +194,30 @@ def test_a_message_and_its_cleanup_stay_in_one_tab(
         with CdpClient(first.cdp_url) as client, pytest.raises(DeliveryUnknown):
             ZoomWebDom(client).send_chat("Hi")
         assert cleared == ["first"]
+
+
+def test_an_ended_meeting_in_another_tab_is_not_the_end_of_this_one() -> None:
+    live, over = {"inMeeting": True}, {"inMeeting": True, "hasEnded": True}
+
+    class TwoTabs:
+        tab = "old"
+        pages: ClassVar[dict[str, dict[str, bool]]] = {"old": over, "new": live}
+
+        def connect(self) -> str:
+            return self.tab
+
+        def evaluate(self, _expression: str) -> dict[str, bool]:
+            return self.pages[self.tab]
+
+        def refresh_target(self) -> bool:
+            self.tab = "new" if self.tab == "old" else "old"
+            return True
+
+    tabs = TwoTabs()
+    dom = ZoomWebDom(cast("CdpClient", tabs))
+    assert dom.poll_state().in_meeting and tabs.tab == "new"
+    for tabs.pages["new"] in ({}, {}, {}, live):  # The page reloads.
+        assert not dom.poll_state().has_ended
+    assert dom.poll_state().in_meeting and tabs.tab == "new"
+    tabs.pages["new"] = over
+    assert dom.poll_state().has_ended

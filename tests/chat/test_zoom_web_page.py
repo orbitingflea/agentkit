@@ -114,12 +114,20 @@ def test_the_dialog_that_ends_the_meeting_is_seen_over_the_page(
             '<div class="zm-modal-body-title">Title</div><button>OK</button></div>'
         )
 
+    dom = _show(client, _LEAVE + dialog("Meeting is end now"))
+    state = dom.poll_state()
+    assert not state.has_ended and not state.in_meeting  # It was over before we came.
+
+    _show(client, _LEAVE)
+    assert dom.poll_state().in_meeting
     for name in ("Meeting is end now", "You have been removed"):
-        assert _show(client, _LEAVE + dialog(name)).poll_state().has_ended
-        hidden = dialog(name, "display:none")
-        assert not _show(client, _LEAVE + hidden).poll_state().has_ended
-    for other in (_LEAVE, _LEAVE + dialog("Leave meeting"), ""):
-        assert not _show(client, other).poll_state().has_ended
+        _show(client, _LEAVE + dialog(name))
+        assert dom.poll_state().has_ended
+        _show(client, _LEAVE + dialog(name, "display:none"))
+        assert not dom.poll_state().has_ended
+    for other in (_LEAVE + dialog("Leave meeting"), ""):
+        _show(client, other)
+        assert not dom.poll_state().has_ended
 
 
 def test_open_chat_clicks_only_the_button_that_opens_the_panel(
