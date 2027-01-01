@@ -48,6 +48,7 @@ class ZoomPageState:
     url: str = ""
     title: str = ""
     in_meeting: bool = False
+    has_ended: bool = False
     active_speaker: str = ""
     self_name: str = ""
     chat_messages: tuple[ZoomChatMessage, ...] = ()
@@ -125,6 +126,12 @@ _IN_MEETING_SEL = (
     "#chat-list,"
     "#chat-list-content"
 )
+# The fixed names of the dialogs that Zoom shows over the meeting page once the host
+# ends the meeting or removes this participant. A lost connection has another dialog.
+_ENDED_SEL = (
+    '[role="dialog"][aria-label="Meeting is end now"],'
+    '[role="dialog"][aria-label="You have been removed"]'
+)
 _MSG_SEL = (
     '[id^="chat-item-container-"],'
     '[class*="chat-item-container"],'
@@ -144,6 +151,7 @@ _POLL_STATE_JS = (
     f"const chatInputReady=Boolean(qVis({_INPUT_SEL!r}));"
     f"const preJoin=Boolean(qVis({_PRE_JOIN_SEL!r}));"
     f"const inMeeting=!preJoin&&Boolean(q({_IN_MEETING_SEL!r})||chatInputReady||speaker);"
+    f"const hasEnded=Boolean(qVis({_ENDED_SEL!r}));"
     f"const msgSel={_MSG_SEL!r};const messages=[];"
     "for(const d of docs){d.__akPage=d.__akPage||Math.random().toString(36).slice(2,10);"
     "for(const item of d.querySelectorAll(msgSel)){"
@@ -161,7 +169,7 @@ _POLL_STATE_JS = (
     "messages.push({id,place,sender,text,isSelfNode:cls.includes('self')||cls.includes('sender-me')||Boolean(item.querySelector('[class*=\"--self\"]'))});}}"
     'const topic=q(\'[class*="meeting-info"] [class*="topic"]\');'
     "return {url:String(window.location.href||''),title:String((topic?topic.textContent:document.title)||'').trim(),"
-    "inMeeting,activeSpeaker:speaker,selfName,chatInputReady,chatMessages:messages};})()"
+    "inMeeting,hasEnded,activeSpeaker:speaker,selfName,chatInputReady,chatMessages:messages};})()"
 )
 
 _FOCUS_CHAT_JS = (
@@ -229,17 +237,27 @@ class ZoomWebDom:
     def __init__(self, client: CdpClient) -> None:
         self._client = client
         self._page_lock = threading.Lock()
+        self._live_tab = ""
+
+    def _read_page(self) -> Mapping[str, Any]:
+        """Read the tab in use. Only a tab that showed a live meeting can end it."""
+        tab = self._client.connect()
+        raw = self._client.evaluate(_POLL_STATE_JS)
+        if not isinstance(raw, Mapping):
+            return {}
+        if raw.get("hasEnded") and tab != self._live_tab:
+            return {**raw, "inMeeting": False, "hasEnded": False}
+        if raw.get("inMeeting"):
+            self._live_tab = tab
+        return raw
 
     def poll_state(self) -> ZoomPageState:
         """Inspect the active Zoom Web tab for meeting presence, speaker, and chat."""
         with self._page_lock:
-            raw = self._client.evaluate(_POLL_STATE_JS)
-            if (
-                not isinstance(raw, Mapping) or not bool(raw.get("inMeeting", False))
-            ) and self._client.refresh_target():
-                raw = self._client.evaluate(_POLL_STATE_JS)
-        if not isinstance(raw, Mapping):
-            return ZoomPageState()
+            raw = self._read_page()
+            is_found = raw.get("inMeeting") or raw.get("hasEnded")
+            if not is_found and self._client.refresh_target():
+                raw = self._read_page()
         title = str(raw.get("title", "")).strip().removesuffix(" - Zoom").strip()
         raw_self = " ".join(str(raw.get("selfName", "")).split())
         self_name = _SELF_SUFFIX_RE.sub("", raw_self).strip() if raw_self else ""
@@ -253,6 +271,7 @@ class ZoomWebDom:
             url=str(raw.get("url", "")),
             title=title,
             in_meeting=bool(raw.get("inMeeting", False)),
+            has_ended=bool(raw.get("hasEnded", False)),
             active_speaker=speaker,
             self_name=self_name,
             chat_messages=tuple(_read_messages(raw.get("chatMessages") or ())),

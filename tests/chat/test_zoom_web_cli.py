@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
 import signal
@@ -176,3 +177,22 @@ def test_the_bridge_tells_the_agents_how_to_speak(
         flags = ["--config", str(path), "--cdp-url", cdp.cdp_url]
         assert cli_entrypoint(flags) == 2
     assert prompts == [meeting_call_prompt(config["socket_path"])]
+
+
+def test_the_connector_exits_when_the_meeting_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    polls = itertools.count()
+    stop = threading.Timer(10, os.kill, (os.getpid(), signal.SIGTERM))
+    with (
+        contextlib.closing(FakeT3()) as t3,
+        FakeCdpServer(
+            on_evaluate=lambda _expr: {"inMeeting": True, "hasEnded": next(polls) > 1}
+        ) as cdp,
+    ):
+        monkeypatch.setenv(ENV_T3_TOKEN, t3.token)
+        path = write_config(tmp_path, _base_config(tmp_path, t3.base_url))
+        stop.start()
+        assert cli_entrypoint(["--config", str(path), "--cdp-url", cdp.cdp_url]) == 0
+        assert not stop.finished.is_set()
+        stop.cancel()
