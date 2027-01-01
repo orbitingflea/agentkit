@@ -130,29 +130,41 @@ def _has_commits(repo_dir: Path, revs: tuple[str, ...]) -> bool:
     return True
 
 
-def _range_hits_shallow(
-    repo_dir: Path, tip: str, stop: str, shallow_commits: frozenset[str]
-) -> bool:
+def _is_shallow_repo(repo_dir: Path, shallow_file: Path | None = None) -> bool:
+    shallow_path = shallow_file if shallow_file is not None else repo_dir / "shallow"
+    return shallow_path.is_file() and bool(
+        shallow_path.read_text(encoding="ascii").strip()
+    )
+
+
+def _range_hits_boundary(repo_dir: Path, tip: str, stop: str) -> bool:
     if tip == stop:
         return False
-    proc = run_git(repo_dir, "rev-list", tip, f"^{stop}", check=False)
-    if proc.returncode != 0:
-        return True
-    return not shallow_commits.isdisjoint(proc.stdout.decode("ascii").split())
+    proc = run_git(
+        repo_dir,
+        "rev-list",
+        "--max-parents=0",
+        "-n",
+        "1",
+        tip,
+        f"^{stop}",
+        check=False,
+    )
+    return proc.returncode != 0 or bool(proc.stdout.strip())
 
 
 def _has_complete_merge_base(
-    repo_dir: Path, left: str, right: str, shallow_commits: frozenset[str]
+    repo_dir: Path, left: str, right: str, *, shallow: bool
 ) -> bool:
     try:
         mb = merge_base(repo_dir, left, right)
     except InputError:
         return False
     return not (
-        shallow_commits
+        shallow
         and (
-            _range_hits_shallow(repo_dir, left, mb, shallow_commits)
-            or _range_hits_shallow(repo_dir, right, mb, shallow_commits)
+            _range_hits_boundary(repo_dir, left, mb)
+            or _range_hits_boundary(repo_dir, right, mb)
         )
     )
 
@@ -170,20 +182,15 @@ def _has_pr_history(
         extra_oids = tuple(resolve_commit(repo_dir, rev) for rev in extra_revs)
     except InputError:
         return False
-    shallow_path = shallow_file if shallow_file is not None else repo_dir / "shallow"
-    shallow_commits = (
-        frozenset(shallow_path.read_text(encoding="ascii").split())
-        if shallow_path.is_file()
-        else frozenset()
-    )
-    if not _has_complete_merge_base(repo_dir, base_oid, head_oid, shallow_commits):
+    is_shallow = _is_shallow_repo(repo_dir, shallow_file)
+    if not _has_complete_merge_base(repo_dir, base_oid, head_oid, shallow=is_shallow):
         return False
-    if shallow_commits:
+    if is_shallow:
         for extra_oid in extra_oids:
             if not _has_complete_merge_base(
-                repo_dir, base_oid, extra_oid, shallow_commits
+                repo_dir, base_oid, extra_oid, shallow=True
             ) or not _has_complete_merge_base(
-                repo_dir, extra_oid, head_oid, shallow_commits
+                repo_dir, extra_oid, head_oid, shallow=True
             ):
                 return False
     return True

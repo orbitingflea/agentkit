@@ -519,6 +519,13 @@ def test_gh_cli_ensure_pr_repo_fetches_shallow_and_deepens_without_local_repo(
     origin.git("merge", "-q", "--no-ff", "-m", "merge side", side_tip)
     merge_head = origin.head_sha()
 
+    origin.git("checkout", "-q", "-b", "root-side", main_shas[1])
+    origin.commit("short root branch", files={"root_side.py": "r = 1\n"})
+    root_side_tip = origin.head_sha()
+    origin.git("checkout", "-q", "-b", "root-merge-pr", main_shas[-1])
+    origin.git("merge", "-q", "--no-ff", "-m", "merge root side", root_side_tip)
+    root_merge_head = origin.head_sha()
+
     origin.git("checkout", "-q", "main")
     origin_uri = origin.path.as_uri()
     real_run_remote = gh_mod._run_remote_git
@@ -586,6 +593,19 @@ def test_gh_cli_ensure_pr_repo_fetches_shallow_and_deepens_without_local_repo(
         bare_merge, "rev-list", merge_head, f"^{base_sha}"
     ).stdout
     assert actual_merge_commits == expected_merge_commits
+
+    dest_root_merge = tmp_path / "dest_root_merge"
+    dest_root_merge.mkdir()
+    root_merge_pr = _make_pr(base_sha, root_merge_head, number=24)
+    bare_root_merge = client.ensure_pr_repo(root_merge_pr, dest_dir=dest_root_merge)
+    assert merge_base(bare_root_merge, base_sha, root_merge_head) == base_sha
+    expected_root_merge_commits = run_git(
+        origin.path, "rev-list", root_merge_head, f"^{base_sha}"
+    ).stdout
+    actual_root_merge_commits = run_git(
+        bare_root_merge, "rev-list", root_merge_head, f"^{base_sha}"
+    ).stdout
+    assert actual_root_merge_commits == expected_root_merge_commits
 
     dest_since = tmp_path / "dest_since"
     dest_since.mkdir()

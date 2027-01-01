@@ -202,7 +202,7 @@ When `code-review` or `pr` returns `status == "ok"`, the JSON output includes a 
 
 ## Pull requests
 
-`agentkit review pr <URL>` reviews a GitHub pull request, which can be open, merged or closed. It only reads from GitHub. Pass `--since REV` to review only the commits after `REV`. When no matching local checkout has the pull request's history, it fetches a shallow slice from GitHub and deepens it only as needed to reach the merge-base and reviewed commits.[^pr-github]
+`agentkit review pr <URL>` reviews a GitHub pull request, which can be open, merged or closed. It only reads from GitHub. Pass `--since REV` to review only the commits after `REV`. When a matching local checkout has the pull request's history, it is reused directly; when a matching full checkout lacks the pull request's commits, it borrows that checkout's history and fetches the missing commits; otherwise it fetches a shallow slice from GitHub and deepens it only as needed to reach the merge-base and reviewed commits.[^pr-github]
 
 If the pull request was merged before the review started and the review is complete, each finding is filed in the [issue tracker](issue.md) with its verdict as the label, and its output entry names the `issue`. Known secrets are masked first. Nothing is filed when the `issue` module is disabled, or for a pull request that is open or was closed without a merge; in those cases the findings are only in the output. To file what is left once the pull request is merged, name the saved review and its findings by the `run_id` and `id` in that output:[^filing]
 
