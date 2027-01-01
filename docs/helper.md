@@ -27,7 +27,7 @@ sources:
     title: "Example helper configuration"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-31T21:30:00+00:00
+  at: 2027-01-01T15:37:45+00:00
 status: stable
 ---
 
@@ -46,6 +46,8 @@ Install the runner with `cargo install --locked --path hooks-rs/program`. `agent
 ## Work and recovery
 
 The hook checks `launches` and `when` before loading plugins or the agent launcher. It queues events under `$XDG_STATE_HOME/agentkit-helper/` (default `~/.local/state/agentkit-helper/`). Normal T3 threads share one state directory across session rotations; scheduled fresh runs (`scheduled_fresh = true`) stay isolated per session and read only their T3 `runId` (requires T3 Code `runId` session records and view filtering; batches missing `t3_run_id` warn and drop). Only one worker drains a state directory and helper at a time.
+
+`max_concurrency` (default 4, 0 for no limit) limits both the worker processes and the model calls that run at once in a state folder. Each worker holds one lock file in `workers/`. The sweep divides all pending helper folders between the free workers, and each worker handles its folders in turn.[^sweep] When no worker is free, the hook only queues the event, and a worker that started too late exits without doing work. The next sweep hands over what they left.[^hook]
 
 `work_tokens` needs a positive `idle_s`. With both, optional `min_work_tokens` (`0 < min_work_tokens <= work_tokens`) keeps short sessions silent even after `idle_s`; once reached, normal `work_tokens` and `idle_s` tail checks apply.[^config]
 

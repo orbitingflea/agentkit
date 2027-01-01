@@ -12,7 +12,7 @@ from pathlib import Path
 
 from agentkit.helper._fs import open_regular, try_lock
 
-RESERVED = frozenset(("active", "archive", "slots", "empty"))
+RESERVED = frozenset(("active", "archive", "slots", "workers", "empty"))
 _COMPLETE = ".all-sessions"
 _HOLD_TRIES = 200
 _HOLD_POLL_S = 0.01

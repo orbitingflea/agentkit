@@ -108,7 +108,7 @@ fn escape_systemd_dollars_os(s: &OsStr) -> OsString {
 
 fn start_systemd_run(
     worker_bin: &OsString,
-    root: &Path,
+    roots: &[PathBuf],
     env: &[(String, OsString)],
 ) -> Option<Child> {
     let mut cmd = Command::new("systemd-run");
@@ -118,6 +118,7 @@ fn start_systemd_run(
         "--collect",
         "--quiet",
         "--working-directory=/",
+        "--description=agentkit helper run",
     ]);
     for (k, _) in env {
         cmd.arg(format!("--setenv={k}"));
@@ -125,7 +126,11 @@ fn start_systemd_run(
     cmd.arg("--")
         .arg(worker_bin)
         .args(["helper", "run"])
-        .arg(escape_systemd_dollars_os(root.as_os_str()))
+        .args(
+            roots
+                .iter()
+                .map(|root| escape_systemd_dollars_os(root.as_os_str())),
+        )
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k.as_str(), v)))
         .stdin(Stdio::null())
@@ -135,9 +140,9 @@ fn start_systemd_run(
     cmd.spawn().ok()
 }
 
-fn spawn_detached_fallback(worker_bin: &OsString, root: &Path, env: &[(String, OsString)]) {
+fn spawn_detached_fallback(worker_bin: &OsString, roots: &[PathBuf], env: &[(String, OsString)]) {
     let log_file = match open_regular(
-        root.join("worker.log"),
+        roots[0].join("worker.log"),
         OpenOptions::new().append(true).create(true).mode(0o600),
     ) {
         Ok((f, _)) => f,
@@ -149,7 +154,7 @@ fn spawn_detached_fallback(worker_bin: &OsString, root: &Path, env: &[(String, O
     };
     let mut cmd = Command::new(worker_bin);
     cmd.args(["helper", "run"])
-        .arg(root)
+        .args(roots)
         .current_dir("/")
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k.as_str(), v)))
@@ -166,17 +171,22 @@ fn spawn_detached_fallback(worker_bin: &OsString, root: &Path, env: &[(String, O
     let _ = cmd.spawn();
 }
 
-pub(crate) fn spawn_workers(roots: &[PathBuf], extra_env: &[String]) {
-    if roots.is_empty() {
+/// Splits the roots between `workers` new processes.
+pub(crate) fn spawn_workers(roots: &[PathBuf], workers: usize, extra_env: &[String]) {
+    if roots.is_empty() || workers == 0 {
         return;
+    }
+    let mut shares = vec![Vec::new(); workers];
+    for (i, root) in roots.iter().enumerate() {
+        shares[i % workers].push(root.clone());
     }
     let worker_bin = resolve_worker_bin();
     let env = allowlisted_env(extra_env);
-    let mut pending: Vec<(&Path, Child)> = Vec::with_capacity(roots.len());
-    for root in roots {
-        match start_systemd_run(&worker_bin, root, &env) {
-            Some(child) => pending.push((root, child)),
-            None => spawn_detached_fallback(&worker_bin, root, &env),
+    let mut pending: Vec<(&[PathBuf], Child)> = Vec::with_capacity(shares.len());
+    for share in &shares {
+        match start_systemd_run(&worker_bin, share, &env) {
+            Some(child) => pending.push((share, child)),
+            None => spawn_detached_fallback(&worker_bin, share, &env),
         }
     }
 
@@ -185,29 +195,29 @@ pub(crate) fn spawn_workers(roots: &[PathBuf], extra_env: &[String]) {
         let timed_out = Instant::now() >= deadline;
         let mut still_pending = Vec::with_capacity(pending.len());
         let mut to_kill = Vec::new();
-        for (root, mut child) in pending {
+        for (share, mut child) in pending {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     if !status.success() {
-                        spawn_detached_fallback(&worker_bin, root, &env);
+                        spawn_detached_fallback(&worker_bin, share, &env);
                     }
                 }
                 Ok(None) => {
                     if timed_out {
-                        to_kill.push((root, child));
+                        to_kill.push((share, child));
                     } else {
-                        still_pending.push((root, child));
+                        still_pending.push((share, child));
                     }
                 }
-                Err(_) => to_kill.push((root, child)),
+                Err(_) => to_kill.push((share, child)),
             }
         }
         for (_, child) in &mut to_kill {
             let _ = child.kill();
         }
-        for (root, mut child) in to_kill {
+        for (share, mut child) in to_kill {
             if !child.wait().is_ok_and(|s| s.success()) {
-                spawn_detached_fallback(&worker_bin, root, &env);
+                spawn_detached_fallback(&worker_bin, share, &env);
             }
         }
         pending = still_pending;

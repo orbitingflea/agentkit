@@ -1,6 +1,6 @@
 # Copy to ~/.config/agentkit-helper/config.toml (or $XDG_CONFIG_HOME/agentkit-helper/config.toml).
 
-# Maximum simultaneous background helper turns per state directory (0 = unlimited).
+# Maximum simultaneous worker processes and model calls per state directory (0 = unlimited).
 max_concurrency = 4
 
 # Optional extra environment variable names forwarded from the hook to detached workers and MCP servers.

@@ -118,6 +118,25 @@ pub fn try_probe_lock(root: &Path) -> bool {
     try_probe_lock_with(root, || {})
 }
 
+/// Counts the free worker slots, up to `wanted`. A limit of 0 means no limit.
+pub(crate) fn free_workers(state_home: &Path, cap: usize, wanted: usize) -> usize {
+    if cap == 0 {
+        return wanted;
+    }
+    let slots = state_home.join("workers");
+    let is_free = |slot: &usize| {
+        let path = slots.join(format!("slot-{slot}.lock"));
+        match open_regular(path, OpenOptions::new().read(true)) {
+            // SAFETY: the file is open for the whole call.
+            Ok((file, _)) => unsafe {
+                libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0
+            },
+            Err(err) => err.kind() == io::ErrorKind::NotFound,
+        }
+    };
+    (0..cap).filter(is_free).take(wanted).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
