@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -402,6 +403,47 @@ def test_speech_that_waits_at_shutdown_is_saved_and_delivered_later(
     runtime = HearingRuntime()
     with chat(tmp_path, ZoomWebAdapter(dom=dom, meeting_key="zoom-1"), runtime):
         wait_until(lambda: len(runtime.audio) == 3)
+
+
+def test_the_end_of_the_meeting_delivers_the_last_words_and_stops(
+    tmp_path: Path,
+) -> None:
+    is_sending, can_send = threading.Event(), threading.Event()
+
+    texts: list[str] = []
+
+    def on_turn(_session_id: str, text: str, _env: object) -> None:
+        texts.append(text)
+        is_sending.set()
+        assert can_send.wait(5)
+
+    live = ZoomPageState(in_meeting=True, chat_input_ready=True)
+    dom = FakeZoomDom(live)
+    runtime = HearingRuntime(on_turn)
+    adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-1", poll_interval=0.02)
+    with chat(tmp_path, adapter, runtime) as (_, router):
+        adapter.bind(router)
+        poll(adapter)
+        running = threading.Thread(target=adapter.run, args=(threading.Event(),))
+        running.start()
+        adapter.push_audio_pcm(tone(0.6))
+        dom.state = ZoomPageState()  # A page that reloads does not end the meeting.
+        running.join(0.3)
+        assert running.is_alive()
+
+        dom.state = replace(
+            live,
+            has_ended=True,
+            chat_messages=(ZoomChatMessage("c1", "Alice", "bye"),),
+        )
+        assert is_sending.wait(5)
+        running.join(0.3)
+        assert running.is_alive()
+        can_send.set()
+        running.join(5)
+        assert not running.is_alive()
+        assert len(runtime.audio) == 1
+        assert "[chat] Alice: bye" in "".join(texts)
 
 
 def test_concurrent_tick_and_flush_serialize_waiting_chat_and_room_reads(

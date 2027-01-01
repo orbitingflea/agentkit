@@ -49,6 +49,7 @@ logger = logging.getLogger("agentkit.chat.zoom_web")
 
 DEFAULT_POLL_INTERVAL = 0.5
 DEFAULT_SPEAKER_HOLD_SECONDS = 1.5
+_LAST_MESSAGES_TIMEOUT_S = 10.0
 
 
 class ZoomWebDomPort(Protocol):
@@ -301,7 +302,11 @@ class ZoomWebAdapter:
     def run(
         self, stop: threading.Event, capture: PcmAudioCapture | None = None
     ) -> None:
-        """Poll the Zoom page and store the audio of `capture` until `stop` is set."""
+        """Poll the Zoom page and store the audio of `capture` until the meeting ends.
+
+        The end of the meeting sets `stop`, and a caller can set it to stop earlier.
+        """
+        has_ended = False
         ticker = threading.Thread(
             target=self._tick_until, args=(stop,), name="zoom-web-tick", daemon=True
         )
@@ -309,12 +314,29 @@ class ZoomWebAdapter:
             ticker.start()
             while not stop.is_set():
                 try:
-                    self.poll_once()
+                    has_ended = self.poll_once().has_ended
                 except (OSError, RuntimeError, ValueError) as exc:
                     logger.warning("Zoom Web DOM poll failed: %s", exc)
+                if has_ended:
+                    logger.info("The Zoom meeting has ended; stopping")
+                    stop.set()
                 stop.wait(self._poll_interval)
         ticker.join(timeout=3.0)
         self.flush_audio()
+        if has_ended:
+            self._wait_for_turns()
+
+    def _wait_for_turns(self) -> None:
+        """Let the agents get the last messages; what fails waits for the next start."""
+        deadline = time.monotonic() + _LAST_MESSAGES_TIMEOUT_S
+        while self._router is not None:
+            snapshot = self._router.snapshot()
+            if not snapshot.active_sessions and not snapshot.spawning_threads:
+                return
+            if time.monotonic() > deadline:
+                logger.warning("The last messages of the meeting are not delivered yet")
+                return
+            time.sleep(0.05)
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:

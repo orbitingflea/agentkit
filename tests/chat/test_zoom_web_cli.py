@@ -176,3 +176,16 @@ def test_the_bridge_tells_the_agents_how_to_speak(
         flags = ["--config", str(path), "--cdp-url", cdp.cdp_url]
         assert cli_entrypoint(flags) == 2
     assert prompts == [meeting_call_prompt(config["socket_path"])]
+
+
+def test_the_connector_exits_when_the_meeting_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = {"inMeeting": True, "hasEnded": True, "chatInputReady": True}
+    with (
+        contextlib.closing(FakeT3()) as t3,
+        FakeCdpServer(on_evaluate=lambda _expr: state) as cdp,
+    ):
+        monkeypatch.setenv(ENV_T3_TOKEN, t3.token)
+        path = write_config(tmp_path, _base_config(tmp_path, t3.base_url))
+        assert cli_entrypoint(["--config", str(path), "--cdp-url", cdp.cdp_url]) == 0
