@@ -1,0 +1,39 @@
+use events::{Event, is_speech};
+use json::Value;
+
+fn result(output: &Value) -> Option<Value> {
+    match output {
+        Value::Text(text) => result(&json::parse(text)?),
+        Value::List(parts) => parts.iter().find_map(result),
+        Value::Object(_) => output.get("spokenMessage").cloned().or_else(|| {
+            ["structuredContent", "content", "text"]
+                .iter()
+                .find_map(|name| result(output.get(name)?))
+        }),
+        _ => None,
+    }
+}
+
+/// Gives the part of a spoken reply that the user heard.
+pub fn heard(call: &Event, answer: &Event) -> Option<String> {
+    if !is_speech(call.tool_name.as_deref()?) || call.is_error == Some(true) || answer.is_error == Some(true) {
+        return None;
+    }
+    let spoken = result(&json::parse(answer.output.as_deref()?)?)?;
+    let is_speaking = spoken.get("status").and_then(Value::as_text) == Some("speaking");
+    if is_speaking || spoken.get("heardCount")?.as_integer()? == 0 {
+        return None;
+    }
+    // T3 counts the heard text in UTF-16 units.
+    let end = spoken.get("cutoffCharIndex")?.as_integer()? as usize;
+    let mut units = 0usize;
+    let mut text = String::new();
+    for c in spoken.get("text")?.as_text()?.chars() {
+        units += c.len_utf16();
+        if units > end {
+            break;
+        }
+        text.push(c);
+    }
+    Some(text)
+}

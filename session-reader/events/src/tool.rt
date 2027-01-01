@@ -39,6 +39,11 @@ pub fn arguments(raw: Option<&Value>) -> Option<Value> {
     }
 }
 
+/// Whether the call speaks to the user in a T3 voice call.
+pub fn is_speech(name: &str) -> bool {
+    name.ends_with("voice_speak") || name.ends_with("voice_release_draft")
+}
+
 /// A tool call without the tools that only pass it on.
 pub struct Call {
     pub name: String,

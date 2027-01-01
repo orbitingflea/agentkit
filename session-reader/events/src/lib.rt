@@ -16,5 +16,5 @@ mod user;
 
 pub use decode::Decoder;
 pub use event::{Event, Kind};
-pub use tool::{arguments, unwrap};
+pub use tool::{arguments, is_speech, unwrap};
 pub use user::classify;
