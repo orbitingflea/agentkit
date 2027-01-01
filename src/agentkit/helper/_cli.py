@@ -1,6 +1,7 @@
 """Detached worker runtime, batch dispatch, and non-blocking sweep."""
 
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from typing import Any
 from agentkit.helper import Config
 from agentkit.helper._active import RESERVED, ActiveSessions, helper_folders, subdirs
 from agentkit.helper._config import (
+    DEFAULT_MAX_CONCURRENCY,
     FULL_SWEEP_S,
     forward_env_names,
     max_concurrency,
@@ -19,7 +21,20 @@ from agentkit.helper._config import (
 from agentkit.helper._fs import home, open_regular
 from agentkit.helper._root import Root, retire_session, sweep_path
 
-_UNIT = ["--user", "--no-block", "--collect", "--quiet", "--working-directory=/"]
+# A worker stays with a busy root for this time. After it, each other root gets one batch.
+WORKER_S = 30.0
+# How long a sweep waits for a worker slot. It is longer than WORKER_S, so that a busy root frees
+# a slot meanwhile, and shorter than the minute between sweeps.
+SWEEP_WAIT_S = 45.0
+_SWEEP_POLL_S = 0.05
+_UNIT = [
+    "--user",
+    "--no-block",
+    "--collect",
+    "--quiet",
+    "--working-directory=/",
+    "--description=agentkit helper run",
+]
 _XDG = ("XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME")
 _ENV = (
     "HOME",
@@ -32,8 +47,10 @@ _ENV = (
 )
 
 
-def spawn(root: Path, *, extra_env: Iterable[str] = ()) -> None:
-    cmd = [sys.executable, "-P", "-m", "agentkit", "helper", "run", str(root)]
+def spawn(root: Path, *more: Path, extra_env: Iterable[str] = ()) -> None:
+    """Start one detached worker for all these roots."""
+    cmd = [sys.executable, "-P", "-m", "agentkit", "helper", "run"]
+    cmd += map(str, (root, *more))
     keys = dict.fromkeys((*_ENV, *extra_env))
     env = {k: os.environ[k] for k in keys if k in os.environ}
     args = [cmd[0], *(a.replace("$", "$$") for a in cmd[1:])]
@@ -89,7 +106,8 @@ def batch(root: Path, conf: Config, *, slot_poll_interval: float = 0.25) -> bool
             _slots.append_concurrency_log(state_root, rec)
 
 
-def run(root: Path, conf: Config) -> None:
+def run(root: Path, conf: Config, until: float = math.inf) -> None:
+    """Drain a root. At the monotonic time `until`, leave the rest to the next sweep."""
     r = Root(root)
     before = {f.name for f in r.queued()}
     while before:
@@ -97,23 +115,80 @@ def run(root: Path, conf: Config) -> None:
             if not got:
                 return
             while batch(root, conf):
-                pass
+                if time.monotonic() >= until:
+                    return
         after = {f.name for f in r.queued()}
-        if after and after <= before:
+        if (after and after <= before) or time.monotonic() >= until:
             break
         before = after
+
+
+def work(roots: list[Path], conf: Config) -> bool:
+    """Run each root in turn in one worker slot. Without a free slot, leave all to the next sweep."""
+    from agentkit.helper._workers import take_worker
+
+    lease = take_worker(Root(roots[0]).state_root, max_concurrency(conf))
+    if lease is None:
+        return True
+    until = time.monotonic() + WORKER_S
+    ok = True
+    try:
+        for root in roots:
+            try:
+                run(root, conf, until)
+            except Exception:
+                logging.getLogger(__name__).exception("worker failed for %s", root)
+                ok = False
+    finally:
+        lease.release()
+    return ok
+
+
+def _spawn_workers(
+    state_root: Path,
+    ready: list[Path],
+    cap: int,
+    extra_env: tuple[str, ...],
+    wait_s: float,
+) -> list[Path]:
+    """Split the ready roots between the free worker slots."""
+    from agentkit.helper._workers import claim_workers
+
+    if not ready:
+        return []
+    log = logging.getLogger(__name__)
+    deadline = time.monotonic() + wait_s
+    try:
+        while not (workers := claim_workers(state_root, cap, len(ready))):
+            if time.monotonic() >= deadline:
+                return []
+            time.sleep(_SWEEP_POLL_S)
+    except OSError:
+        log.exception("worker slots unavailable in %s", state_root)
+        return []
+    failed: set[Path] = set()
+    for i in range(workers):
+        share = ready[i::workers]
+        try:
+            spawn(*share, extra_env=extra_env)
+        except Exception:
+            log.exception("sweep spawn failed for %s", share)
+            failed.update(share)
+    return [root for root in ready if root not in failed]
 
 
 def sweep(
     state_root: Path | None = None,
     *,
     extra_env: Iterable[str] = (),
+    cap: int = DEFAULT_MAX_CONCURRENCY,
+    wait_s: float = 0.0,
 ) -> list[Path]:
+    """Hand all ready roots to workers. Wait up to `wait_s` when no worker slot is free."""
     log = logging.getLogger(__name__)
     base = home("XDG_STATE_HOME", ".local/state") if state_root is None else state_root
     now = time.time()
-    extra = tuple(extra_env)
-    spawned: list[Path] = []
+    ready: list[Path] = []
     index = ActiveSessions(base)
     sessions = index.sessions(now, FULL_SWEEP_S)
     full = indexed = sessions is None
@@ -140,10 +215,9 @@ def sweep(
                 with r.lock() as got:
                     pass
                 if got:
-                    spawn(root, extra_env=extra)
-                    spawned.append(root)
+                    ready.append(root)
             except Exception:
-                log.exception("sweep spawn failed for %s", root)
+                log.exception("cannot check %s", root)
         try:
             if full and session_active:
                 index.add(session)
@@ -157,7 +231,7 @@ def sweep(
             index.set_complete(now)
         except OSError:
             log.exception("cannot complete the index in %s", base)
-    return spawned
+    return _spawn_workers(base, ready, cap, tuple(extra_env), wait_s)
 
 
 def _load_config(file: Path) -> Config:
@@ -182,9 +256,9 @@ def _load_config(file: Path) -> Config:
 def entrypoint(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if args in (["--help"], ["-h"]):
-        print("usage: agentkit helper {sweep,run ROOT}")
+        print("usage: agentkit helper {sweep,run ROOT...}")
         return 0
-    if args != ["sweep"] and not (len(args) == 2 and args[0] == "run"):
+    if args != ["sweep"] and not (len(args) >= 2 and args[0] == "run"):
         return 1
     os.umask(0o077)
     from agentkit.modules import enabled, helper_config
@@ -200,7 +274,10 @@ def entrypoint(argv: list[str] | None = None) -> int:
         return 2
     conf = helper_config(conf, active)
     if args == ["sweep"]:
-        sweep(extra_env=forward_env_names(conf))
+        sweep(
+            extra_env=forward_env_names(conf),
+            cap=max_concurrency(conf),
+            wait_s=SWEEP_WAIT_S,
+        )
         return 0
-    run(Path(args[1]), conf)
-    return 0
+    return 0 if work([Path(arg) for arg in args[1:]], conf) else 1

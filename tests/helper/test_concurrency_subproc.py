@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
-from agentkit.helper import _cli, _slots
+from agentkit.helper import _cli, _slots, _workers
 from agentkit.helper._root import Root
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -141,38 +143,151 @@ def _setup_subproc_fixture(
     return state_home / "agentkit-helper", trace_path, env
 
 
-def test_real_subprocesses_enforce_concurrency_cap_and_log_wait(
-    tree: Any,
-) -> None:
-    state_root, trace_path, env = _setup_subproc_fixture(
-        tree.tmp, max_concurrency=2, sleep_s=0.35
+def _start(env: dict[str, str], *args: str) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [sys.executable, "-B", "-m", "agentkit", "helper", *args], env=env
     )
-    roots = [_queue_one(state_root, f"sess-{i}") for i in range(6)]
-    procs = [
-        subprocess.Popen(
-            [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(r)],
-            env=env,
-        )
-        for r in roots
-    ]
-    for p in procs:
-        assert p.wait(timeout=20) == 0
 
+
+def _queued(root: Path) -> list[str]:
+    return [p.name for p in (root / "queue").glob("*.json")]
+
+
+def _peak_turns(trace_path: Path) -> int:
     events = [json.loads(line) for line in trace_path.read_text("utf-8").splitlines()]
     events.sort(key=lambda e: (e["t"], 0 if e["ev"] == "end" else 1))
-    active = 0
-    peak = 0
+    active = peak = 0
     for ev in events:
         active += 1 if ev["ev"] == "start" else -1
         peak = max(peak, active)
-    assert peak == 2
+    return peak
 
+
+def test_sweep_drains_a_burst_with_no_more_workers_than_max_concurrency(
+    tree: Any,
+) -> None:
+    state_root, trace_path, env = _setup_subproc_fixture(
+        tree.tmp, max_concurrency=2, sleep_s=0.1
+    )
+    pids = tree.tmp / "pids"
+    (tree.tmp / "bin" / "systemd-run").write_text(
+        '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\n'
+        f'"$@" &\necho $! >> {shlex.quote(str(pids))}\n',
+        "utf-8",
+    )
+    roots = [_queue_one(state_root, f"sess-{i}") for i in range(12)]
+
+    assert _start(env, "sweep").wait(timeout=20) == 0
+    deadline = time.monotonic() + 20.0
+    while any(map(_queued, roots)) and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    assert [root for root in roots if _queued(root)] == []
+    assert len(pids.read_text("utf-8").split()) == 2
+    assert _peak_turns(trace_path) == 2
+
+
+def test_surplus_workers_exit_at_once_and_leave_their_events_queued(
+    tree: Any,
+) -> None:
+    state_root, trace_path, env = _setup_subproc_fixture(
+        tree.tmp, max_concurrency=2, sleep_s=3.0
+    )
+    roots = [_queue_one(state_root, f"sess-{i}") for i in range(6)]
+    procs = [_start(env, "run", str(root)) for root in roots]
+    deadline = time.monotonic() + 20.0
+    while (
+        sum(p.poll() is None for p in procs) > 2 or not trace_path.exists()
+    ) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    left = [root for root, p in zip(roots, procs, strict=True) if p.poll() is not None]
+    assert len(left) == 4
+    assert all(_queued(root) and not (root / "state.json").exists() for root in left)
+
+    for p in procs:
+        assert p.wait(timeout=20) == 0
+    assert [root for root in roots if _queued(root)] == left
+    assert _peak_turns(trace_path) == 2
+
+    fast = {**env, "TEST_TURN_SLEEP_S": "0.01"}
+    assert _start(fast, "run", *map(str, left)).wait(timeout=20) == 0
+    assert [root for root in roots if _queued(root)] == []
     rows = tree.read_telemetry(state_root)
     assert len(rows) == 6
     assert all(0 <= r["slot"] < 2 and r["max_concurrency"] == 2 for r in rows)
-    assert any(r["slot_wait_ms"] > 0 for r in rows)
-    assert all(r["duration_ms"] >= 200 for r in rows)
-    assert _cli.sweep(state_root) == []
+
+
+def test_worker_continues_with_the_next_root_after_an_error(
+    tree: Any, monkeypatch: Any
+) -> None:
+    roots = [_queue_one(tree.state_root, f"sess-{i}") for i in range(3)]
+    done: list[Path] = []
+
+    def run(root: Path, _conf: Any, _until: float) -> None:
+        if root == roots[0]:
+            raise RuntimeError("boom")
+        done.append(root)
+
+    monkeypatch.setattr(_cli, "run", run)
+    assert _cli.work(roots, {"max_concurrency": 1}) is False
+    assert done == roots[1:]
+    assert _cli.work(roots[1:], {"max_concurrency": 1}) is True
+
+
+def test_a_busy_root_leaves_its_worker_to_other_roots(
+    tree: Any, monkeypatch: Any
+) -> None:
+    roots = [_queue_one(tree.state_root, f"sess-{i}") for i in range(3)]
+    monkeypatch.setattr(_cli, "WORKER_S", 0.3, raising=False)
+    batches: list[Path] = []
+
+    def batch(root: Path, _conf: Any) -> bool:
+        # A new event arrives during each batch.
+        batches.append(root)
+        time.sleep(0.02)
+        if len(batches) > 100:
+            raise AssertionError("the worker never leaves the busy root")
+        return True
+
+    monkeypatch.setattr(_cli, "batch", batch)
+    assert _cli.work(roots, {"max_concurrency": 1}) is True
+    assert batches.count(roots[0]) > 1
+    assert batches[-2:] == roots[1:]
+    assert all(map(_queued, roots))
+
+
+def test_sweep_waits_for_a_worker_slot(tree: Any, monkeypatch: Any) -> None:
+    root = _queue_one(tree.state_root, "sess-waits")
+    spawned: list[Path] = []
+    monkeypatch.setattr(_cli, "spawn", lambda *roots, **_kw: spawned.extend(roots))
+    held = _workers.take_worker(tree.state_root, 1)
+    assert held is not None
+    assert _cli.sweep(tree.state_root, cap=1) == []
+    timer = threading.Timer(0.3, held.release)
+    timer.start()
+    assert _cli.sweep(tree.state_root, cap=1, wait_s=10) == [root]
+    timer.join()
+    assert spawned == [root]
+
+
+def test_a_claimed_worker_slot_is_not_given_out_twice(tree: Any) -> None:
+    state_root = tree.state_root
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+        claims = pool.map(lambda _: _workers.claim_workers(state_root, 4, 2), range(40))
+        assert sum(claims) == 4
+
+    # A worker takes a claimed slot. The slot is free when the worker ends.
+    lease = _workers.take_worker(state_root, 4)
+    assert lease is not None
+    assert _workers.claim_workers(state_root, 4, 4) == 0
+    lease.release()
+    assert _workers.claim_workers(state_root, 4, 4) == 1
+
+    # A claim ends by itself when no worker starts.
+    for slot in (state_root / "workers").iterdir():
+        old = time.time() - _workers.CLAIM_S - 1
+        os.utime(slot, (old, old))
+    assert _workers.claim_workers(state_root, 4, 9) == 4
 
 
 def test_sigkill_of_polling_waiter_leaves_state_and_queue_untouched(
@@ -211,7 +326,9 @@ def test_sigkill_of_polling_waiter_leaves_state_and_queue_untouched(
     assert Root(root).load()["crashes"] == {}
 
 
-def test_sigkill_of_slot_holder_unblocks_waiter_immediately(tree: Any) -> None:
+def test_sigkill_of_worker_frees_its_slot_and_sweep_recovers_its_root(
+    tree: Any,
+) -> None:
     tmp_path = tree.tmp
     state_root, _trace_path, env = _setup_subproc_fixture(
         tmp_path, max_concurrency=1, sleep_s=10.0
@@ -231,17 +348,13 @@ def test_sigkill_of_slot_holder_unblocks_waiter_immediately(tree: Any) -> None:
         time.sleep(0.02)
     assert entered.exists()
 
-    p_wait = subprocess.Popen(
-        [sys.executable, "-B", "-m", "agentkit", "helper", "run", str(r_wait)],
-        env=waiter_env,
-    )
-    time.sleep(0.2)
-    assert p_wait.poll() is None
+    assert _start(waiter_env, "run", str(r_wait)).wait(timeout=10) == 0
+    assert _queued(r_wait) == ["1.1.aaaaaaaa.json"]
 
     os.kill(p_hold.pid, signal.SIGKILL)
     assert p_hold.wait(timeout=5) == -signal.SIGKILL
-    assert p_wait.wait(timeout=5) == 0
-    assert list((r_wait / "queue").glob("*.json")) == []
+    assert _start(waiter_env, "run", str(r_wait)).wait(timeout=10) == 0
+    assert _queued(r_wait) == []
     rows = tree.read_telemetry(state_root)
     assert [r["session"] for r in rows] == ["s-next"]
     assert rows[0]["slot"] == 0

@@ -1,11 +1,14 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agentkit_hook_common::files::{open_regular, random_hex};
+
+/// How long a claimed worker slot waits for its worker. `helper/_workers.py` has the same value.
+const CLAIM: Duration = Duration::from_secs(30);
 
 fn now_epoch_nanos() -> u128 {
     SystemTime::now()
@@ -116,6 +119,54 @@ where
 /// Whether no worker holds the lock of this helper folder.
 pub fn try_probe_lock(root: &Path) -> bool {
     try_probe_lock_with(root, || {})
+}
+
+fn is_claimed(meta: &fs::Metadata) -> bool {
+    meta.modified()
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < CLAIM))
+}
+
+fn claim(path: &Path) -> io::Result<bool> {
+    let mut new = OpenOptions::new();
+    match open_regular(path, new.write(true).create_new(true).mode(0o600)) {
+        Ok(_) => return Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err),
+    }
+    // Do not lock a claimed slot, because its worker can need it at this moment.
+    if is_claimed(&fs::symlink_metadata(path)?) {
+        return Ok(false);
+    }
+    let (file, _) = open_regular(path, OpenOptions::new().append(true))?;
+    // SAFETY: the file is open for the whole call.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0
+        || is_claimed(&file.metadata()?)
+    {
+        return Ok(false);
+    }
+    file.set_modified(SystemTime::now())?;
+    Ok(true)
+}
+
+/// Claims up to `wanted` free worker slots for workers that start now. A limit of 0 means no limit.
+///
+/// The modification time of a slot file is the time of its claim. A worker clears it.
+pub(crate) fn claim_workers(state_home: &Path, cap: usize, wanted: usize) -> usize {
+    if cap == 0 || wanted == 0 {
+        return wanted;
+    }
+    let slots = state_home.join("workers");
+    let made = fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&slots);
+    if made.is_err() {
+        return 0;
+    }
+    (0..cap)
+        .filter(|slot| claim(&slots.join(format!("slot-{slot}.lock"))).unwrap_or(false))
+        .take(wanted)
+        .count()
 }
 
 #[cfg(test)]

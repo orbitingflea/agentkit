@@ -15,14 +15,15 @@ use agentkit_hook_common::modules::load_disabled_modules;
 use agentkit_hook_common::t3::{decode_t3_target, js_trim, T3_TOKEN_PREFIX};
 use serde_json::{Map, Value};
 
-use io::mark_active;
 pub use io::{atomic_write_bytes, enqueue_bytes, try_probe_lock};
+use io::{claim_workers, mark_active};
 use spawn::spawn_workers;
 pub use state::{due, load_state, HelperState};
 
 /// The worker reads the queued event with Python, whose JSON reader and its callers share a limit of
 /// 1,000 levels.
 const MAX_QUEUED_JSON_DEPTH: usize = 900;
+const DEFAULT_MAX_CONCURRENCY: usize = 4;
 
 /// The helper folder in an XDG base folder. The XDG standard says to ignore a relative value.
 fn agentkit_helper_home(env_var: &str, default_rel: &str) -> Option<PathBuf> {
@@ -47,6 +48,13 @@ fn now_epoch_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
+}
+
+fn max_concurrency(conf: &toml::Table) -> usize {
+    conf.get("max_concurrency")
+        .and_then(toml::Value::as_integer)
+        .and_then(|cap| usize::try_from(cap).ok())
+        .unwrap_or(DEFAULT_MAX_CONCURRENCY)
 }
 
 fn forward_env_names(conf: &toml::Table) -> Vec<String> {
@@ -86,7 +94,7 @@ fn state_bucket_name(ev_map: &Map<String, Value>, sid: &str) -> Option<String> {
     Some(hex_encode(sid.as_bytes()))
 }
 
-/// Queue one event for each due helper and wake its worker.
+/// Queue one event for each due helper and wake its worker if a worker slot is free.
 /// Returns an error when the event is unreadable, or naming every queue that could not store it.
 pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
     if raw.trim().is_empty() {
@@ -210,7 +218,8 @@ pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
         }
     }
     let extra_env = forward_env_names(&conf);
-    spawn_workers(&to_spawn, &extra_env);
+    let workers = claim_workers(&state_home, max_concurrency(&conf), to_spawn.len());
+    spawn_workers(&to_spawn, workers, &extra_env);
     if lost.is_empty() {
         Ok(())
     } else {

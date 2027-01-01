@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::io::AsRawFd;
 use std::time::{Duration, Instant};
 
 use crate::common::{queued, stop_event, wait_for_file, Home};
@@ -100,4 +101,89 @@ fn partial_systemd_run_stall_keeps_healthy_helper_on_systemd() {
         !fallback_out.contains(&run_b),
         "healthy beta helper must not double-spawn via fallback, got: {fallback_out:?}"
     );
+}
+
+#[test]
+fn hook_starts_no_more_workers_than_free_worker_slots() {
+    let config = format!("max_concurrency = 2\n{TWO_HELPER_CONFIG}");
+    let home = Home::new("agentkit-helper-worker-slots", &config);
+    let systemd_log = home.tmp.join("systemd.txt");
+    home.script(
+        "systemd-run",
+        &format!("printf '%s\\n' \"$*\" >> \"{}\"", systemd_log.display()),
+    );
+    let started = || fs::read_to_string(&systemd_log).unwrap_or_default();
+    let slots = home.state.join("agentkit-helper/workers");
+    fs::create_dir_all(&slots).unwrap();
+    let hold = |slot: usize| {
+        let file = fs::File::create(slots.join(format!("slot-{slot}.lock"))).unwrap();
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(rc, 0);
+        file
+    };
+    // A worker clears the time of its slot file, which ends the claim on the slot.
+    let free = |slot: usize| {
+        let file = fs::File::open(slots.join(format!("slot-{slot}.lock"))).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    };
+
+    // 1. Every slot is taken: the events are queued for the sweep and no worker starts.
+    let first = hold(0);
+    let second = hold(1);
+    home.run(&stop_event("sess-full"), &[]);
+    assert_eq!(queued(&home.root("sess-full", "alpha")), 1);
+    assert_eq!(queued(&home.root("sess-full", "beta")), 1);
+    assert_eq!(started(), "");
+
+    // 2. One slot is free: one worker gets both helper folders.
+    drop(second);
+    free(1);
+    home.run(&stop_event("sess-one"), &[]);
+    let both = format!(
+        "helper run {} {}\n",
+        home.root("sess-one", "alpha").display(),
+        home.root("sess-one", "beta").display()
+    );
+    assert!(started().ends_with(&both), "got: {:?}", started());
+    assert_eq!(started().lines().count(), 1);
+
+    // 3. Both slots are free: each helper folder gets its own worker.
+    drop(first);
+    free(0);
+    free(1);
+    home.run(&stop_event("sess-two"), &[]);
+    assert_eq!(started().lines().count(), 3);
+
+    // 4. A limit of 0 means no limit.
+    let _held = (hold(0), hold(1));
+    let unlimited = config.replace("max_concurrency = 2", "max_concurrency = 0");
+    fs::write(home.cfg.join("agentkit-helper/config.toml"), unlimited).unwrap();
+    home.run(&stop_event("sess-unlimited"), &[]);
+    assert_eq!(started().lines().count(), 5);
+}
+
+#[test]
+fn simultaneous_hooks_share_the_free_worker_slots() {
+    let config = format!("max_concurrency = 3\n{TWO_HELPER_CONFIG}");
+    let home = Home::new("agentkit-helper-worker-claims", &config);
+    let systemd_log = home.tmp.join("systemd.txt");
+    home.script(
+        "systemd-run",
+        &format!("printf '%s\\n' \"$*\" >> \"{}\"", systemd_log.display()),
+    );
+
+    let hooks: Vec<_> = (0..12)
+        .map(|i| home.spawn(&stop_event(&format!("sess-{i}")), &[]))
+        .collect();
+    for hook in hooks {
+        assert!(hook.wait_with_output().unwrap().status.success());
+    }
+
+    // No worker has taken its slot yet, so the slots stay claimed.
+    let started = fs::read_to_string(&systemd_log).unwrap();
+    assert_eq!(started.lines().count(), 3, "got: {started}");
+    for i in 0..12 {
+        assert_eq!(queued(&home.root(&format!("sess-{i}"), "alpha")), 1);
+        assert_eq!(queued(&home.root(&format!("sess-{i}"), "beta")), 1);
+    }
 }
