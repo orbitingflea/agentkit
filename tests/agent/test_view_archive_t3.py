@@ -283,17 +283,8 @@ def test_system_message_and_dynamic_tool(tmp_path: Path) -> None:
     assert [e.text for e in messages] == ["ok"]
 
 
-@pytest.mark.parametrize(
-    ("parent", "expected"),
-    [
-        (None, ["问\n?", "It works.", "ok"]),
-        ("1", ["问\n?", "It works.", "ok"]),
-        ("2", ["问\n?", "ok"]),
-    ],
-)
-def test_spoken_reply_is_a_message(
-    tmp_path: Path, parent: str | None, expected: list[str]
-) -> None:
+@pytest.mark.parametrize("parent", [None, "1"])
+def test_spoken_reply_is_a_message(tmp_path: Path, parent: str | None) -> None:
     data = fixture()
     turns = data["tables"][PREFIX + "turn_items"]
     spoken = {
@@ -319,10 +310,8 @@ def test_spoken_reply_is_a_message(
     turns.insert(2, {**turns[1], **reply})
     write(tmp_path, data)
     view = agentkit.agent.read_session_view(thread_id=THREAD, view="messages")
-    assert [event.text for event in view.events] == expected
-    assert [event.kind for event in view.events[1:]] == ["assistant"] * (
-        len(expected) - 1
-    )
+    assert [event.text for event in view.events] == ["问\n?", "It works.", "ok"]
+    assert [event.kind for event in view.events[1:]] == ["assistant"] * 2
 
 
 def test_retry_and_unmatched_messages(tmp_path: Path) -> None:

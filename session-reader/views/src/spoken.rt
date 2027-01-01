@@ -1,4 +1,4 @@
-use events::Event;
+use events::{Event, is_speech};
 use json::Value;
 
 fn result(output: &Value) -> Option<Value> {
@@ -16,9 +16,7 @@ fn result(output: &Value) -> Option<Value> {
 
 /// Gives the part of a spoken reply that the user heard.
 pub fn heard(call: &Event, answer: &Event) -> Option<String> {
-    let name = call.tool_name.as_deref()?;
-    let is_speech = name.ends_with("voice_speak") || name.ends_with("voice_release_draft");
-    if !is_speech || call.is_error == Some(true) || answer.is_error == Some(true) {
+    if !is_speech(call.tool_name.as_deref()?) || call.is_error == Some(true) || answer.is_error == Some(true) {
         return None;
     }
     let spoken = result(&json::parse(answer.output.as_deref()?)?)?;
