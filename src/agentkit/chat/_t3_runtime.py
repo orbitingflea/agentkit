@@ -15,24 +15,11 @@ from agentkit.chat._t3_client import T3Client, live_thread, rpc
 from agentkit.chat._t3_failures import is_int_seq
 from agentkit.chat._types import SessionInvalidError
 from agentkit.chat._validate import check_str, positive_int, require_str
+from agentkit.chat._voice_part import VoicePart
 
 if TYPE_CHECKING:
     from agentkit.chat._t3_voice import T3Voice
 
-# Marks a message as meeting speech, so T3 Code lets its fast agent hear it too and
-# tells the agents to answer with `voice_speak`.
-_VOICE_CONTEXT: dict[str, Any] = {
-    "version": 1,
-    "records": [
-        {
-            "version": 1,
-            "contextId": "fork_live_voice",
-            "kind": "fork-live-voice",
-            "label": "Live voice",
-            "payload": {"replyMode": "spoken", "surface": "meeting"},
-        }
-    ],
-}
 # Matches JavaScript's String.prototype.trim() (WhiteSpace + LineTerminator).
 _JS_WHITESPACE = (
     " \t\r\n\v\f\xa0\ufeff\u1680"
@@ -40,6 +27,28 @@ _JS_WHITESPACE = (
     "\u2028\u2029\u202f\u205f\u3000"
 )
 logger = logging.getLogger("agentkit.chat.t3code")
+
+
+def _voice_context(part: VoicePart | None, earlier: Sequence[str]) -> dict[str, Any]:
+    """Mark a message as meeting speech.
+
+    T3 Code then lets its fast agent hear it too and tells the agents to answer with
+    `voice_speak`. After a preliminary `part` they only prepare until the rest arrives.
+    `earlier` are the T3 ids of the parts sent before, in the order they were spoken.
+    """
+    payload: dict[str, Any] = {"replyMode": "spoken", "surface": "meeting"}
+    if part is not None:
+        payload |= {"chunkRole": part.role, "utteranceId": part.utterance_id}
+        if earlier:
+            payload["precedingMessageIds"] = list(earlier)
+    record = {
+        "version": 1,
+        "contextId": "fork_live_voice",
+        "kind": "fork-live-voice",
+        "label": "Live voice",
+        "payload": payload,
+    }
+    return {"version": 1, "records": [record]}
 
 
 def _has_any(messages: list[Any], prompts: Sequence[str]) -> bool:
@@ -59,6 +68,7 @@ class T3Runtime:
     max_file_bytes = 10 * 1024 * 1024
     max_turn_files = 100
     async_turns = True
+    takes_voice_parts = True
 
     def __init__(
         self,
@@ -121,6 +131,9 @@ class T3Runtime:
         self._lock = threading.Lock()
         self._pending_prompts: BoundedDict[str, str] = BoundedDict(cap)
         self._sent_prompts: BoundedDict[str, str] = BoundedDict(cap)
+        self._sent_parts: BoundedDict[tuple[str, str], tuple[str, ...]] = BoundedDict(
+            cap
+        )
         self._watchers: set[object] = set()
         self._voice: T3Voice | None = None
         self._observed_snapshot_seq: int | None = None
@@ -210,6 +223,7 @@ class T3Runtime:
         input_text: str,
         env: Mapping[str, str],
         files: Sequence[Attachment] = (),
+        voice_part: VoicePart | None = None,
     ) -> None:
         with self._lock:
             pending = self._pending_prompts.get(session_id, "")
@@ -227,6 +241,11 @@ class T3Runtime:
         command_id = str(uuid.uuid4())
         message_id = str(uuid.uuid4())
         attachments = [self._client.upload(file) for file in files]
+        context: dict[str, Any] | None = None
+        if chat_thread_id is not None:
+            context = _voice_context(
+                voice_part, self._earlier_parts(session_id, voice_part)
+            )
 
         def attempt(deadline: float) -> None:
             with self._client.connect(deadline) as ws:
@@ -252,8 +271,8 @@ class T3Runtime:
                     "createdBy": "user",
                     "creationSource": "web",
                 }
-                if chat_thread_id is not None:
-                    command["context"] = _VOICE_CONTEXT
+                if context is not None:
+                    command["context"] = context
                 result = rpc(ws, "orchestration.dispatchCommand", command, deadline)
                 if voice is not None and chat_thread_id is not None:
                     voice.speak_in(session_id, chat_thread_id)
@@ -274,6 +293,8 @@ class T3Runtime:
                 self._pending_dispatches.pop(session_id, None)
             raise
         self._drop_pending(session_id)
+        if context is not None and voice_part is not None:
+            self._note_part(session_id, voice_part, message_id)
 
     def attach_voice(self, voice: T3Voice) -> None:
         """Send later turns as voice whenever `voice` can join the thread's call."""
@@ -341,6 +362,22 @@ class T3Runtime:
                 )
 
         self._client.with_retries(attempt)
+
+    def _earlier_parts(
+        self, session_id: str, part: VoicePart | None
+    ) -> tuple[str, ...]:
+        if part is None:
+            return ()
+        with self._lock:
+            return self._sent_parts.get((session_id, part.utterance_id), ())
+
+    def _note_part(self, session_id: str, part: VoicePart, message_id: str) -> None:
+        key = (session_id, part.utterance_id)
+        with self._lock:
+            if part.role == "final":
+                self._sent_parts.pop(key, None)
+            else:
+                self._sent_parts[key] = (*self._sent_parts.get(key, ()), message_id)
 
     def _drop_pending(self, session_id: str) -> None:
         with self._lock:

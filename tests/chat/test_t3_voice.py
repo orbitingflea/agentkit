@@ -7,14 +7,16 @@ from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from support.chat import RecordingAdapter, chat, wait_until
-from support.t3_server import FakeT3, make_t3_runtime
+from support.t3_server import DISPATCH_TAG, FakeT3, make_t3_runtime
 from websockets.exceptions import ConnectionClosed
 
 from agentkit.chat import Core, DeliveryUnknown, PartialDelivery, Router
+from agentkit.chat._router import Ingested
+from agentkit.chat._voice_part import VoicePart
 from agentkit.chat.t3code import T3Voice
 
 _ALOUD = "SPEAK, and never use --after"
@@ -51,6 +53,23 @@ def _hear(fake: FakeT3, router: Router, text: str) -> dict[str, Any]:
     """Let someone in the meeting say `text`, and return the message that T3 gets."""
     router.on_message("p1", "k1", text)
     return fake.commands("message.dispatch")[-1]
+
+
+def _hear_part(
+    fake: FakeT3,
+    router: Router,
+    utterance_id: str,
+    role: Literal["preliminary", "final"],
+) -> tuple[str, dict[str, Any]]:
+    """Let T3 get a part of a long utterance; return its message id and voice payload."""
+    part = VoicePart(utterance_id, role)
+    router.on_message("p1", "k1", role, blocks_post=False, voice_part=part)
+    return _last_voice(fake)
+
+
+def _last_voice(fake: FakeT3) -> tuple[str, dict[str, Any]]:
+    command = fake.commands("message.dispatch")[-1]
+    return command["messageId"], command["context"]["records"][0]["payload"]
 
 
 def _say(fake: FakeT3, thread_id: str, *sentences: str) -> dict[str, Any]:
@@ -96,6 +115,81 @@ def test_agents_hear_and_speak_through_the_voice_call(
     assert second["text"] == f"[{ids[2]}] again"
     assert first["context"] == second["context"] == _CONTEXT
     assert len(fake.calls) == 1
+
+
+def test_parts_of_long_speech_name_the_parts_sent_before(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    plain = {"replyMode": "spoken", "surface": "meeting"}
+    with _meeting(fake, tmp_path) as (_, router, _):
+        early = {**plain, "chunkRole": "preliminary"}
+        first, voice = _hear_part(fake, router, "u-a", "preliminary")
+        assert voice == {**early, "utteranceId": "u-a"}
+        other, voice = _hear_part(fake, router, "u-b", "preliminary")
+        assert voice == {**early, "utteranceId": "u-b"}
+        second, voice = _hear_part(fake, router, "u-a", "preliminary")
+        assert voice == {
+            **early,
+            "utteranceId": "u-a",
+            "precedingMessageIds": [first],
+        }
+        for utterance_id, ids in (("u-a", [first, second]), ("u-b", [other])):
+            assert _hear_part(fake, router, utterance_id, "final")[1] == {
+                **plain,
+                "chunkRole": "final",
+                "utteranceId": utterance_id,
+                "precedingMessageIds": ids,
+            }
+
+
+def test_parts_that_reach_t3_together_are_one_message(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    plain = {"replyMode": "spoken", "surface": "meeting"}
+
+    def ingest(text: str, part: VoicePart | None = None) -> Ingested:
+        return router.ingest_message("p1", "k1", text, voice_part=part)
+
+    with _meeting(fake, tmp_path) as (_, router, _):
+        ingest("early", VoicePart("u-a", "preliminary"))
+        router.dispatch_ingested(ingest("rest", VoicePart("u-a", "final")))
+        assert _last_voice(fake)[1] == {
+            **plain,
+            "chunkRole": "final",
+            "utteranceId": "u-a",
+        }
+
+        ingest("a question")
+        router.dispatch_ingested(ingest("early", VoicePart("u-b", "preliminary")))
+        assert _last_voice(fake)[1] == plain
+        assert _hear_part(fake, router, "u-b", "final")[1] == {
+            **plain,
+            "chunkRole": "final",
+            "utteranceId": "u-b",
+        }
+
+
+def test_a_part_that_t3_did_not_get_goes_with_the_next_one(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    with _meeting(fake, tmp_path) as (_, router, _):
+        _hear(fake, router, "hello")
+        count = len(fake.commands("message.dispatch"))
+        fake.failures[DISPATCH_TAG] = [
+            {
+                "_tag": "OrchestrationV2DispatchCommandError",
+                "commandId": "c-1",
+                "commandType": "message.dispatch",
+                "message": "Provider is busy",
+            }
+        ]
+        with pytest.raises(RuntimeError, match="Provider is busy"):
+            _hear_part(fake, router, "u-a", "preliminary")
+        _, voice = _hear_part(fake, router, "u-a", "final")
+        sent = fake.commands("message.dispatch")[count:]
+        assert "preliminary" in sent[-1]["text"] and "final" in sent[-1]["text"]
+        assert voice["chunkRole"] == "final"
+        assert "precedingMessageIds" not in voice
 
 
 def test_a_server_without_voice_calls_gets_plain_messages(

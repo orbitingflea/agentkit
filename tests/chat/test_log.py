@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 
@@ -23,6 +23,7 @@ from agentkit.chat._types import (
     Thread,
     ThreadLog,
 )
+from agentkit.chat._voice_part import VoicePart
 
 
 def _msg(
@@ -264,3 +265,38 @@ def test_store_log_and_core_thread_log_integration(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="Core is closed"):
         core.thread_log("p1", "t1")
+
+
+@pytest.mark.parametrize("role", ["preliminary", "final"])
+def test_voice_part_survives_a_restart(
+    tmp_path: Path, role: Literal["preliminary", "final"]
+) -> None:
+    store, part = ThreadStore(tmp_path), VoicePart("u-a", role)
+    store.append_message("p1", "t1", "user", "plain")
+    store.append_message("p1", "t1", "user", "clip", voice_part=part)
+    messages = ThreadStore(tmp_path).list_messages("p1", "t1")
+    assert [message.voice_part for message in messages] == [None, part]
+    with pytest.raises(TypeError, match="voice_part must be a VoicePart"):
+        store.append_message("p1", "t1", "user", "x", voice_part=cast(Any, role))
+
+
+@pytest.mark.parametrize(
+    "voice_part",
+    [
+        "null",
+        '{"utterance_id":"u-a"}',
+        '{"utterance_id":"u a","role":"final"}',
+        '{"utterance_id":1,"role":"final"}',
+        '{"utterance_id":"u-a","role":"other"}',
+    ],
+)
+def test_read_log_rejects_a_malformed_voice_part(
+    tmp_path: Path, voice_part: str
+) -> None:
+    path = tmp_path / "bad.jsonl"
+    path.write_text(
+        '{"op":"add","id":"m-1","role":"user","text":"a","ts":"t","ext_id":"",'
+        f'"voice_part":{voice_part}}}\n'
+    )
+    with pytest.raises(ValueError, match="Malformed add record"):
+        read_log(path)

@@ -23,6 +23,7 @@ MODULE_LAYERS: dict[str, int] = {
     "_rpc": 0,
     "_attachments": 0,
     "_leak_guard": 0,
+    "_voice_part": 0,
     # 1: types & pure helpers
     "_types": 1,
     "_listing": 1,

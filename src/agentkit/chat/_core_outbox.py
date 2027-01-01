@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypedDict, TypeVar, Unpack
 
+from agentkit.chat import _log
 from agentkit.chat import _types as T
 from agentkit.chat._adapter_port import AdapterPort
 from agentkit.chat._attachments import FileInput, StagedFiles, resolve_attachments
@@ -32,14 +33,11 @@ class DuplicateMessage(Exception):
     """The caller required a new message but its external ID was already stored."""
 
 
-class ReceiveOpts(TypedDict, total=False):
+class ReceiveOpts(T.MessageMarks, total=False):
     require_new: bool
     ext_id: str
     reply_to_ext_id: str
     reply_fallback: str
-    reply_hint: str | None
-    addressed: bool
-    blocks_post: bool
     title_fixed: bool
     adoption_floor: int | None
     files: Sequence[FileInput]
@@ -196,8 +194,13 @@ class Outbox:
         ext_id = check_str(opts.get("ext_id", ""), "ext_id")
         r_ext = check_str(opts.get("reply_to_ext_id", ""), "reply_to_ext_id")
         r_fb = check_str(opts.get("reply_fallback", ""), "reply_fallback")
-        r_hint = opts.get("reply_hint")
-        addr, bp = opts.get("addressed", True), opts.get("blocks_post", True)
+        addr = opts.get("addressed", True)
+        marks: T.MessageMarks = {
+            "reply_hint": opts.get("reply_hint"),
+            "addressed": addr,
+            "blocks_post": opts.get("blocks_post", True),
+            "voice_part": opts.get("voice_part"),
+        }
         t_fix, floor = opts.get("title_fixed", False), opts.get("adoption_floor")
         segment(p, "project")
         require_str(key, "Thread key")
@@ -205,12 +208,11 @@ class Outbox:
         _bool(t_fix, "title_fixed")
         check_opt_uint(floor, "adoption_floor")
         check_str(text, "text")
-        _opt_str(r_hint, "reply_hint")
         _bool(opts.get("require_new", False), "require_new")
-        _bool(addr, "addressed")
-        _bool(bp, "blocks_post")
+        _log.check_marks(marks)
         st, rep = self._store, self._port.supports_reply
-        hint = r_hint if rep else None
+        if not rep:
+            marks["reply_hint"] = None
 
         def fmt(m: Message, ref: Message | None) -> str:
             tag = format_reply_tag(m, ref, fallback=r_fb) if rep else m.id
@@ -226,10 +228,8 @@ class Outbox:
                 text,
                 ext_id,
                 rid,
-                reply_hint=hint,
-                addressed=addr,
-                blocks_post=bp,
                 staged=staged,
+                **marks,
             )
             return m, fmt(m, ref)
 

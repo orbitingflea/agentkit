@@ -9,6 +9,7 @@ from typing import Any
 
 from agentkit.chat._attachments import Attachment
 from agentkit.chat._types import Runtime
+from agentkit.chat._voice_part import VoicePart
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +22,7 @@ class RuntimePort:
         self.max_file_bytes: int = getattr(runtime, "max_file_bytes", 0)
         self.max_turn_files: int = getattr(runtime, "max_turn_files", 0)
         self.async_turns: bool = getattr(runtime, "async_turns", False)
+        self._takes_voice_parts = getattr(runtime, "takes_voice_parts", False)
         fn = getattr(runtime, "has_pending_turn", None)
         self._has_pending_turn: Callable[[str], object] | None = (
             fn if callable(fn) else None
@@ -76,7 +78,10 @@ class RuntimePort:
         prompt: str,
         env: Mapping[str, str],
         files: Sequence[Attachment],
+        voice_part: VoicePart | None = None,
     ) -> None:
-        """Run one turn, passing `files` only when there are any."""
+        """Run one turn, passing `files` and `voice_part` only when there are any."""
         kwargs: dict[str, Any] = {"files": files} if files else {}
+        if voice_part is not None and self._takes_voice_parts:
+            kwargs["voice_part"] = voice_part
         self._runtime.turn(sid, prompt, env, **kwargs)

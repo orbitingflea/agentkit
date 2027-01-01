@@ -45,7 +45,7 @@ sources:
     title: "Status feed process supervision"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2027-01-01T13:05:05+00:00
+  at: 2027-01-01T13:31:04+00:00
 status: stable
 ---
 
@@ -62,7 +62,7 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
   - `Router(core, *, runtime, data_dir, system_prompt=DEFAULT_SYSTEM_PROMPT, max_open_threads=None, externals=())` owns runtime sessions, the agent IPC server, external backends, and many-to-many subscription rows. It runs one [`agentkit-delivery-core`](../delivery-core/README.md) (on `PATH`, or at `AGENTKIT_DELIVERY_CORE_BIN`), which decides who gets which messages, which posts must stop, and when typing signs change. The rows are stored atomically at `<data_dir>/router/subscriptions.json` (version 2; the router refuses to start on any other version and leaves the file as it is).[^router-store][^router-core]
 - **Flat file store:**
   - `Thread` (`id`, `key`, `title`, `status: open | done`, `follow: bool = True` persisted only when `false`, optional `title_auto: int | None`, `adoption_floor: int | None`) is stored atomically at `<data_dir>/<project>/threads/<id>.json`. Internal `Thread.id` stays inside Core and Router and never crosses the Adapter boundary.
-  - `Message` (`id`, `role: user | agent`, `text`, `ts`, optional `reply_to`, `reply_hint`, `files`, `author_id`, `addressed: bool = True`, `blocks_post: bool = True`) is built from an append-only JSONL log at `<data_dir>/<project>/threads/<id>.jsonl` (`add`, `edit`, and `delete` records, which also store platform `ext_id`; `addressed` and `blocks_post` are persisted only when `false`). The bytes of inbound attachments are copied to `<data_dir>/<project>/threads/<id>.files/<message_id>/` before the message is logged; `files` holds only their names. Reads recover from an unterminated trailing line and subsequent appends truncate the torn tail cleanly.
+  - `Message` (`id`, `role: user | agent`, `text`, `ts`, optional `reply_to`, `reply_hint`, `files`, `author_id`, `addressed: bool = True`, `blocks_post: bool = True`, `voice_part`) is built from an append-only JSONL log at `<data_dir>/<project>/threads/<id>.jsonl` (`add`, `edit`, and `delete` records, which also store platform `ext_id`; `addressed` and `blocks_post` are persisted only when `false`). The bytes of inbound attachments are copied to `<data_dir>/<project>/threads/<id>.files/<message_id>/` before the message is logged; `files` holds only their names. Reads recover from an unterminated trailing line and subsequent appends truncate the torn tail cleanly.
 - **Stable internal `msg_id` vs. platform `ext_id`:** Agents address messages by per-thread unguessable IDs (`m-<seq>-<6hex>`). Core maps `msg_id <-> ext_id` internally for replies, edits, and deletes so adapters do not maintain ID tables. Multi-message adapters raise `PartialDelivery(ext_id, cause)` on post-mutation failure or `DeliveryUnknown(cause, visible_ext_id)` when platform state is uncertain so Core records surviving or uncertain platform IDs.
 - **Incremental wake and cold rebuild:** Inbound human messages are logged in Core; addressed messages (`addressed=True`, default) reopen `done` threads and wake each subscribed session with unread messages since its cursor (excluding self-authored posts, splitting across turns when bounded by `max_turn_files`, with continuation lines indented by 2 spaces). Setting `blocks_post=False` on an addressed message (used by live voice clips) keeps it waking and reopening without raising `PostConflict` against an in-flight post, and the post does not advance cursors past it. Passive context messages (`addressed=False`) are stored without waking sessions, reopening `done` threads, or triggering `PostConflict`, and are delivered with the next addressed batch. Delivery cursors advance after a turn succeeds or the agent posts, but a post never moves one past undelivered files. A failed turn waits for the next addressed message. The next addressed message starts a session in a thread without subscribers. On `SessionInvalidError`, a new session takes over the subscriptions and gets up to 50 earlier messages before the unread ones; `edit --last` still works.[^delivery-core][^router-engine]
 
@@ -71,7 +71,7 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
 ### Adapter (`key`-only)
 
 - **Inbound (`-> Core / Router`):**
-  - `router.on_message(project, key, text, title=None, **opts) -> None` (or split commit/wake via `router.ingest_message(...) -> Ingested` and `router.dispatch_ingested(ingested) -> None`, with optional `ext_id`, `reply_to_ext_id`, `reply_fallback`, `reply_hint`, `addressed`, `blocks_post`, `title_fixed`, `adoption_floor`)
+  - `router.on_message(project, key, text, title=None, **opts) -> None` (or split commit/wake via `router.ingest_message(...) -> Ingested` and `router.dispatch_ingested(ingested) -> None`, with optional `ext_id`, `reply_to_ext_id`, `reply_fallback`, `reply_hint`, `addressed`, `blocks_post`, `voice_part`, `title_fixed`, `adoption_floor`)
   - `core.receive(project, key, text, title=None, **opts) -> tuple[Thread, Message, str, bool]`
   - `core.on_close(project, key) -> bool` and `core.on_rename(project, old_key, new_key, new_title=None, *, adopt_title=False, keep_shown=(), thread_id=None) -> bool`
   - `core.list_threads(project) -> list[ThreadSummary]`, `core.list_messages(project, key, *, limit=None) -> list[Message]`, and `core.thread_log(project, thread_id) -> ThreadLog`
@@ -99,7 +99,7 @@ The core needs only Python 3.11 or later. From the repository root, install `pip
 
 ### Runtime and External Backends
 
-- **Runtime:** `runtime.start(system_prompt) -> str` and `runtime.turn(session_id, input_text, env) -> None`. Setting `max_file_bytes` enables `files` in `turn` as open `(name, file)` pairs; optional `max_turn_files` caps attachments per turn. `Router.on_message`/`ingest_message` accept `files` and raise `ValueError` before storing if unsupported, empty, oversized, or over `max_turn_files`. Raw output stays private; only explicit `post`, `edit`, and `delete` reach chat.
+- **Runtime:** `runtime.start(system_prompt) -> str` and `runtime.turn(session_id, input_text, env) -> None`. Setting `max_file_bytes` enables `files` in `turn` as open `(name, file)` pairs; optional `max_turn_files` caps attachments per turn. Setting `takes_voice_parts` enables `voice_part` in `turn`, which is passed when every message of the turn is a part of the same utterance. `Router.on_message`/`ingest_message` accept `files` and raise `ValueError` before storing if unsupported, empty, oversized, or over `max_turn_files`. Raw output stays private; only explicit `post`, `edit`, and `delete` reach chat.
 - **ExternalBackend:** `list_channels() -> list[Channel]`, `list_threads(channel=None, *, status="open", limit=None) -> ThreadPage`, `read_thread(...)`, `post(...)`, and `open_thread(...)`. External backend errors are isolated per backend during cross-channel `list` and fallback `read`.[^external]
 
 ## Optional Integrations
@@ -128,6 +128,7 @@ T3 Code can put a second, faster agent next to the agent of a call's thread. Bot
 
 - **One speaker:** T3 Code decides which agent may write, and refuses text that is out of date. The bridge receives only the allowed text, posts it in the call's chat, and tells T3 Code whether it arrived. Late text never goes to the chat of another call.[^t3-voice]
 - **Speech:** each clip reaches T3 Code as a voice message with its length. A server with voice transcription gives an agent whose model does not accept audio the words instead.
+- **Long speech:** the bridge sends the first parts of long speech while the person still talks. T3 Code learns which clips belong together and which one ends the speech. Until the last part arrives, the thread's agent only prepares without changing files and says nothing. Then it answers all parts as one message. Speech that reaches the length limit of the bridge ends there, and what follows counts as new speech. If other messages reach T3 Code together with a part, the agent can answer at once.
 - **Settings:** the fast agent and its model are set in T3 Code under **Settings → Voice**. It is on for meetings by default. When it is off or its model is unavailable, the thread's agent answers alone.
 - **Older T3 Code:** a server without voice calls gets plain messages, and its agent answers with `agentkit chat t3 post`. The bridge checks this again at each message. An agent that follows more than one chat also gets plain messages.
 

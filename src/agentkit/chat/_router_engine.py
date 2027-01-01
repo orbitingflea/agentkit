@@ -22,11 +22,13 @@ from agentkit.chat._prompts import format_turn_prompt
 from agentkit.chat._router_core import DISK_ERRS, DeliveryCore, Logs, groups
 from agentkit.chat._router_store import AmbiguousSaveError, RouterStore, Row
 from agentkit.chat._runtime_port import RuntimePort
+from agentkit.chat._voice_part import VoicePart, join_voice_parts
 
 logger = logging.getLogger(__name__)
 _FAIL_NOTICE = "Failed to dispatch message to runtime."
 HISTORY_MESSAGES = 50
 Owner = tuple[str, ...]
+Turn = tuple[str, str, dict[str, str], list[Attachment], VoicePart | None]
 
 
 class _LostError(RuntimeError):
@@ -250,7 +252,7 @@ class DeliveryEngine:
         first_tid: str,
         prompt: str | None,
         stack: contextlib.ExitStack,
-    ) -> tuple[list[str], tuple[str, str, dict[str, str], list[Attachment]] | None]:
+    ) -> tuple[list[str], Turn | None]:
         logs: Logs = {}
         # Hold the session's thread locks across pick + file open + token issue so a
         # concurrent post_for cannot acknowledge undelivered files before
@@ -385,7 +387,7 @@ class DeliveryEngine:
         logs: Logs,
         prompt: str | None,
         stack: contextlib.ExitStack,
-    ) -> tuple[str, str, dict[str, str], list[Attachment]]:
+    ) -> Turn:
         tid, sid = step[1:3]
         fresh, renewed, shared = (flag == "1" for flag in step[3:6])
         start, *places = map(int, step[6:])
@@ -412,7 +414,7 @@ class DeliveryEngine:
         token = self._ipc.issue_token(sid)
         stack.callback(self._ipc.revoke_token, token)
         env = {T.ENV_SOCKET: self._ipc.socket_path, T.ENV_TOKEN: token}
-        return sid, text, env, files
+        return sid, text, env, files, join_voice_parts([m.voice_part for m in batch])
 
     def show_typing(self, *, strict: bool = False, retry: bool = False) -> None:
         """Make each typing call that is due; with `strict`, raise the error of a new one."""

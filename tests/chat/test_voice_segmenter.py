@@ -9,6 +9,7 @@ from typing import Any, cast
 import pytest
 from support.audio import silence, tone
 
+from agentkit.chat._voice_part import VoicePart
 from agentkit.chat._voice_segmenter import (
     MultiSpeakerSegmenter,
     VoiceSegmenterConfig,
@@ -91,10 +92,10 @@ def test_wall_clock_gap_between_pushes_splits_utterances() -> None:
     assert seg.push_pcm16("u1", tone(0.4), now=1.0) == []
     clips = seg.push_pcm16("u1", tone(0.3), now=3.0)
     assert len(clips) == 1
-    assert clips[0].utterance_id == "u-1"
     flushed = seg.flush_all()
     assert len(flushed) == 1
-    assert flushed[0].utterance_id == "u-2"
+    assert flushed[0].utterance_id != clips[0].utterance_id
+    assert clips[0].voice_part is flushed[0].voice_part is None
 
 
 def test_turn_endpoint_commits_on_short_pause_and_holds_on_false() -> None:
@@ -199,6 +200,18 @@ def test_early_preliminary_chunk_emits_on_pause_resume_not_silence() -> None:
     assert final[0].chunk_index == 2
     assert _wav_duration(final[0].wav_bytes) == pytest.approx(0.4, abs=0.02)
     assert "final 2" in format_voice_message(final[0])
+    utterance_id = prelim[0].utterance_id
+    assert prelim[0].voice_part == VoicePart(utterance_id, "preliminary")
+    assert final[0].voice_part == VoicePart(utterance_id, "final")
+
+
+def test_utterance_ids_differ_between_calls() -> None:
+    clips = []
+    for _ in range(2):
+        seg = MultiSpeakerSegmenter()
+        seg.push_pcm16("u1", tone(0.4), now=1.0)
+        clips += seg.flush_all()
+    assert len({clip.utterance_id for clip in clips}) == 2
 
 
 def test_multi_speaker_tracks_stay_isolated() -> None:

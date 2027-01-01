@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict
+
+from agentkit.chat._voice_part import VoicePart
 
 ThreadStatus = Literal["open", "done"]
 MessageRole = Literal["user", "agent"]
@@ -141,6 +143,16 @@ class Message:
     reply_hint: str | None = None
     addressed: bool = True
     blocks_post: bool = True
+    voice_part: VoicePart | None = None
+
+
+class MessageMarks(TypedDict, total=False):
+    """Optional `Message` fields that an inbound message sets by name."""
+
+    reply_hint: str | None
+    addressed: bool
+    blocks_post: bool
+    voice_part: VoicePart | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +245,9 @@ class Runtime(Protocol):
     valid only during the call. Router refuses attachments for other runtimes.
 
     A runtime whose `turn` returns before the agent is done sets `async_turns`.
+
+    A runtime that sets `takes_voice_parts` accepts `voice_part: VoicePart` in `turn`
+    when the whole input is a part of one utterance.
     """
 
     def start(self, system_prompt: str) -> str:
