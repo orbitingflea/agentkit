@@ -4,6 +4,8 @@ use json::Value;
 const PENDING: &str = "[Voice message: transcription pending]";
 const FAILED: &str = "[Voice message: transcription failed]";
 const NO_TEXT: &str = "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+const LIVE_VOICE: &str = "fork-live-voice";
+const EXCERPT_SIDE: usize = 25;
 const LINK: &str = "](t3-context://v1/file/";
 
 fn piece(entry: Option<&Value>) -> &str {
@@ -38,6 +40,62 @@ pub fn join<'a>(known: impl IntoIterator<Item = &'a Value>) -> Vec<(String, Valu
 pub fn card(written: &str, entry: Option<&Value>) -> String {
     let parts = [strip(written), strip(piece(entry))];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<&str>>().join("\n\n")
+}
+
+/// Shortens what the user selected to its first and last characters, on one line.
+fn excerpt(selected: &str) -> String {
+    let words: Vec<&str> = selected.split(is_space).filter(|word| !word.is_empty()).collect();
+    let line: Vec<char> = words.join(" ").chars().collect();
+    let text = |part: &[char]| strip(&part.iter().collect::<String>()).to_string();
+    match line.len() {
+        size if size <= EXCERPT_SIDE * 2 => text(&line),
+        size => format!("{}…{}", text(&line[..EXCERPT_SIDE]), text(&line[size - EXCERPT_SIDE..])),
+    }
+}
+
+/// Finds a place that T3 counts in UTF-16 units. A place inside a word moves to the start of the word.
+fn place(said: &str, units: i64) -> usize {
+    let mut seen = 0;
+    let mut word = None;
+    for (at, c) in said.char_indices() {
+        // Chinese, Japanese, Korean and Thai have no spaces between words.
+        let is_letter = c.is_alphanumeric() && c < '\u{e00}';
+        word = if is_letter { word.or(Some(at)) } else { None };
+        if seen >= units {
+            return word.unwrap_or(at);
+        }
+        seen += c.len_utf16() as i64;
+    }
+    said.len()
+}
+
+/// Puts a short mark where the user selected something while speaking.
+fn mark(said: &str, offsets: &[Value], selections: &[Value]) -> String {
+    if offsets.len() != selections.len() {
+        return said.to_string();
+    }
+    let mut out = String::new();
+    let mut from = 0;
+    for (offset, selection) in offsets.iter().zip(selections) {
+        // A selection that an earlier message already carried is not new here.
+        let is_held = selection.get("held").and_then(Value::as_bool) == Some(true);
+        let selected = selection.get("text").and_then(Value::as_text).filter(|_| !is_held);
+        let (Some(units), Some(selected)) = (offset.as_integer(), selected) else {
+            continue;
+        };
+        let at = place(said, units).max(from);
+        out.push_str(&said[from..at]);
+        if !out.is_empty() && !out.ends_with(is_space) {
+            out.push(' ');
+        }
+        out.push_str(&format!("[selected: \"{}\"]", excerpt(selected)));
+        if at < said.len() && !said[at..].starts_with(is_space) {
+            out.push(' ');
+        }
+        from = at;
+    }
+    out.push_str(&said[from..]);
+    out
 }
 
 fn fence(line: &str) -> Option<&str> {
@@ -99,6 +157,7 @@ fn link(line: &str) -> Option<(usize, usize, &str)> {
 
 struct Writer<'a> {
     voices: &'a [(String, Value)],
+    selections: &'a [Value],
     done: Vec<&'a str>,
     out: String,
 }
@@ -112,11 +171,11 @@ impl<'a> Writer<'a> {
             return;
         }
         self.done.push(id);
-        let said = piece(Some(entry));
+        let said = mark(piece(Some(entry)), list(entry.get("selectionOffsets")), self.selections);
         if !said.is_empty() && !self.out.is_empty() && !self.out.ends_with(is_space) {
             self.out.push_str("\n\n");
         }
-        self.out.push_str(said);
+        self.out.push_str(&said);
     }
 }
 
@@ -143,7 +202,10 @@ pub fn render(
         let id = records.iter().rev().find(is_named)?.get("attachmentId")?.as_text()?;
         Some(id).filter(|id| voices.iter().any(|(known, _)| known == id))
     };
-    let mut writer = Writer { voices, done: Vec::new(), out: String::new() };
+    let is_live = |record: &&Value| record.get("kind").and_then(Value::as_text) == Some(LIVE_VOICE);
+    let live = records.iter().find(is_live).and_then(|record| record.get("payload"));
+    let selections = list(live.and_then(|payload| payload.get("selections")));
+    let mut writer = Writer { voices, selections, done: Vec::new(), out: String::new() };
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     for (line, is_code) in lines.iter().zip(coded(&lines)) {
         let mut rest = *line;
@@ -194,6 +256,29 @@ mod tests {
         assert_eq!(rendered(other), format!("{other}\n\nShip Friday."));
         assert_eq!(rendered(&format!("Ultrathink: {NO_TEXT}")), "Ultrathink:\n\nShip Friday.");
         assert_eq!(rendered(NO_TEXT), "Ship Friday.");
+    }
+
+    #[test]
+    fn marks_what_the_user_selected() {
+        let marked = |said: &str, offsets: &str, selections: &str| {
+            let read = |text: &str| json::parse(text).unwrap();
+            mark(said, list(Some(&read(offsets))), list(Some(&read(selections))))
+        };
+        let two = "[{\"text\":\"save\\n button\"},{\"text\":\"b\"}]";
+        assert_eq!(
+            marked("Rename this to that.", "[9,20]", two),
+            "Rename [selected: \"save button\"] this to that. [selected: \"b\"]"
+        );
+        assert_eq!(
+            marked("🚀把这个改掉", "[2,5]", two),
+            "🚀 [selected: \"save button\"] 把这个 [selected: \"b\"] 改掉"
+        );
+        assert_eq!(marked("Rename this.", "[3]", two), "Rename this.");
+        let held = "[{\"text\":\"old\",\"held\":true}]";
+        assert_eq!(marked("Rename this.", "[0]", held), "Rename this.");
+        let long = format!("[{{\"text\":\"{}{}\"}}]", "a".repeat(40), "z".repeat(40));
+        let short = format!("[selected: \"{}…{}\"] Hi", "a".repeat(25), "z".repeat(25));
+        assert_eq!(marked("Hi", "[0]", &long), short);
     }
 
     #[test]
