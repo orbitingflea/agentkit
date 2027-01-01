@@ -150,16 +150,22 @@ def test_sweep_clamps_retry_at_against_per_root_clock(
 
     spawned: list[Path] = []
 
-    def fake_spawn(root: Path, *, extra_env: Any = ()) -> None:
-        spawned.append(root)
-        if root == first:
+    real_retry_at = Root.retry_at
+
+    def retry_at(root: Root) -> float:
+        out = real_retry_at(root)
+        if root.path == first:
             # Clock advances mid-sweep; b-second records a fresh retry_at valid
             # for per-root time (now[0] + RETRY_S), while c-third exceeds horizon.
             now[0] += 5.0
             tree.write_state(second, _checkpoint_state(now[0] + _config.RETRY_S))
             tree.write_state(third, _checkpoint_state(now[0] + _config.RETRY_S + 10.0))
+        return out
 
-    monkeypatch.setattr(_cli, "spawn", fake_spawn)
+    monkeypatch.setattr(Root, "retry_at", retry_at)
+    monkeypatch.setattr(
+        _cli, "spawn", lambda root, *, extra_env=(): spawned.append(root)
+    )
 
     out = _cli.sweep(tree.state_root)
     assert out == [first, third]
