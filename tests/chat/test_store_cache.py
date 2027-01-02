@@ -14,7 +14,7 @@ import pytest
 
 from agentkit.chat import Core, MockAdapter, Thread
 from agentkit.chat import _log as chat_log
-from agentkit.chat import _store_cache as store_cache
+from agentkit.chat import _store_log_cache as store_log_cache
 from agentkit.chat._store import ThreadStore
 
 
@@ -342,8 +342,8 @@ def test_external_log_append_truncate_corrupt_torn_tail_and_delete(
 def test_log_cache_bounds_threads_and_entries_with_lru_eviction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(store_cache, "LOG_CACHE_MAX_THREADS", 3)
-    monkeypatch.setattr(store_cache, "LOG_CACHE_MAX_ENTRIES", 6)
+    monkeypatch.setattr(store_log_cache, "LOG_CACHE_MAX_THREADS", 3)
+    monkeypatch.setattr(store_log_cache, "LOG_CACHE_MAX_ENTRIES", 6)
     store = ThreadStore(tmp_path)
     for i in range(4):
         store.append_message("p1", f"t{i}", "user", f"msg {i}")

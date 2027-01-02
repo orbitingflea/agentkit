@@ -22,13 +22,8 @@ from agentkit.chat._attachments import (
     staged_attachments,
 )
 from agentkit.chat._fsio import atomic_write_text, fsync_dir
-from agentkit.chat._store_cache import (
-    CachedLog,
-    LogCache,
-    MetaCache,
-    StatSig,
-    stat_sig,
-)
+from agentkit.chat._store_cache import MetaCache, StatSig, stat_sig
+from agentkit.chat._store_log_cache import CachedLog, LogCache
 from agentkit.chat._types import (
     LogEntry,
     Message,
