@@ -3,29 +3,16 @@
 from __future__ import annotations
 
 import argparse
-import json
-import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from agentkit._store_access._client import StoreClient, resolve_client_config_path
-from agentkit._store_access._tokens import (
-    issue_token,
-    list_tokens,
-    revoke_token,
-    write_client_config,
-)
-from agentkit._store_access._transcript import fetch_transcript_view
-from agentkit._store_access._types import Artifact, StoreError
-from agentkit.agent import (
-    SESSION_VIEWS,
-    AgentKitAgentError,
-    render_session_view,
-)
-from agentkit.store._archive import ResticArchive
-from agentkit.store._server import DEFAULT_MAX_BYTES, serve
-from agentkit.store._storage import LocalStore
+if TYPE_CHECKING:
+    from agentkit._store_access._types import Artifact
+    from agentkit.store._archive import ResticArchive
+
+_SESSION_VIEWS = ("activity", "messages", "trace")
 
 
 def _add_cold_repo(parser: argparse.ArgumentParser, *, required: bool = False) -> None:
@@ -50,7 +37,7 @@ def _build_parser() -> argparse.ArgumentParser:
     serve_cmd.add_argument("--tokens", type=Path, required=True)
     serve_cmd.add_argument("--host", default="127.0.0.1")
     serve_cmd.add_argument("--port", type=int, default=8765)
-    serve_cmd.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
+    serve_cmd.add_argument("--max-bytes", type=int, default=None)
     _add_cold_repo(serve_cmd)
     serve_cmd.set_defaults(run=_cmd_serve)
 
@@ -163,7 +150,7 @@ def _build_parser() -> argparse.ArgumentParser:
     view_cmd.add_argument("--alias", default=None)
     view_cmd.add_argument(
         "--view",
-        choices=sorted(SESSION_VIEWS),
+        choices=_SESSION_VIEWS,
         default="trace",
     )
     view_cmd.add_argument("--limit", type=int, default=None)
@@ -176,23 +163,31 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _open_archive(cold_repo: Sequence[str]) -> ResticArchive:
+    from agentkit.store._archive import ResticArchive
+
     repository, password_file = cold_repo
     return ResticArchive(repository, Path(password_file))
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    from agentkit.store._server import DEFAULT_MAX_BYTES, serve
+
     serve(
         data_dir=args.data_dir,
         tokens_path=args.tokens,
         host=args.host,
         port=args.port,
-        max_bytes=args.max_bytes,
+        max_bytes=DEFAULT_MAX_BYTES if args.max_bytes is None else args.max_bytes,
         cold_archive=_open_archive(args.cold_repo) if args.cold_repo else None,
     ).serve_until_stopped()
     return 0
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
+    import json
+
+    from agentkit.store._storage import LocalStore
+
     store = LocalStore(args.data_dir, cold_archive=_open_archive(args.cold_repo))
     result = store.sync_cold(max_cache_bytes=args.max_cache_bytes)
     if args.as_json:
@@ -208,11 +203,17 @@ def _cmd_sync(args: argparse.Namespace) -> int:
 
 
 def _cmd_merge_packs(args: argparse.Namespace) -> int:
+    from agentkit.store._storage import LocalStore
+
     LocalStore(args.data_dir, cold_archive=_open_archive(args.cold_repo)).merge_packs()
     return 0
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
+    import subprocess
+
+    from agentkit.store._storage import LocalStore
+
     store = LocalStore(
         args.data_dir,
         cold_archive=_open_archive(args.cold_repo) if args.cold_repo else None,
@@ -228,6 +229,13 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def _cmd_token(args: argparse.Namespace) -> int:
+    from agentkit._store_access._tokens import (
+        issue_token,
+        list_tokens,
+        revoke_token,
+    )
+    from agentkit._store_access._types import StoreError
+
     if args.token_command == "issue":
         if not args.name.strip():
             raise StoreError("token name must not be empty")
@@ -244,6 +252,10 @@ def _cmd_token(args: argparse.Namespace) -> int:
 
 
 def _cmd_login(args: argparse.Namespace) -> int:
+    from agentkit._store_access._client import resolve_client_config_path
+    from agentkit._store_access._tokens import write_client_config
+    from agentkit._store_access._types import StoreError
+
     token = sys.stdin.read().strip()
     if not token:
         raise StoreError("bearer token is required on stdin")
@@ -255,12 +267,17 @@ def _cmd_login(args: argparse.Namespace) -> int:
 
 def _print_artifact(artifact: Artifact, *, as_json: bool) -> None:
     if as_json:
+        import json
+
         print(json.dumps(artifact.to_dict(), sort_keys=True))
     else:
         print(artifact.artifact_id)
 
 
 def _cmd_put(args: argparse.Namespace) -> int:
+    from agentkit._store_access._client import StoreClient
+    from agentkit._store_access._types import StoreError
+
     if args.move_alias and not args.alias:
         raise StoreError("--move-alias requires --alias")
     if args.artifact_id is not None and args.alias:
@@ -286,6 +303,9 @@ def _cmd_put(args: argparse.Namespace) -> int:
 
 
 def _cmd_get(args: argparse.Namespace) -> int:
+    from agentkit._store_access._client import StoreClient
+    from agentkit._store_access._types import StoreError
+
     if (args.artifact_id is None) == (args.alias is None):
         raise StoreError("pass exactly one of artifact_id or --alias")
     client = StoreClient.from_config(args.config)
@@ -306,6 +326,8 @@ def _cmd_get(args: argparse.Namespace) -> int:
 
 
 def _cmd_alias(args: argparse.Namespace) -> int:
+    from agentkit._store_access._client import StoreClient
+
     client = StoreClient.from_config(args.config)
     if args.alias_command == "bind":
         artifact = client.bind_aliases(args.artifact_id, args.aliases)
@@ -316,20 +338,30 @@ def _cmd_alias(args: argparse.Namespace) -> int:
 
 
 def _cmd_view(args: argparse.Namespace) -> int:
-    client = StoreClient.from_config(args.config)
-    session_view = fetch_transcript_view(
-        client,
-        artifact_id=args.artifact_id,
-        alias=args.alias,
-        view=args.view,
-        limit=args.limit,
-    )
-    if args.as_json:
-        print(json.dumps(session_view.to_dict(), ensure_ascii=False))
-    else:
-        rendered = render_session_view(session_view, max_chars=args.max_chars)
-        if rendered:
-            print(rendered)
+    import json
+
+    from agentkit._store_access._client import StoreClient
+    from agentkit._store_access._transcript import fetch_transcript_view
+    from agentkit._store_access._types import StoreError
+    from agentkit.agent import AgentKitAgentError, render_session_view
+
+    try:
+        client = StoreClient.from_config(args.config)
+        session_view = fetch_transcript_view(
+            client,
+            artifact_id=args.artifact_id,
+            alias=args.alias,
+            view=args.view,
+            limit=args.limit,
+        )
+        if args.as_json:
+            print(json.dumps(session_view.to_dict(), ensure_ascii=False))
+        else:
+            rendered = render_session_view(session_view, max_chars=args.max_chars)
+            if rendered:
+                print(rendered)
+    except AgentKitAgentError as exc:
+        raise StoreError(str(exc)) from exc
     return 0
 
 
@@ -337,8 +369,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for `agentkit store`."""
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+    from agentkit._store_access._types import StoreError
+
     try:
         return args.run(args)
-    except (StoreError, AgentKitAgentError, OSError) as exc:
+    except (StoreError, OSError) as exc:
         print(f"agentkit store: {exc}", file=sys.stderr)
         return 1
