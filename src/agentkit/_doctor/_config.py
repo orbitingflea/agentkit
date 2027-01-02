@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from pathlib import Path
 from typing import Any
 
 from agentkit._doctor._types import DoctorCheck
 from agentkit.modules import MODULES, WINDOWS_MODULES
 
+_MISSING = object()
 _KNOWN_CONFIG_KEYS = frozenset(
     {"sources", "modules", "disabledHooks", "modelMaxInputTokens", "transcriptArchive"}
 )
@@ -45,7 +47,7 @@ def _is_hook_name(value: str) -> bool:
 def _validate_modules(
     raw: object,
 ) -> tuple[frozenset[str], list[str]]:
-    if raw is None:
+    if raw is _MISSING:
         return frozenset(MODULES), []
     if not isinstance(raw, dict):
         return frozenset(MODULES), ['"modules" must be an object of boolean switches']
@@ -63,7 +65,7 @@ def _validate_modules(
 def _validate_sources(
     raw: object, home: Path, *, is_windows: bool
 ) -> tuple[int, list[str]]:
-    if raw is None:
+    if raw is _MISSING:
         return 0, []
     if not isinstance(raw, list):
         return 0, ['"sources" must be a list of folder paths']
@@ -117,7 +119,7 @@ def _validate_sources(
 
 
 def _validate_disabled_hooks(raw: object) -> tuple[int, list[str]]:
-    if raw is None:
+    if raw is _MISSING:
         return 0, []
     if not isinstance(raw, list):
         return 0, ['"disabledHooks" must be a list of hook names']
@@ -135,7 +137,7 @@ def _validate_disabled_hooks(raw: object) -> tuple[int, list[str]]:
 
 
 def _validate_token_limits(raw: object) -> list[str]:
-    if raw is None:
+    if raw is _MISSING:
         return []
     if not isinstance(raw, dict):
         return ['"modelMaxInputTokens" must be a JSON object']
@@ -160,7 +162,7 @@ def _validate_token_limits(raw: object) -> list[str]:
 def _validate_archive(
     raw: object, home: Path, *, is_windows: bool
 ) -> tuple[list[str], list[str]]:
-    if raw is None:
+    if raw is _MISSING:
         return [], []
     if not isinstance(raw, dict):
         return ['"transcriptArchive" must be a JSON object'], []
@@ -170,9 +172,9 @@ def _validate_archive(
         if key not in _KNOWN_ARCHIVE_KEYS:
             errors.append(f'transcriptArchive has unknown key "{key}"')
     for field_name in ("dir", "index", "packDir", "cacheDir"):
-        val = raw.get(field_name)
-        if val is None:
+        if field_name not in raw:
             continue
+        val = raw[field_name]
         if not isinstance(val, str) or "\0" in val or not val.strip():
             errors.append(f"transcriptArchive.{field_name} must be a non-empty string")
             continue
@@ -190,11 +192,14 @@ def _validate_archive(
             warnings.append(
                 f"transcriptArchive.{field_name} does not exist: {resolved}"
             )
-    max_bytes = raw.get("cacheMaxBytes")
-    if max_bytes is not None and (
-        isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0
-    ):
-        errors.append("transcriptArchive.cacheMaxBytes must be a positive integer")
+    if "cacheMaxBytes" in raw:
+        max_bytes = raw["cacheMaxBytes"]
+        if (
+            isinstance(max_bytes, bool)
+            or not isinstance(max_bytes, int)
+            or max_bytes <= 0
+        ):
+            errors.append("transcriptArchive.cacheMaxBytes must be a positive integer")
     return errors, warnings
 
 
@@ -231,22 +236,8 @@ def check_config(
         )
     config_file = home / ".agentkit" / "config.json"
     try:
-        raw_text = config_file.read_text(encoding="utf-8")
+        link_stat = os.lstat(config_file)
     except FileNotFoundError:
-        if config_file.is_symlink():
-            return (
-                [
-                    DoctorCheck(
-                        "config",
-                        "config.json",
-                        "error",
-                        f"{config_file} is a broken symbolic link",
-                        hint="fix or remove the dangling symlink",
-                    ),
-                    _module_check(all_modules, is_windows=is_windows),
-                ],
-                all_modules,
-            )
         return (
             [
                 DoctorCheck("config", "config.json", "ok", "absent (using defaults)"),
@@ -254,6 +245,65 @@ def check_config(
             ],
             all_modules,
         )
+    except OSError as exc:
+        return (
+            [
+                DoctorCheck(
+                    "config",
+                    "config.json",
+                    "error",
+                    f"cannot inspect {config_file}: {exc}",
+                ),
+                _module_check(all_modules, is_windows=is_windows),
+            ],
+            all_modules,
+        )
+    try:
+        target_stat = (
+            os.stat(config_file) if stat.S_ISLNK(link_stat.st_mode) else link_stat
+        )
+    except FileNotFoundError:
+        return (
+            [
+                DoctorCheck(
+                    "config",
+                    "config.json",
+                    "error",
+                    f"{config_file} is a broken symbolic link",
+                    hint="fix or remove the dangling symlink",
+                ),
+                _module_check(all_modules, is_windows=is_windows),
+            ],
+            all_modules,
+        )
+    except OSError as exc:
+        return (
+            [
+                DoctorCheck(
+                    "config",
+                    "config.json",
+                    "error",
+                    f"cannot inspect {config_file}: {exc}",
+                ),
+                _module_check(all_modules, is_windows=is_windows),
+            ],
+            all_modules,
+        )
+    if not stat.S_ISREG(target_stat.st_mode):
+        return (
+            [
+                DoctorCheck(
+                    "config",
+                    "config.json",
+                    "error",
+                    f"{config_file} is not a regular file",
+                ),
+                _module_check(all_modules, is_windows=is_windows),
+            ],
+            all_modules,
+        )
+    try:
+        raw_text = config_file.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         return (
             [
@@ -303,19 +353,19 @@ def check_config(
         for key in sorted(parsed)
         if key not in _KNOWN_CONFIG_KEYS
     ]
-    active, mod_errors = _validate_modules(parsed.get("modules"))
+    active, mod_errors = _validate_modules(parsed.get("modules", _MISSING))
     errors.extend(mod_errors)
     source_count, src_errors = _validate_sources(
-        parsed.get("sources"), home, is_windows=is_windows
+        parsed.get("sources", _MISSING), home, is_windows=is_windows
     )
     errors.extend(src_errors)
     disabled_hook_count, hook_errors = _validate_disabled_hooks(
-        parsed.get("disabledHooks")
+        parsed.get("disabledHooks", _MISSING)
     )
     errors.extend(hook_errors)
-    errors.extend(_validate_token_limits(parsed.get("modelMaxInputTokens")))
+    errors.extend(_validate_token_limits(parsed.get("modelMaxInputTokens", _MISSING)))
     archive_errors, archive_warnings = _validate_archive(
-        parsed.get("transcriptArchive"), home, is_windows=is_windows
+        parsed.get("transcriptArchive", _MISSING), home, is_windows=is_windows
     )
     errors.extend(archive_errors)
 

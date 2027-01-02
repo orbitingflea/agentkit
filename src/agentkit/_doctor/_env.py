@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import re
 import shutil
 import stat
@@ -11,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from agentkit._doctor._types import DoctorCheck
+from agentkit._doctor._types import DoctorCheck, format_cli_hint
 
 _MIN_NODE = (22, 18, 0)
 _NODE_VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
@@ -24,22 +25,90 @@ _AGENT_SPECS: tuple[tuple[str, str, str], ...] = (
 
 def _is_executable_file(path: Path) -> bool:
     try:
-        return path.is_file() and os.access(path, os.X_OK)
+        st = os.stat(path)
     except OSError:
         return False
+    return (
+        stat.S_ISREG(st.st_mode)
+        and (sys.platform == "win32" or bool(st.st_mode & 0o111))
+        and os.access(path, os.X_OK)
+    )
+
+
+def _find_windows_exe(program: str) -> str | None:
+    filename = program if program.lower().endswith(".exe") else f"{program}.exe"
+    if os.path.dirname(filename):
+        resolved = os.path.abspath(filename)
+        return resolved if os.path.isfile(resolved) else None
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        cleaned = entry.strip('"')
+        if not cleaned:
+            continue
+        candidate = os.path.join(cleaned, filename)
+        if os.path.isabs(candidate) and os.path.isfile(candidate):
+            return candidate
+    return None
 
 
 def _resolve_binary(
-    program: str, env_var: str | None = None
+    program: str,
+    env_var: str | None = None,
+    *,
+    is_windows: bool = False,
+    require_exe_on_windows: bool = False,
 ) -> tuple[str | None, str | None]:
     if env_var is not None:
         raw = os.environ.get(env_var, "").strip()
         if raw:
-            candidate = Path(raw)
+            candidate = Path(os.path.abspath(os.path.expanduser(raw)))
+            if is_windows and require_exe_on_windows:
+                if candidate.name.lower().endswith(".exe") and candidate.is_file():
+                    return str(candidate), None
+                return (
+                    None,
+                    f"{env_var} must point to an existing {program}.exe file: {raw}",
+                )
             if _is_executable_file(candidate):
                 return str(candidate), None
             return None, f"{env_var} points to missing or non-executable file: {raw}"
+    if is_windows and require_exe_on_windows:
+        exe = _find_windows_exe(program)
+        if exe is not None:
+            return exe, None
+        fallback = shutil.which(program)
+        if fallback is not None:
+            if fallback.lower().endswith(".exe") and os.path.isfile(fallback):
+                return fallback, None
+            suffix = f"; set {env_var} to the {program}.exe file" if env_var else ""
+            return (
+                None,
+                f"{program}.exe not found: script launcher ({fallback}) cannot be used{suffix}",
+            )
+        return None, None
     return shutil.which(program), None
+
+
+def _checkout_hooks_runner() -> Path:
+    return (
+        Path(__file__).resolve().parents[3]
+        / "hooks-rs"
+        / "target"
+        / "release"
+        / "agentkit-hooks-runner"
+    )
+
+
+def resolve_hooks_runner_source() -> tuple[str | None, str | None]:
+    """Resolve agentkit-hooks-runner via env override, PATH, or checkout release build."""
+    source, env_err = _resolve_binary(
+        "agentkit-hooks-runner", "AGENTKIT_HOOKS_RUNNER_BIN"
+    )
+    if env_err is not None or source is not None:
+        return source, env_err
+    checkout = _checkout_hooks_runner()
+    if _is_executable_file(checkout):
+        return str(checkout), None
+    return None, None
 
 
 def _file_sha256(path: Path) -> str:
@@ -69,6 +138,8 @@ def _check_node() -> tuple[DoctorCheck, str | None]:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5.0,
             check=False,
         )
@@ -104,10 +175,10 @@ def _check_node() -> tuple[DoctorCheck, str | None]:
     return DoctorCheck("binaries", "node", "ok", f"{raw} ({node})"), node
 
 
-def _check_hooks_runner(home: Path) -> tuple[DoctorCheck, str | None]:
-    source, env_err = _resolve_binary(
-        "agentkit-hooks-runner", "AGENTKIT_HOOKS_RUNNER_BIN"
-    )
+def _check_hooks_runner(
+    home: Path, *, default_home: Path
+) -> tuple[DoctorCheck, str | None]:
+    source, env_err = resolve_hooks_runner_source()
     if env_err is not None:
         return DoctorCheck("binaries", "agentkit-hooks-runner", "error", env_err), None
     if source is None:
@@ -116,11 +187,18 @@ def _check_hooks_runner(home: Path) -> tuple[DoctorCheck, str | None]:
                 "binaries",
                 "agentkit-hooks-runner",
                 "error",
-                "not found on PATH or AGENTKIT_HOOKS_RUNNER_BIN",
+                "not found on PATH, AGENTKIT_HOOKS_RUNNER_BIN, or checkout release build",
                 hint="cargo install --locked --path hooks-rs/program",
             ),
             None,
         )
+    sync_cmd = format_cli_hint(
+        "sync", ["global"], home=home, default_home=default_home, is_windows=False
+    )
+    hooks_cmd = format_cli_hint(
+        "hooks", ["setup"], home=home, default_home=default_home, is_windows=False
+    )
+    install_hint = f"run: {sync_cmd} (or {hooks_cmd})"
     installed = home / ".agentkit" / "hooks-runner" / "agentkit-hooks-runner"
     try:
         inst_stat = os.lstat(installed)
@@ -131,7 +209,7 @@ def _check_hooks_runner(home: Path) -> tuple[DoctorCheck, str | None]:
                 "agentkit-hooks-runner",
                 "warn",
                 f"source at {source}, not installed in {installed.parent}",
-                hint="run: agentkit sync global (or agentkit hooks setup)",
+                hint=install_hint,
             ),
             source,
         )
@@ -152,7 +230,18 @@ def _check_hooks_runner(home: Path) -> tuple[DoctorCheck, str | None]:
                 "agentkit-hooks-runner",
                 "error",
                 f"{installed} is not a regular file",
-                hint="remove it and run: agentkit sync global",
+                hint=f"remove it and run: {sync_cmd}",
+            ),
+            source,
+        )
+    if not os.access(installed, os.X_OK) or (inst_stat.st_mode & 0o111) == 0:
+        return (
+            DoctorCheck(
+                "binaries",
+                "agentkit-hooks-runner",
+                "error",
+                f"installed copy is not executable: {installed}",
+                hint=install_hint,
             ),
             source,
         )
@@ -175,7 +264,7 @@ def _check_hooks_runner(home: Path) -> tuple[DoctorCheck, str | None]:
                 "agentkit-hooks-runner",
                 "warn",
                 f"installed copy differs from {source}",
-                hint="run: agentkit sync global (or agentkit hooks setup)",
+                hint=install_hint,
             ),
             source,
         )
@@ -184,6 +273,40 @@ def _check_hooks_runner(home: Path) -> tuple[DoctorCheck, str | None]:
             "binaries", "agentkit-hooks-runner", "ok", f"up to date ({source})"
         ),
         source,
+    )
+
+
+def _check_mxc() -> DoctorCheck:
+    arch = "arm64" if platform.machine().upper() == "ARM64" else "x64"
+    mxc_dir = os.environ.get("MXC_BIN_DIR", "").strip()
+    if mxc_dir and os.path.isabs(mxc_dir):
+        candidate = Path(mxc_dir) / arch / "wxc-exec.exe"
+        if candidate.is_file():
+            return DoctorCheck("binaries", "mxc", "ok", str(candidate))
+    path_wxc = _find_windows_exe("wxc-exec")
+    if mxc_dir:
+        if path_wxc is not None:
+            return DoctorCheck(
+                "binaries",
+                "mxc",
+                "warn",
+                f"MXC_BIN_DIR missing {arch}/wxc-exec.exe; using {path_wxc} from PATH",
+            )
+        return DoctorCheck(
+            "binaries",
+            "mxc",
+            "error",
+            f"MXC_BIN_DIR does not contain {arch}/wxc-exec.exe: {mxc_dir}",
+            hint="install @microsoft/mxc-sdk 1.3 or later and set MXC_BIN_DIR to its bin directory",
+        )
+    if path_wxc is not None:
+        return DoctorCheck("binaries", "mxc", "ok", path_wxc)
+    return DoctorCheck(
+        "binaries",
+        "mxc",
+        "warn",
+        "wxc-exec.exe not found in MXC_BIN_DIR or PATH",
+        hint="install @microsoft/mxc-sdk 1.3 or later and set MXC_BIN_DIR to use SandboxWorkspace on Windows",
     )
 
 
@@ -209,8 +332,10 @@ def check_binaries(
     *,
     is_windows: bool,
     platform_name: str,
+    default_home: Path | None = None,
 ) -> tuple[list[DoctorCheck], str | None, str | None]:
     """Check Python, Node.js, git, native binaries, and sandbox/helper tools."""
+    effective_default = default_home if default_home is not None else home
     checks: list[DoctorCheck] = [
         DoctorCheck(
             "binaries",
@@ -237,30 +362,11 @@ def check_binaries(
 
     runner_path: str | None = None
     if is_windows:
-        mxc_dir = os.environ.get("MXC_BIN_DIR", "").strip()
-        if not mxc_dir:
-            checks.append(
-                DoctorCheck(
-                    "binaries",
-                    "mxc",
-                    "warn",
-                    "MXC_BIN_DIR is unset",
-                    hint="set MXC_BIN_DIR to use SandboxWorkspace on Windows",
-                )
-            )
-        elif Path(mxc_dir).is_dir():
-            checks.append(DoctorCheck("binaries", "mxc", "ok", mxc_dir))
-        else:
-            checks.append(
-                DoctorCheck(
-                    "binaries",
-                    "mxc",
-                    "error",
-                    f"MXC_BIN_DIR does not exist: {mxc_dir}",
-                )
-            )
+        checks.append(_check_mxc())
     else:
-        runner_check, runner_path = _check_hooks_runner(home)
+        runner_check, runner_path = _check_hooks_runner(
+            home, default_home=effective_default
+        )
         checks.append(runner_check)
         checks.append(
             _check_optional_binary(
@@ -310,12 +416,17 @@ def check_binaries(
     return checks, node_path, runner_path
 
 
-def check_agents(home: Path) -> list[DoctorCheck]:
+def check_agents(home: Path, *, is_windows: bool = False) -> list[DoctorCheck]:
     """Check Claude Code, Codex, and agy binaries and config directories."""
     checks: list[DoctorCheck] = []
     any_present = False
     for name, folder_name, env_var in _AGENT_SPECS:
-        cli_path, env_err = _resolve_binary(name, env_var)
+        cli_path, env_err = _resolve_binary(
+            name,
+            env_var,
+            is_windows=is_windows,
+            require_exe_on_windows=True,
+        )
         home_dir = home / folder_name
         home_exists = home_dir.is_dir()
         home_bad = os.path.lexists(home_dir) and not home_exists

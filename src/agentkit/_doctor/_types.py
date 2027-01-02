@@ -2,10 +2,42 @@
 
 from __future__ import annotations
 
+import shlex
+import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 Status = Literal["ok", "warn", "error"]
+
+
+def quote_cli_arg(value: str, *, is_windows: bool) -> str:
+    """Quote one shell argument for copy-pasteable hint commands."""
+    if not is_windows:
+        return shlex.quote(value)
+    if not value:
+        return '""'
+    quoted = subprocess.list2cmdline([value])
+    if not quoted.startswith('"') and any(ch in value for ch in "&|<>^%;"):
+        return f'"{quoted}"'
+    return quoted
+
+
+def format_cli_hint(
+    subcommand: str,
+    args: Sequence[str],
+    *,
+    home: Path,
+    default_home: Path,
+    is_windows: bool,
+) -> str:
+    """Build a copy-pasteable agentkit command including --home when non-default."""
+    parts = ["agentkit", subcommand]
+    if home != default_home:
+        parts.extend(["--home", quote_cli_arg(str(home), is_windows=is_windows)])
+    parts.extend(quote_cli_arg(arg, is_windows=is_windows) for arg in args)
+    return " ".join(parts)
 
 
 @dataclass(frozen=True, slots=True)

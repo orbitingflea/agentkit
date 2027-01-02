@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from agentkit._doctor._types import DoctorCheck
+from agentkit._doctor._types import DoctorCheck, format_cli_hint
 from agentkit.agent._errors import SubscriptionError
 from agentkit.agent._sub_state import parse_state
 
@@ -35,8 +35,10 @@ def _run_sync_check(
     sync_args: list[str],
     *,
     home: Path,
+    default_home: Path,
     node_path: str,
     runner_path: str | None,
+    is_windows: bool,
     fix_hint: str,
 ) -> DoctorCheck:
     root = _package_root()
@@ -51,6 +53,8 @@ def _run_sync_check(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_SUBPROC_TIMEOUT_S,
             env=env,
             check=False,
@@ -95,7 +99,17 @@ def _run_sync_check(
     summary = ", ".join(counts) if counts else f"check exited {proc.returncode}"
     hint: str | None = None
     if conflicts:
-        hint = "resolve conflicts (see unify-agent-config) or run: agentkit hooks setup for hooks only"
+        if is_windows:
+            hint = "resolve conflicts (see unify-agent-config)"
+        else:
+            hooks_cmd = format_cli_hint(
+                "hooks",
+                ["setup"],
+                home=home,
+                default_home=default_home,
+                is_windows=False,
+            )
+            hint = f"resolve conflicts (see unify-agent-config) or run: {hooks_cmd} for hooks only"
     elif fixes and not problems:
         hint = fix_hint
     elif fixes:
@@ -110,11 +124,56 @@ def _run_sync_check(
     )
 
 
+def _is_str_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _is_problem_list(value: object) -> bool:
+    return isinstance(value, list) and all(
+        isinstance(item, dict)
+        and isinstance(item.get("path"), str)
+        and isinstance(item.get("text"), str)
+        for item in value
+    )
+
+
+def _is_rule_set(value: object) -> bool:
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("rules"), list)
+        and all(isinstance(item, dict) for item in value["rules"])
+        and _is_str_list(value.get("problems"))
+        and _is_problem_list(value.get("conflicts"))
+    )
+
+
+def _is_valid_inspect_report(report: object, *, expect_projects: int) -> bool:
+    if not isinstance(report, dict):
+        return False
+    config = report.get("config")
+    user = report.get("user")
+    projects = report.get("projects")
+    if not isinstance(config, dict):
+        return False
+    if not _is_str_list(config.get("disabledHooks")) or not _is_problem_list(
+        config.get("problems")
+    ):
+        return False
+    if not _is_rule_set(user) or not isinstance(user, dict):
+        return False
+    if not _is_str_list(user.get("allNames")):
+        return False
+    if not isinstance(projects, list) or len(projects) != expect_projects:
+        return False
+    return all(_is_rule_set(item) for item in projects)
+
+
 def _check_hook_rules(
     home: Path, project: Path | None, runner_path: str
 ) -> DoctorCheck:
+    include_project = project is not None and project.is_dir()
     args = [runner_path, "--home", str(home), "inspect", "--json", "--user"]
-    if project is not None and project.is_dir():
+    if include_project:
         args.extend(["--project-of", str(project)])
     try:
         proc = subprocess.run(
@@ -122,6 +181,8 @@ def _check_hook_rules(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_SUBPROC_TIMEOUT_S,
             check=False,
         )
@@ -134,29 +195,38 @@ def _check_hook_rules(
         report: Any = json.loads(proc.stdout)
     except ValueError as exc:
         return DoctorCheck("hooks", "rules", "error", f"invalid inspect JSON: {exc}")
+    if not _is_valid_inspect_report(
+        report, expect_projects=1 if include_project else 0
+    ):
+        return DoctorCheck(
+            "hooks",
+            "rules",
+            "error",
+            "invalid inspect output from agentkit-hooks-runner",
+        )
 
-    config = report.get("config") or {}
-    user = report.get("user") or {}
-    user_rules = user.get("rules") or []
-    user_all = set(user.get("allNames") or [])
-    disabled = config.get("disabledHooks") or []
+    config = report["config"]
+    user = report["user"]
+    user_rules = user["rules"]
+    user_all = set(user["allNames"])
+    disabled = config["disabledHooks"]
     unused_disabled = sorted(name for name in disabled if name not in user_all)
-    projects = report.get("projects") or []
-    project_rules = sum(len(item.get("rules") or []) for item in projects)
+    projects = report["projects"]
+    project_rules = sum(len(item["rules"]) for item in projects)
 
     issues: list[str] = []
-    for problem in config.get("problems") or []:
-        path = str(problem.get("path", ""))
+    for problem in config["problems"]:
+        path = problem["path"]
         if path.endswith("module-sources.json"):
-            issues.append(f"{path}: {problem.get('text', '')}")
-    for conflict in user.get("conflicts") or []:
-        issues.append(f"{conflict.get('path', '')}: {conflict.get('text', '')}")
-    issues.extend(user.get("problems") or [])
+            issues.append(f"{path}: {problem['text']}")
+    for conflict in user["conflicts"]:
+        issues.append(f"{conflict['path']}: {conflict['text']}")
+    issues.extend(user["problems"])
     for item in projects:
-        issues.extend(item.get("problems") or [])
+        issues.extend(item["problems"])
 
     parts = [f"{len(user_rules)} active user rule(s)"]
-    if project is not None and project.is_dir():
+    if include_project:
         parts.append(f"{project_rules} project rule(s)")
     if disabled:
         parts.append(f"{len(disabled)} disabled")
@@ -261,19 +331,30 @@ def check_sync_and_hooks(
     node_path: str | None,
     runner_path: str | None,
     is_windows: bool,
+    default_home: Path | None = None,
 ) -> list[DoctorCheck]:
     """Check global/project sync status, hook rules, and recent hook failures."""
+    effective_default = default_home if default_home is not None else home
     checks: list[DoctorCheck] = []
     can_sync = node_path is not None and (is_windows or runner_path is not None)
     if can_sync and node_path is not None:
+        global_cmd = format_cli_hint(
+            "sync",
+            ["global"],
+            home=home,
+            default_home=effective_default,
+            is_windows=is_windows,
+        )
         checks.append(
             _run_sync_check(
                 "global",
                 ["global"],
                 home=home,
+                default_home=effective_default,
                 node_path=node_path,
                 runner_path=runner_path,
-                fix_hint="run: agentkit sync global",
+                is_windows=is_windows,
+                fix_hint=f"run: {global_cmd}",
             )
         )
         if project is not None:
@@ -287,14 +368,23 @@ def check_sync_and_hooks(
                     )
                 )
             else:
+                project_cmd = format_cli_hint(
+                    "sync",
+                    ["project", str(project)],
+                    home=home,
+                    default_home=effective_default,
+                    is_windows=is_windows,
+                )
                 checks.append(
                     _run_sync_check(
                         "project",
                         ["project", str(project)],
                         home=home,
+                        default_home=effective_default,
                         node_path=node_path,
                         runner_path=runner_path,
-                        fix_hint=f"run: agentkit sync project {project}",
+                        is_windows=is_windows,
+                        fix_hint=f"run: {project_cmd}",
                     )
                 )
     else:

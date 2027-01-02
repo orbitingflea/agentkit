@@ -13,6 +13,7 @@ import pytest
 
 from agentkit._doctor import DoctorReport, run_doctor
 from agentkit._doctor._cli import format_report
+from agentkit._doctor._env import resolve_hooks_runner_source
 from agentkit.cli import main as cli_main
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -122,10 +123,20 @@ print(json.dumps({"help": buf.getvalue(), "loaded": sorted(sys.modules)}))
 
 
 @pytest.mark.skipif(
-    shutil.which("node") is None or shutil.which("agentkit-hooks-runner") is None,
+    shutil.which("node") is None or resolve_hooks_runner_source()[0] is None,
     reason="requires node and agentkit-hooks-runner",
 )
 def test_e2e_synced_home_and_project(tmp_path: Path) -> None:
+    real_parent = tmp_path / "real"
+    target_home = real_parent / "home"
+    target_home.mkdir(parents=True)
+    if sys.platform != "win32":
+        alias = tmp_path / "alias"
+        alias.symlink_to(real_parent / "sub")
+        (real_parent / "sub").mkdir()
+        resolved_report = run_doctor(home=alias / ".." / "home")
+        assert resolved_report.home == str(target_home.resolve())
+
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
     (home / ".agents" / "skills" / "demo").mkdir(parents=True)

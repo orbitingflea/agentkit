@@ -18,8 +18,8 @@ __all__ = ["DoctorCheck", "DoctorReport", "Status", "run_doctor"]
 
 def _resolve_dir(raw: Path | None, *, fallback: Path) -> Path:
     if raw is None:
-        return Path(os.path.abspath(str(fallback)))
-    return Path(os.path.abspath(os.path.expanduser(os.fspath(raw))))
+        return fallback.resolve()
+    return Path(os.path.expanduser(os.fspath(raw))).resolve()
 
 
 def run_doctor(
@@ -28,9 +28,10 @@ def run_doctor(
     project: Path | None = None,
 ) -> DoctorReport:
     """Run all read-only diagnostic checks for home (and optional project folder)."""
-    resolved_home = _resolve_dir(home, fallback=Path.home())
+    default_home = Path.home().resolve()
+    resolved_home = _resolve_dir(home, fallback=default_home)
     resolved_project = (
-        Path(os.path.abspath(os.path.expanduser(os.fspath(project))))
+        Path(os.path.expanduser(os.fspath(project))).resolve()
         if project is not None
         else None
     )
@@ -40,14 +41,16 @@ def run_doctor(
         active_modules,
         is_windows=IS_WINDOWS,
         platform_name=sys.platform,
+        default_home=default_home,
     )
-    agent_checks = check_agents(resolved_home)
+    agent_checks = check_agents(resolved_home, is_windows=IS_WINDOWS)
     sync_checks = check_sync_and_hooks(
         resolved_home,
         resolved_project,
         node_path=node_path,
         runner_path=runner_path,
         is_windows=IS_WINDOWS,
+        default_home=default_home,
     )
     subscription_checks = check_subscriptions(resolved_home, is_windows=IS_WINDOWS)
 
