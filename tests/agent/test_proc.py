@@ -458,3 +458,48 @@ def test_run_process_on_stdout_line_aborts_and_drains(
     assert ok_out.returncode == 0 and not ok_out.timed_out
     assert ok_out.stdout.splitlines() == [b"INIT_OK", b"BODY"]
     assert [line.rstrip(b"\r\n") for line in seen_lines] == [b"INIT_OK"]
+
+
+@pytest.mark.skipif(not HAS_PROC, reason="needs Linux /proc")
+@pytest.mark.parametrize("watch_action", ["continue", "done"])
+def test_run_process_stops_stdout_reader_when_detached_descendant_holds_pipe(
+    tmp_path: Path, watch_action: _proc.StdoutLineAction
+) -> None:
+    import threading
+
+    pid_file = tmp_path / "detached.pid"
+    code = (
+        "import subprocess, sys;"
+        "c = subprocess.Popen("
+        "[sys.executable, '-c', 'import time; time.sleep(30)'],"
+        " stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=subprocess.DEVNULL,"
+        " start_new_session=True);"
+        f"open({str(pid_file)!r}, 'w').write(str(c.pid));"
+        "print('LINE_ONE', flush=True)"
+    )
+    fd_dir = Path("/proc/self/fd")
+    before_fds = len(list(fd_dir.iterdir()))
+    try:
+        out = run_process(
+            [PY, "-c", code],
+            stdin=b"",
+            env=ENV,
+            timeout_seconds=10.0,
+            on_stdout_line=lambda _line: watch_action,
+        )
+        assert out.returncode == 0 and not out.timed_out
+        assert out.stdout == b"LINE_ONE\n"
+        live_readers = [
+            t
+            for t in threading.enumerate()
+            if t.name == "agentkit-stdout" and t.is_alive()
+        ]
+        assert live_readers == []
+        after_fds = len(list(fd_dir.iterdir()))
+        assert after_fds <= before_fds
+    finally:
+        if pid_file.exists():
+            detached_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(detached_pid, signal.SIGKILL)
+            _wait_dead(detached_pid)

@@ -455,6 +455,7 @@ elif mode == "no_init_success":
         "session_id": "s-no-init",
     }}), flush=True)
     time.sleep(30)
+    Path({str(model_called)!r}).write_text("called", encoding="utf-8")
 """,
     )
     allow = AllowlistTools(
@@ -489,8 +490,12 @@ elif mode == "no_init_success":
     assert elapsed_omitted < 3.0
     assert not model_called.exists()
 
+    started = time.monotonic()
     rec_no_init = run(
         "no_init_success", config=cfg, workspace=ws, tools=allow, ledger_path=None
     ).record
+    elapsed_no_init = time.monotonic() - started
     assert rec_no_init.error_kind == "setup_failed"
     assert "review" in rec_no_init.error_message
+    assert elapsed_no_init < 3.0
+    assert not model_called.exists()
