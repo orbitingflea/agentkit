@@ -53,6 +53,7 @@ def test_store_client_init_and_http_requests_skip_ssl_context_creation(
 def test_default_ssl_context_caches_invalidates_and_respects_monkeypatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(client_mod, "_SSL_CONTEXT_CACHE", None)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
     monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
@@ -148,6 +149,7 @@ def test_default_ssl_context_caches_invalidates_and_respects_monkeypatch(
 def test_default_ssl_context_windows_and_empty_cert_dir_bypass_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(client_mod, "_SSL_CONTEXT_CACHE", None)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
     monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
@@ -167,7 +169,8 @@ def test_default_ssl_context_windows_and_empty_cert_dir_bypass_cache(
     assert client_mod._default_ssl_context() is ctx_unset
 
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(ssl, "enum_certificates", lambda _store: [], raising=False)
+    if not hasattr(ssl, "enum_certificates"):
+        monkeypatch.setattr(ssl, "enum_certificates", lambda _store: [], raising=False)
     ctx_win_1 = client_mod._default_ssl_context()
     ctx_win_2 = client_mod._default_ssl_context()
     assert ctx_win_1 is not ctx_unset
@@ -177,6 +180,7 @@ def test_default_ssl_context_windows_and_empty_cert_dir_bypass_cache(
 def test_default_ssl_context_invalidates_on_capath_in_place_and_symlink_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(client_mod, "_SSL_CONTEXT_CACHE", None)
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
