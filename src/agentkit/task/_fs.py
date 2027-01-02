@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import fcntl
 import os
 import re
-import secrets
 import stat
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
@@ -88,7 +86,7 @@ class PinnedDir:
         self, name: str, payload: bytes, *, exclusive: bool = False
     ) -> None:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-        tmp_name = f".agentkit-task-tmp-{os.getpid()}-{secrets.token_hex(8)}"
+        tmp_name = f".agentkit-task-tmp-{os.getpid()}-{os.urandom(8).hex()}"
         fd = os.open(tmp_name, flags, 0o600, dir_fd=self._dir_fd)
         try:
             with os.fdopen(fd, "wb") as handle:
@@ -120,6 +118,8 @@ class PinnedDir:
 
     @contextmanager
     def lock_root(self) -> Generator[None, None, None]:
+        import fcntl
+
         fcntl.flock(self._dir_fd, fcntl.LOCK_EX)
         try:
             yield

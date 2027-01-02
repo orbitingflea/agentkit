@@ -1,24 +1,24 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, BinaryIO
 
-from agentkit.task._format import format_task
-from agentkit.task._mcp import serve_state_mcp
-from agentkit.task._skill import run_render_skill
-from agentkit.task._store import TaskStore, default_root
-from agentkit.task._types import (
-    STATES,
-    AgentKitTaskError,
-    Task,
-    TaskEvent,
-    ValidationError,
-)
-from agentkit.task._watch import watch_tasks, watch_thread_rollup
+if TYPE_CHECKING:
+    from agentkit.task._store import TaskStore
+    from agentkit.task._types import Task, TaskEvent
+
+_STATES: tuple[str, ...] = ("todo", "in_progress", "blocked", "done")
+
+
+def serve_state_mcp(
+    root: Path, *, stdin: BinaryIO | None = None, stdout: BinaryIO | None = None
+) -> None:
+    from agentkit.task._mcp import serve_state_mcp as _serve_state_mcp
+
+    _serve_state_mcp(root, stdin=stdin, stdout=stdout)
 
 
 def _read_body_arg(raw: str) -> str:
@@ -26,6 +26,8 @@ def _read_body_arg(raw: str) -> str:
         try:
             return sys.stdin.read()
         except UnicodeDecodeError as exc:
+            from agentkit.task._types import ValidationError
+
             raise ValidationError("stdin is not valid UTF-8") from exc
     return raw
 
@@ -61,7 +63,7 @@ def _build_parser() -> argparse.ArgumentParser:
     list_p = sub.add_parser("list", help="List tasks (hides done by default).")
     _add_root_arg(list_p, suppress=True)
     list_p.add_argument("--all", action="store_true", help="Include done tasks.")
-    list_p.add_argument("--state", choices=STATES, help="Filter by state.")
+    list_p.add_argument("--state", choices=_STATES, help="Filter by state.")
     list_p.add_argument("--project", help="Filter by project label.")
     list_p.add_argument("--thread", dest="thread_key", help="Filter by thread key.")
     list_p.add_argument("--json", action="store_true", help="Emit JSON output.")
@@ -79,7 +81,7 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Short qualitative summary for readers with no context.",
     )
-    create_p.add_argument("--state", choices=STATES, default="todo")
+    create_p.add_argument("--state", choices=_STATES, default="todo")
     create_p.add_argument("--ask", help="One-line ask (required when blocked).")
     create_p.add_argument("--status", help="One-line live status.")
     create_p.add_argument("--thread", dest="thread_key", help="Loose thread link.")
@@ -97,7 +99,7 @@ def _build_parser() -> argparse.ArgumentParser:
     update_p.add_argument("id", help="Task ID (e.g. t-1).")
     update_p.add_argument("--title", help="Replacement one-line goal.")
     update_p.add_argument("--overview", help="Replacement qualitative summary.")
-    update_p.add_argument("--state", choices=STATES, help="New state.")
+    update_p.add_argument("--state", choices=_STATES, help="New state.")
     update_p.add_argument(
         "--ask", help="One-line ask (required when entering blocked)."
     )
@@ -181,8 +183,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _resolve_root(raw: str | None) -> Path:
     if raw is None:
+        from agentkit.task._store import default_root
+
         return default_root()
     if not raw.strip():
+        from agentkit.task._types import ValidationError
+
         raise ValidationError("--root must be non-empty")
     return Path(raw).expanduser()
 
@@ -190,6 +196,8 @@ def _resolve_root(raw: str | None) -> Path:
 def _dump_json(
     payload: Any, *, sort_keys: bool = False, ensure_ascii: bool = False
 ) -> str:
+    import json
+
     return json.dumps(payload, ensure_ascii=ensure_ascii, sort_keys=sort_keys)
 
 
@@ -212,6 +220,8 @@ def _cmd_show(args: argparse.Namespace, store: TaskStore) -> None:
     if args.json:
         print(_dump_json(task.to_dict()))
     else:
+        from agentkit.task._format import format_task
+
         text = format_task(task)
         sys.stdout.write(text if text.endswith("\n") else text + "\n")
 
@@ -250,6 +260,8 @@ def _cmd_update(args: argparse.Namespace, store: TaskStore) -> None:
     if args.body is not None:
         kwargs["body"] = _read_body_arg(args.body)
     if not kwargs:
+        from agentkit.task._types import ValidationError
+
         raise ValidationError("update requires at least one field flag")
     event = store.update(
         args.id,
@@ -290,6 +302,8 @@ def _report_error(path: Path, exc: Exception) -> None:
 
 
 def _cmd_watch(args: argparse.Namespace) -> None:
+    from agentkit.task._watch import watch_tasks, watch_thread_rollup
+
     root = _resolve_root(getattr(args, "root", None))
     try:
         if args.rollup == "thread":
@@ -323,8 +337,12 @@ def _cmd_state_mcp(args: argparse.Namespace) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    from agentkit.task._types import AgentKitTaskError
+
     try:
         if args.cmd == "render-skill":
+            from agentkit.task._skill import run_render_skill
+
             run_render_skill(
                 local=args.local,
                 local_file=args.local_file,
@@ -336,6 +354,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.cmd == "state-mcp":
             _cmd_state_mcp(args)
         else:
+            from agentkit.task._store import TaskStore
+
             root = _resolve_root(getattr(args, "root", None))
             _TASK_COMMANDS[args.cmd](args, TaskStore(root))
     except (AgentKitTaskError, OSError) as exc:

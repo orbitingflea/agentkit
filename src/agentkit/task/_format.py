@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 
-from agentkit._markdown import render
 from agentkit.task._types import Task, ValidationError, make_task
 
 _ALLOWED_KEYS: frozenset[str] = frozenset(
@@ -94,6 +93,8 @@ def format_task(task: Task) -> str:
     lines.append(f"created_at: {_dump_scalar(task.created_at)}")
     lines.append(f"updated_at: {_dump_scalar(task.updated_at)}")
     lines.append(f"revision: {task.revision}")
+    from agentkit._markdown import render
+
     return render("task/document", metadata="\n".join(lines), body=task.body)
 
 

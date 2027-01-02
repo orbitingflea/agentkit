@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import importlib.resources
 import os
-import secrets
 import stat
 import sys
 from pathlib import Path
@@ -14,6 +12,8 @@ LOCAL_END = "<!-- agentkit-task:local-end -->"
 
 
 def read_default_template() -> str:
+    import importlib.resources
+
     return (
         importlib.resources.files("agentkit")
         .joinpath("assets", "task", "skills", "agentkit-task", "SKILL.md")
@@ -69,7 +69,7 @@ def write_atomic(path: Path, text: str) -> None:
         raise ValidationError(f"output must be a regular file, not a symlink: {path}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
     create_mode = 0o600 if old_st is not None else 0o666
-    tmp = parent / f".{path.name}.agentkit-task-tmp-{secrets.token_hex(8)}"
+    tmp = parent / f".{path.name}.agentkit-task-tmp-{os.urandom(8).hex()}"
     fd = os.open(tmp, flags, create_mode)
     try:
         with os.fdopen(fd, "wb") as handle:
