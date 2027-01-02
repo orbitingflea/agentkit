@@ -15,6 +15,7 @@ from agentkit._store_access._types import StoreError, SyncResult
 from agentkit.store._archive import ResticArchive, blob_relpath
 
 _CATALOG = "catalog.sqlite3"
+SQLITE_TIMEOUT_SECONDS = 60.0
 
 
 def sha256_file(path: Path) -> str:
@@ -86,7 +87,11 @@ class _Steps:
         self.held.enter_context(self._store_lock())
         self._snapshot.mkdir()
         with (
-            contextlib.closing(sqlite3.connect(self._data_dir / _CATALOG)) as source,
+            contextlib.closing(
+                sqlite3.connect(
+                    self._data_dir / _CATALOG, timeout=SQLITE_TIMEOUT_SECONDS
+                )
+            ) as source,
             contextlib.closing(sqlite3.connect(self._snapshot / _CATALOG)) as copy,
         ):
             source.backup(copy)

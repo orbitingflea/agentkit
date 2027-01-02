@@ -975,12 +975,13 @@ def _write_fake_restic(tmp_path: Path, script_body: str) -> tuple[Path, Path]:
     return script, log_path
 
 
-def _read_fake_restic_log(log_path: Path) -> list[dict[str, object]]:
-    return [
-        json.loads(line)
-        for line in log_path.read_text(encoding="utf-8").splitlines()
-        if line
-    ]
+def _read_fake_restic_log(log_path: Path) -> list[tuple[str, list[str], str]]:
+    entries: list[tuple[str, list[str], str]] = []
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        if line:
+            row = json.loads(line)
+            entries.append((row["cmd"], row["args"], row["rclone_opt"]))
+    return entries
 
 
 def test_restic_backup_unlocks_stale_lock_and_retries_once(tmp_path: Path) -> None:
@@ -1013,9 +1014,9 @@ def test_restic_backup_unlocks_stale_lock_and_retries_once(tmp_path: Path) -> No
     assert added == {sha: "snap-after-unlock"}
     assert archive.snapshot_by_blob[sha] == "snap-after-unlock"
     calls = _read_fake_restic_log(log_path)
-    assert [entry["cmd"] for entry in calls] == ["backup", "unlock", "backup"]
-    assert "--append-only" in str(calls[1]["rclone_opt"])
-    assert "--quiet" in calls[1]["args"]
+    assert [cmd for cmd, _args, _opt in calls] == ["backup", "unlock", "backup"]
+    assert "--append-only" in calls[1][2]
+    assert "--quiet" in calls[1][1]
 
 
 def test_restic_backup_propagates_persistent_lock_after_one_unlock(
@@ -1040,7 +1041,7 @@ def test_restic_backup_propagates_persistent_lock_after_one_unlock(
     with pytest.raises(StoreError, match="repository is already locked exclusively"):
         archive.backup(root)
     calls = _read_fake_restic_log(log_path)
-    assert [entry["cmd"] for entry in calls] == ["backup", "unlock", "backup"]
+    assert [cmd for cmd, _args, _opt in calls] == ["backup", "unlock", "backup"]
 
 
 def test_restic_backup_does_not_unlock_on_non_lock_error(tmp_path: Path) -> None:
@@ -1061,7 +1062,7 @@ def test_restic_backup_does_not_unlock_on_non_lock_error(tmp_path: Path) -> None
     with pytest.raises(StoreError, match="exit code 3"):
         archive.backup(root)
     calls = _read_fake_restic_log(log_path)
-    assert [entry["cmd"] for entry in calls] == ["backup"]
+    assert [cmd for cmd, _args, _opt in calls] == ["backup"]
 
 
 def test_sync_capture_connects_with_configured_sqlite_timeout(

@@ -10,6 +10,7 @@ from typing import cast
 import pytest
 from store_helpers import create_bytes, stage_bytes, upsert_bytes
 
+import agentkit.store._storage as store_storage
 from agentkit.store import (
     AliasConflictError,
     ArtifactOwnershipError,
@@ -19,7 +20,6 @@ from agentkit.store import (
 )
 from agentkit.store._archive import blob_relpath
 from agentkit.store._storage import fsync_dir as _real_fsync_dir
-import agentkit.store._storage as store_storage
 
 
 def test_a_repeated_new_id_leaves_the_existing_artifact_alone(
@@ -282,7 +282,9 @@ def test_cold_blob_publish_fsyncs_file_and_directories(
             events.append(("fsync_blob", dest))
         real_fsync(fd)
 
-    def tracking_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    def tracking_replace(
+        src: str | os.PathLike[str], dst: str | os.PathLike[str]
+    ) -> None:
         if Path(dst) == dest:
             events.append(("replace", dest))
         real_replace(src, dst)

@@ -121,7 +121,7 @@ class ResticArchive:
     def backup(self, root: Path) -> dict[str, str]:
         """Store every file below root as one snapshot and return archived blob snapshots."""
         files = sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file())
-        proc = self._run(
+        args = (
             "backup",
             "--json",
             "--quiet",
@@ -129,9 +129,15 @@ class ResticArchive:
             "--host=agentkit-store",
             f"--pack-size={_PACK_SIZE_MIB}",
             "--files-from-raw=-",
-            cwd=root,
-            stdin=b"".join(os.fsencode(path) + b"\0" for path in files),
         )
+        stdin = b"".join(os.fsencode(path) + b"\0" for path in files)
+        try:
+            proc = self._run(*args, cwd=root, stdin=stdin)
+        except StoreError as exc:
+            if "repository is already locked" not in str(exc).lower():
+                raise
+            self._run("unlock", "--quiet")
+            proc = self._run(*args, cwd=root, stdin=stdin)
         try:
             summary = json.loads(proc.stdout.splitlines()[-1])
             if not isinstance(summary, dict):

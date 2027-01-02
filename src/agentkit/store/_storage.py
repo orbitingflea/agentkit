@@ -35,7 +35,7 @@ from agentkit.store._export import (
     export_artifacts,
     remove_leftovers,
 )
-from agentkit.store._sync import sha256_file, sync
+from agentkit.store._sync import SQLITE_TIMEOUT_SECONDS, sha256_file, sync
 
 _CHUNK_SIZE = 64 * 1024
 
@@ -96,14 +96,16 @@ class LocalStore:
         self.cold_archive = cold_archive
         self.blobs_dir.mkdir(parents=True, exist_ok=True)
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
+        with self._file_lock(".store.lock"), self._connect() as conn:
+            mode = conn.execute("PRAGMA journal_mode").fetchone()
+            if not mode or str(mode[0]).lower() != "wal":
+                conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(_SCHEMA)
         self._clean_stale_tmp()
 
     @contextlib.contextmanager
     def _connect(self) -> Generator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path, timeout=5.0)
+        conn = sqlite3.connect(self.db_path, timeout=SQLITE_TIMEOUT_SECONDS)
         try:
             conn.execute("PRAGMA foreign_keys = ON")
             yield conn
@@ -323,7 +325,10 @@ class LocalStore:
                         restored.touch()
                         dest = self.blob_path(sha256)
                         dest.parent.mkdir(parents=True, exist_ok=True)
+                        os.fsync(handle.fileno())
                         os.replace(restored, dest)
+                        fsync_dir(dest.parent)
+                        fsync_dir(self.blobs_dir)
                     case ["serve"]:
                         pass
                     case ["refuse"]:
