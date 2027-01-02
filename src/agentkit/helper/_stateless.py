@@ -207,24 +207,18 @@ def _run_batch_requests(
     req_fn: Callable[[Ctx], Sequence[Any]],
 ) -> bool:
     name, row, plugin, _ = item
+    named_launches: Mapping[str, LaunchDistribution] = {}
+    launch_error: str | None = None
     try:
         named_launches = parse_request_launches(b.helper.get("request_launches"))
     except (TypeError, ValueError) as exc:
-        return b.retain(f"invalid request_launches config: {exc}", clear_crashes=False)
+        launch_error = f"invalid request_launches config: {exc}"
     tools, _ = b.tools_and_preamble([item])
-    request_limits = MappingProxyType(
+    request_budgets = MappingProxyType(
         {
-            launch_name: _agent.resolve_max_input_tokens(launch_dist, b.helper)
-            for launch_name, launch_dist in named_launches.items()
-        }
-    )
-    request_overheads = MappingProxyType(
-        {
-            "": _agent.resolve_prompt_overhead_tokens(b.dist, b.helper, tools),
+            "": _agent.resolve_prompt_budget(b.dist, b.helper, tools),
             **{
-                launch_name: _agent.resolve_prompt_overhead_tokens(
-                    launch_dist, b.helper, tools
-                )
+                launch_name: _agent.resolve_prompt_budget(launch_dist, b.helper, tools)
                 for launch_name, launch_dist in named_launches.items()
             },
         }
@@ -235,8 +229,7 @@ def _run_batch_requests(
         row,
         b.max_input_tokens,
         b.delivered_receipts(name),
-        request_max_input_tokens=request_limits,
-        request_overhead_tokens=request_overheads,
+        request_prompt_budgets=request_budgets,
     )
     posts: tuple[Any, ...] | None = None
     reqs: tuple[BatchRequest, ...] = ()
@@ -261,6 +254,8 @@ def _run_batch_requests(
     if not reqs:
         b.handled_plugins.append(name)
         return b.finish_idle(talk=None)
+    if launch_error is not None:
+        return b.retain(launch_error, clear_crashes=False)
 
     max_rounds = _config.positive_int(
         b.helper, "max_rounds", _config.DEFAULT_MAX_ROUNDS

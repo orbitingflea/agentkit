@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import pytest
 
-from agentkit.agent._limits import check_input_limit
+from agentkit.agent._limits import check_input_limit, estimate_text_tokens
 from agentkit.agent._types import AllowlistTools
 from agentkit.helper import _agent, _cli
 from agentkit.helper._root import Root
@@ -209,15 +208,38 @@ def test_full_check_page_without_explicit_overhead_fits_codex_limit(
 
 
 @pytest.mark.parametrize(
-    ("check_launch", "expected_min_pages"),
+    ("check_launch", "expected_models", "expected_min_pages"),
     [
-        ({"runner": "codex", "model": "gpt-5", "max_input_tokens": 10_000}, 2),
+        (
+            {"runner": "codex", "model": "gpt-5", "max_input_tokens": 10_000},
+            {"gpt-5"},
+            2,
+        ),
         (
             {
                 "runner": "claude",
                 "model": "claude-haiku-5-5",
                 "max_input_tokens": 4_500,
             },
+            {"claude-haiku-5-5"},
+            2,
+        ),
+        (
+            [
+                {
+                    "weight": 1,
+                    "runner": "claude",
+                    "model": "claude-haiku-5-5",
+                    "max_input_tokens": 4_000,
+                },
+                {
+                    "weight": 1,
+                    "runner": "codex",
+                    "model": "gpt-5",
+                    "max_input_tokens": 10_000,
+                },
+            ],
+            {"claude-haiku-5-5", "gpt-5"},
             2,
         ),
     ],
@@ -225,7 +247,8 @@ def test_full_check_page_without_explicit_overhead_fits_codex_limit(
 def test_check_uses_request_launches_limit_and_overhead_end_to_end(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    check_launch: dict[str, Any],
+    check_launch: Any,
+    expected_models: set[str],
     expected_min_pages: int,
 ) -> None:
     cfg, synced, _, state = write_paths_config(tmp_path)
@@ -259,12 +282,10 @@ def test_check_uses_request_launches_limit_and_overhead_end_to_end(
                     msg=blocked.error_message,
                 )
             )
-        if "# Notes\n" in prompt:
+        if launch["model"] in expected_models:
             check_calls.append(launch["model"])
-            notes = prompt.partition("# Notes\n")[2]
             grades = {
-                item_id: ["edit the file", 8]
-                for item_id in re.findall(r"^- (\S+) \[", notes, re.MULTILINE)
+                item_id: ["edit the file", 8] for item_id in ids if item_id in prompt
             }
             return SimpleNamespace(record=ok_record(json.dumps(grades)))
         return SimpleNamespace(
@@ -300,7 +321,7 @@ def test_check_uses_request_launches_limit_and_overhead_end_to_end(
     assert _cli.batch(root, conf) is True
     assert not Root(root).queued()
     assert len(check_calls) >= expected_min_pages
-    assert set(check_calls) == {check_launch["model"]}
+    assert set(check_calls) <= expected_models
     assert sorted(load_session_context(SESSION, state_dir=state).injected) == ids
 
 
@@ -359,3 +380,42 @@ def test_complete_check_reply_with_extra_unknown_id_still_succeeds(
     assert len(posts) == 1
     posts[0].on_delivered()
     assert sorted(load_session_context(SESSION, state_dir=state).injected) == [id1]
+
+
+def test_build_check_specs_omits_notes_when_budget_truncates_id(
+    tmp_path: Path,
+) -> None:
+    _cfg, synced, _, state = write_paths_config(tmp_path)
+    item_id = synced_id(1)
+    write_item(synced, item_id, summary="Short note")
+    snapshot = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
+    baseline = build_check_specs(
+        [item_id],
+        snapshot,
+        state_dir=state,
+        session_id=SESSION,
+        session="session",
+        rules="",
+        prompt_budget=10_000,
+    )
+    assert len(baseline) == 1
+    base_tokens = estimate_text_tokens(
+        baseline[0].system_prompt
+    ) + estimate_text_tokens(baseline[0].user_prompt)
+    saw_empty = False
+    for tight_budget in range(max(1, base_tokens - 25), base_tokens + 1):
+        specs = build_check_specs(
+            [item_id],
+            snapshot,
+            state_dir=state,
+            session_id=SESSION,
+            session="session",
+            rules="",
+            prompt_budget=tight_budget,
+        )
+        if not specs:
+            saw_empty = True
+        for spec in specs:
+            for required_id in spec.item_ids:
+                assert required_id in spec.user_prompt
+    assert saw_empty

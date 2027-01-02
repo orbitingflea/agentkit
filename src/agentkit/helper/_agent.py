@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from agentkit.helper import Config
+from agentkit.helper import Config, LaunchBudget
 from agentkit.helper._config import allow_read_files, helper_max_input_tokens
 from agentkit.helper._launch import LaunchDistribution
 
@@ -32,6 +32,22 @@ def _build_launch(
     return aa, lc, w, allow, launch_kw
 
 
+def _option_max_input_tokens(
+    opt_config: Mapping[str, Any],
+    aa_resolve: Callable[[str, int | None], int | None],
+) -> tuple[int | None, bool]:
+    raw, model = opt_config.get("max_input_tokens"), opt_config.get("model")
+    exp = (
+        raw
+        if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw < 2**63
+        else None
+    )
+    if exp == 0:
+        return None, True
+    res = aa_resolve(model, exp) if isinstance(model, str) and model else exp
+    return (res if isinstance(res, int) and res > 0 else None), False
+
+
 def resolve_max_input_tokens(
     dist: LaunchDistribution, helper_cfg: Config
 ) -> int | None:
@@ -42,31 +58,25 @@ def resolve_max_input_tokens(
     for opt in dist:
         if opt.weight <= 0.0:
             continue
-        raw, model = opt.config.get("max_input_tokens"), opt.config.get("model")
-        exp = (
-            raw
-            if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw < 2**63
-            else None
-        )
-        if exp == 0:
+        res, disabled = _option_max_input_tokens(opt.config, aa_resolve)
+        if disabled:
             explicit_disabled = True
-            continue
-        res = aa_resolve(model, exp) if isinstance(model, str) and model else exp
-        if isinstance(res, int) and res > 0:
+        elif res is not None:
             vals.append(res)
     if vals:
         return min(vals)
     return None if explicit_disabled else helper_max_input_tokens(helper_cfg)
 
 
-def resolve_prompt_overhead_tokens(
+def resolve_prompt_budget(
     dist: LaunchDistribution,
     helper_cfg: Config,
     tools: Sequence[str] = (),
-) -> int:
-    """Return the worst-case launcher overhead tokens for any positive-weight option."""
+) -> LaunchBudget:
+    """Return worst-case available prompt tokens across positive-weight launch options."""
     from agentkit.agent import _limits as aa_limits
 
+    aa_resolve = aa_limits.resolve_max_input_tokens
     cli_overhead = getattr(aa_limits, "CLI_OVERHEAD_TOKENS", 4_000)
     sys_overhead = getattr(aa_limits, "CUSTOM_SYSTEM_PROMPT_OVERHEAD_TOKENS", 1_000)
     readonly_overhead = getattr(aa_limits, "ALLOWLIST_READONLY_OVERHEAD_TOKENS", 4_000)
@@ -74,18 +84,45 @@ def resolve_prompt_overhead_tokens(
     extra = (
         readonly_overhead if allow_read_files(helper_cfg) else 0
     ) + mcp_overhead * len(tools)
-    overheads: list[int] = []
+
+    active: list[tuple[Mapping[str, Any], int | None]] = []
+    any_limit = False
+    explicit_disabled = False
     for opt in dist:
         if opt.weight <= 0.0:
             continue
-        runner = opt.config.get("runner")
+        res, disabled = _option_max_input_tokens(opt.config, aa_resolve)
+        if disabled:
+            explicit_disabled = True
+        elif res is not None:
+            any_limit = True
+        active.append((opt.config, res))
+
+    fallback = (
+        None if any_limit or explicit_disabled else helper_max_input_tokens(helper_cfg)
+    )
+    with_sys: list[int] = []
+    without_sys: list[int] = []
+    for cfg, limit in active:
+        eff_limit = fallback if limit is None else limit
+        if eff_limit is None:
+            continue
+        runner = cfg.get("runner")
         if runner in ("codex", "agy"):
-            overheads.append(cli_overhead + 2 + extra)
+            with_sys_oh = cli_overhead + 2 + extra
+            without_sys_oh = cli_overhead + extra
         elif isinstance(runner, str):
-            overheads.append(sys_overhead + extra)
+            with_sys_oh = sys_overhead + extra
+            without_sys_oh = cli_overhead + extra
         else:
-            overheads.append(0)
-    return max(overheads, default=0)
+            with_sys_oh = 0
+            without_sys_oh = 0
+        with_sys.append(max(0, eff_limit - with_sys_oh))
+        without_sys.append(max(0, eff_limit - without_sys_oh))
+    return LaunchBudget(
+        with_system_prompt=min(with_sys) if with_sys else None,
+        without_system_prompt=min(without_sys) if without_sys else None,
+    )
 
 
 def open_session(

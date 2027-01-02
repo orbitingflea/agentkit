@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from agentkit.agent import FileSessionTarget
-from agentkit.helper import BatchRequest, Plugin, _agent, _cli
+from agentkit.helper import BatchRequest, LaunchBudget, Plugin, Post, _agent, _cli
 from agentkit.helper._root import Root
 from agentkit.helper._transcript import StreamSnapshot, read_snapshot
 from tests.helper._support import fake_run_once, helper_conf, make_result
@@ -93,9 +93,10 @@ def test_cursor_has_the_full_requests_after_the_seen_line(tmp_path: Path) -> Non
     assert snapshot.cursor(3).requests == ()
 
 
-def test_ctx_exposes_per_launch_input_limits_and_overheads(
+def test_ctx_exposes_per_launch_prompt_budgets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     seen: list[Any] = []
 
     def _reply(_h: Any, _m: Any, _c: Any, _t: Any, prompt: str, _s: Any) -> Any:
@@ -124,6 +125,20 @@ def test_ctx_exposes_per_launch_input_limits_and_overheads(
         launch={"runner": "claude", "model": "claude-haiku-5-5"},
         request_launches={
             "check": {"runner": "codex", "model": "gpt-5", "max_input_tokens": 12_000},
+            "mixed": [
+                {
+                    "weight": 1,
+                    "runner": "claude",
+                    "model": "claude-sonnet-5-6",
+                    "max_input_tokens": 4_000,
+                },
+                {
+                    "weight": 1,
+                    "runner": "codex",
+                    "model": "gpt-5",
+                    "max_input_tokens": 10_000,
+                },
+            ],
             "unlimited": {
                 "runner": "claude",
                 "model": "claude-sonnet-5-6",
@@ -135,17 +150,18 @@ def test_ctx_exposes_per_launch_input_limits_and_overheads(
     assert len(seen) == 1
     ctx = seen[0]
     assert ctx.max_input_tokens == 95_000
-    assert dict(ctx.request_max_input_tokens) == {"check": 12_000, "unlimited": None}
-    assert dict(ctx.request_overhead_tokens) == {
-        "": 1_000,
-        "check": 4_002,
-        "unlimited": 1_000,
+    assert dict(ctx.request_prompt_budgets) == {
+        "": LaunchBudget(94_000, 91_000),
+        "check": LaunchBudget(7_998, 8_000),
+        "mixed": LaunchBudget(3_000, 0),
+        "unlimited": LaunchBudget(None, None),
     }
 
 
-def test_request_overhead_includes_readonly_and_mcp_tools(
+def test_request_budget_includes_readonly_and_mcp_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
 ) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     seen: list[Any] = []
     monkeypatch.setattr(
         _agent,
@@ -183,7 +199,53 @@ def test_request_overhead_includes_readonly_and_mcp_tools(
         helper="batch",
         stateless=True,
         launch={"runner": "claude", "model": "claude-haiku-5-5"},
-        request_launches={"check": {"runner": "agy", "model": "gemini-4-neon"}},
+        request_launches={
+            "check": {
+                "runner": "agy",
+                "model": "gemini-4-neon",
+                "max_input_tokens": 20_000,
+            }
+        },
     )
     assert _cli.batch(root, conf) is True
-    assert dict(seen[0].request_overhead_tokens) == {"": 6_000, "check": 9_002}
+    assert dict(seen[0].request_prompt_budgets) == {
+        "": LaunchBudget(89_000, 86_000),
+        "check": LaunchBudget(10_998, 11_000),
+    }
+
+
+def test_invalid_request_launches_still_allows_idle_and_saved_posts(
+    tmp_path: Path, plugin: Any
+) -> None:
+    class _SendPosts:
+        agentkit_helper_control = "send_posts"
+
+        def __init__(self, posts: tuple[Post, ...]) -> None:
+            self.posts = posts
+
+    def _make_requests(val: Any) -> Any:
+        return lambda _ctx: val
+
+    for mode, returns in (("idle", ()), ("posts", _SendPosts((Post("saved", "k1"),)))):
+        mod = plugin.register(
+            Plugin(
+                lambda _ctx: "",
+                lambda _ctx: None,
+                lambda _ctx, _results: (),
+                requests=_make_requests(returns),
+            ),
+            name=f"invalid_launches_{mode}",
+        )
+        root = tmp_path / "state" / "agentkit-helper" / f"7280-{mode}" / "batch"
+        (root / "queue").mkdir(parents=True)
+        event = {"event": "Stop", "launch": "t3-thread", "session_id": f"s-{mode}"}
+        (root / "queue" / "1.json").write_text(json.dumps(event), encoding="utf-8")
+        conf = helper_conf(
+            {"p": mod},
+            helper="batch",
+            inbox_cmd=["true"],
+            stateless=True,
+            request_launches={"check": "bad"},
+        )
+        assert _cli.batch(root, conf) is True
+        assert not Root(root).queued()

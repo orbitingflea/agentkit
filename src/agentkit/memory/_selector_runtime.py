@@ -196,7 +196,7 @@ def build_wave0_specs(
     turn_context: str,
     *,
     max_input_tokens: int | None,
-    overhead_tokens: int | None = None,
+    prompt_budget: int | None = None,
 ) -> list[PageSpec]:
     routing = snapshot.routing
     matched_chs = [
@@ -214,7 +214,7 @@ def build_wave0_specs(
         buf_items,
         turn_context,
         max_input_tokens=max_input_tokens,
-        overhead_tokens=overhead_tokens,
+        prompt_budget=prompt_budget,
     )
     always_chs = sorted(
         (ch for ch in routing.channels.values() if ch.scan == "always"),
@@ -230,7 +230,7 @@ def build_wave0_specs(
                 turn_context,
                 key_prefix=prefix,
                 max_input_tokens=max_input_tokens,
-                overhead_tokens=overhead_tokens,
+                prompt_budget=prompt_budget,
             )
         )
     return specs
@@ -242,7 +242,7 @@ def build_wave1_specs(
     turn_context: str,
     *,
     max_input_tokens: int | None,
-    overhead_tokens: int | None = None,
+    prompt_budget: int | None = None,
 ) -> list[PageSpec]:
     specs: list[PageSpec] = []
     for slug in slugs:
@@ -257,7 +257,7 @@ def build_wave1_specs(
                 turn_context,
                 key_prefix=f"channel:{slug}",
                 max_input_tokens=max_input_tokens,
-                overhead_tokens=overhead_tokens,
+                prompt_budget=prompt_budget,
             )
         )
     return specs

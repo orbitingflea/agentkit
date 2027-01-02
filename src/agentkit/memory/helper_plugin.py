@@ -122,22 +122,16 @@ def _host_paths_from_ctx(ctx: Any) -> HostPaths | None:
         return None
 
 
-def _max_input_tokens_from_ctx(ctx: Any, launch: str = "") -> int | None:
-    if launch:
-        per_launch = getattr(ctx, "request_max_input_tokens", None)
-        if isinstance(per_launch, Mapping) and launch in per_launch:
-            val = per_launch[launch]
-            return val if is_int(val) and val > 0 else None
+def _budget_from_ctx(ctx: Any, launch: str = "") -> tuple[int | None, int | None]:
+    budgets = getattr(ctx, "request_prompt_budgets", None)
+    if isinstance(budgets, Mapping) and (launch in budgets or "" in budgets):
+        entry = budgets[launch] if launch in budgets else budgets[""]
+        prompt_budget = getattr(entry, "with_system_prompt", None)
+        if is_int(prompt_budget) and prompt_budget >= 0:
+            return None, prompt_budget
+        return None, None
     val = getattr(ctx, "max_input_tokens", None)
-    return val if is_int(val) and val > 0 else None
-
-
-def _overhead_tokens_from_ctx(ctx: Any, launch: str = "") -> int | None:
-    overheads = getattr(ctx, "request_overhead_tokens", None)
-    if not isinstance(overheads, Mapping):
-        return None
-    val = overheads.get(launch, overheads.get(""))
-    return val if is_int(val) and val >= 0 else None
+    return (val if is_int(val) and val > 0 else None), None
 
 
 def _confirm_ctx_receipts(ctx: Any, state_dir: Path, session_id: str) -> None:
@@ -256,11 +250,12 @@ def requests(ctx: Any) -> Sequence[Any]:
         asked, delta_text
     )
     turn_ctx = format_turn_context(cwd, repo, prompts_text, delta_text)
+    max_in, prompt_budget = _budget_from_ctx(ctx)
     specs = build_wave0_specs(
         snapshot,
         turn_ctx,
-        max_input_tokens=_max_input_tokens_from_ctx(ctx),
-        overhead_tokens=_overhead_tokens_from_ctx(ctx),
+        max_input_tokens=max_in,
+        prompt_budget=prompt_budget,
     )
     if not specs:
         return unsent
@@ -285,7 +280,7 @@ def _next_scan(
     nominations: Sequence[Sequence[str]],
     host_paths: HostPaths,
     max_input_tokens: int | None,
-    overhead_tokens: int | None = None,
+    prompt_budget: int | None = None,
 ) -> list[PageSpec]:
     """Load the channels that Wave 0 named into `run` and build their Wave 1 requests."""
     valid_matched = {
@@ -308,7 +303,7 @@ def _next_scan(
         nominated,
         run.turn_context,
         max_input_tokens=max_input_tokens,
-        overhead_tokens=overhead_tokens,
+        prompt_budget=prompt_budget,
     )
 
 
@@ -316,6 +311,7 @@ def _check_specs(
     run: SelectorRunState, ctx: Any, host_paths: HostPaths, session_id: str
 ) -> list[PageSpec]:
     header = format_turn_context(run.cwd, run.repo, "", "")
+    max_in, prompt_budget = _budget_from_ctx(ctx, CHECK_KEY)
     return build_check_specs(
         run.candidates,
         run.snapshot,
@@ -323,8 +319,8 @@ def _check_specs(
         session_id=session_id,
         session=format_session(header, run.task),
         rules=read_rules(_options_from_ctx(ctx), run.cwd),
-        max_input_tokens=_max_input_tokens_from_ctx(ctx, CHECK_KEY),
-        overhead_tokens=_overhead_tokens_from_ctx(ctx, CHECK_KEY),
+        max_input_tokens=max_in,
+        prompt_budget=prompt_budget,
     )
 
 
@@ -376,12 +372,13 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
 
     if not any(key.startswith(CHECK_KEY) for key in run.page_item_ids):
         try:
+            max_in, prompt_budget = _budget_from_ctx(ctx)
             specs = _next_scan(
                 run,
                 parsed.root_nominations,
                 host_paths,
-                _max_input_tokens_from_ctx(ctx),
-                _overhead_tokens_from_ctx(ctx),
+                max_in,
+                prompt_budget,
             )
             if not specs:
                 specs = _check_specs(run, ctx, host_paths, session_id)
