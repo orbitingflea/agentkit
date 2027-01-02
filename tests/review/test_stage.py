@@ -955,3 +955,52 @@ def test_privacy_check_and_recheck_preserve_host_owned_paths(
     assert runner_py.is_file()
     assert auth_file.is_file()
     assert rule_link.is_symlink()
+
+
+def test_symlink_dotdot_config_paths_avoid_false_boundary_refusal(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    from agentkit.review import GitTarget, SeatResult, review
+
+    base_sha = git_repo.commit("base", files={"a.py": "x = 1\n"})
+    head_sha = git_repo.commit("head", files={"a.py": "x = 2\n"})
+
+    staging = _make_dir(tmp_path, "staging")
+    outside = _make_dir(tmp_path, "outside")
+    outside_sub = _make_dir(outside, "sub")
+
+    real_host = host_config_writer(
+        "outside/host.toml",
+        limits={"staging_dir": staging},
+        runs_database=False,
+        calls_database=False,
+        profiles={"a": ("claude", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+    )
+    real_proj = outside / "project.toml"
+    real_proj.write_text("[code_review]\n", encoding="utf-8")
+
+    in_input_link = git_repo.path / "to_outside_sub"
+    os.symlink(outside_sub, in_input_link)
+    host_via_dotdot = in_input_link / ".." / real_host.name
+    proj_via_dotdot = in_input_link / ".." / real_proj.name
+
+    res = review(
+        GitTarget(repo=git_repo.path, base=base_sha, head=head_sha),
+        host_config=host_via_dotdot,
+        config_file=proj_via_dotdot,
+        runner_override={"claude": lambda _req: SeatResult(reply='{"issues": []}')},
+    )
+    assert res.status == "ok"
+
+    holder = _make_stage(staging, f"{_P}dotdot")
+    holder_link = holder / "to_outside_sub"
+    os.symlink(outside_sub, holder_link)
+    res2 = review(
+        GitTarget(repo=git_repo.path, base=base_sha, head=head_sha),
+        host_config=holder_link / ".." / real_host.name,
+        config_file=real_proj,
+        runner_override={"claude": lambda _req: SeatResult(reply='{"issues": []}')},
+    )
+    assert res2.status == "ok"
+    assert holder_link.is_symlink()

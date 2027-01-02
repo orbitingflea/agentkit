@@ -131,6 +131,8 @@ def test_drive_paths_are_local_remotes(monkeypatch: pytest.MonkeyPatch) -> None:
             url, gated_hosts=["github.com"], gate_all_remotes=True
         ) == (True, slug)
         assert local_remote_path(url) == local
+    monkeypatch.setattr(os, "name", "nt")
+    assert local_remote_path("file://remotehost/share/tool.git") is None
 
 
 def test_a_launcher_named_git_acts_as_git(

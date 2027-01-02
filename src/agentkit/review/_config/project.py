@@ -424,7 +424,8 @@ def _load_project_config_impl(
     host_paths: set[Path] = set()
     if isinstance(source, Path):
         raw, config_digest, real_file = _read_host_file(source, str(source))
-        host_paths.add(Path(os.path.abspath(source)))
+        raw_source = source if source.is_absolute() else Path.cwd() / source
+        host_paths.add(raw_source)
         host_paths.add(real_file)
         label = str(real_file)
 

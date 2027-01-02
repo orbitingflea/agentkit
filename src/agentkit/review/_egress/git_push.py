@@ -28,6 +28,7 @@ from agentkit.review._egress import unix_socket
 from agentkit.review._egress.git_push_args import (
     ParsedPushCommand,
     classify_git_remote,
+    configured_remote_urls,
     global_opt_paths,
     local_remote_protected_paths,
     parse_git_push_args,
@@ -268,12 +269,24 @@ def _check_invocation(
                 if d is not None
             )
         )
+        remote_urls = tuple(
+            dict.fromkeys(
+                (
+                    remote_url,
+                    *configured_remote_urls(real_git, parsed.global_opts, cwd),
+                )
+            )
+        )
         protected_paths = [
             *host.stage_protected_paths(),
             *repo_roots(repo_info),
             *extra_repo_paths,
             *opt_paths,
-            *local_remote_protected_paths(remote_url, base_dirs),
+            *(
+                p
+                for url in remote_urls
+                for p in local_remote_protected_paths(url, base_dirs)
+            ),
         ]
         host.limits.staging_dir.mkdir(parents=True, exist_ok=True)
         with open_stage(

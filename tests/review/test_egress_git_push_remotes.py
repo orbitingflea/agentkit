@@ -1013,6 +1013,34 @@ def test_push_gate_preserves_linked_worktree_local_destination_and_host_owned_pa
     assert rc_rel == 0, err_rel.getvalue()
     assert (rel_bare / "HEAD").is_file()
 
+    host_uri_holder = _holder("agentkit-review-push-gate-hosturi")
+    host_uri_bare = init_bare(host_uri_holder / "dest.git")
+    err_host_uri = io.StringIO()
+    rc_host_uri = run_git_push_gate(
+        ["-C", str(linked_wt), "push", f"file://somehost{host_uri_bare}", "feat"],
+        host_config=host_toml,
+        stderr=err_host_uri,
+    )
+    assert rc_host_uri == 0, err_host_uri.getvalue()
+    assert (host_uri_bare / "HEAD").is_file()
+
+    multi_holder_1 = _holder("agentkit-review-push-gate-multi1")
+    multi_holder_2 = _holder("agentkit-review-push-gate-multi2")
+    multi_bare_1 = init_bare(multi_holder_1 / "dest1.git")
+    multi_bare_2 = init_bare(multi_holder_2 / "dest2.git")
+    git(linked_wt, "remote", "add", "mirror", str(multi_bare_1))
+    git(linked_wt, "remote", "set-url", "--add", "--push", "mirror", str(multi_bare_1))
+    git(linked_wt, "remote", "set-url", "--add", "--push", "mirror", str(multi_bare_2))
+    err_multi = io.StringIO()
+    rc_multi = run_git_push_gate(
+        ["-C", str(linked_wt), "push", "mirror", "feat"],
+        host_config=host_toml,
+        stderr=err_multi,
+    )
+    assert rc_multi == 0, err_multi.getvalue()
+    assert (multi_bare_1 / "HEAD").is_file()
+    assert (multi_bare_2 / "HEAD").is_file()
+
 
 def test_local_remote_path_and_global_opt_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1028,6 +1056,7 @@ def test_local_remote_path_and_global_opt_paths(
     assert local_remote_path("./dir:1/dest.git") == Path("./dir:1/dest.git")
     assert local_remote_path("file:///tmp/a%20b/dest.git") == Path("/tmp/a b/dest.git")
     assert local_remote_path("file://localhost/tmp/dest.git") == Path("/tmp/dest.git")
+    assert local_remote_path("file://somehost/tmp/dest.git") == Path("/tmp/dest.git")
     assert local_remote_path("FILE:///tmp/dest.git") == Path("/tmp/dest.git")
     for non_local in (
         "",
@@ -1035,7 +1064,6 @@ def test_local_remote_path_and_global_opt_paths(
         "ssh://git@github.com/org/repo.git",
         "git@github.com:org/repo.git",
         "cred-broker::https://github.com/org/repo.git",
-        "file://remotehost/share/dest.git",
     ):
         assert local_remote_path(non_local) is None, non_local
 

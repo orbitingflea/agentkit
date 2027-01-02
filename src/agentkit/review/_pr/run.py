@@ -17,8 +17,10 @@ from agentkit.review import (
     RunnerFn,
 )
 from agentkit.review._config import (
+    ProjectConfig,
     check_boundaries,
     load_host_config,
+    load_project_config,
 )
 from agentkit.review._git import (
     RepoInfo,
@@ -128,14 +130,18 @@ def execute_pr_review(
         local_info = None
 
     protected_paths: list[Path] = list(host.stage_protected_paths())
+    config_project: ProjectConfig | None = None
+    if config_file is not None:
+        config_project = load_project_config(
+            config_file, defaults=ProjectConfig(host.code_review, host.classifiers)
+        )
+        protected_paths.extend(config_project.host_paths)
     if local_info is not None:
         local_roots = repo_roots(local_info)
-        check_boundaries(host, None, local_roots)
+        check_boundaries(host, config_project, local_roots)
         protected_paths.extend(local_roots)
     if local_repo is not None:
         protected_paths.append(local_repo)
-    if config_file is not None:
-        protected_paths.append(config_file)
     for raw in (attachments or {}).values():
         src = raw.content if isinstance(raw, Attachment) else raw
         if isinstance(src, Path):

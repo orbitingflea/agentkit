@@ -194,7 +194,8 @@ def load_host_config(path: Path | None = None) -> HostConfig:
     raw, digest, real = _read_host_file(target, str(target))
     label = str(real)
     host_dir = real.parent
-    source_paths: set[Path] = {real, Path(os.path.abspath(target))}
+    raw_target = target if target.is_absolute() else Path.cwd() / target
+    source_paths: set[Path] = {real, raw_target}
     doc = _parse_toml(raw, label)
 
     _reject_unknown(

@@ -579,16 +579,27 @@ def test_execute_pr_review_preserves_symlinked_repo_and_host_owned_paths(
                 pr, dest_dir=dest_dir, local_repo=local_repo, extra_revs=extra_revs
             )
 
+    rule_holder = _holder("agentkit-review-pr-repo-projrule")
+    proj_rule = rule_holder / "rules.md"
+    proj_rule.write_text("Custom project rule.\n", encoding="utf-8")
+    proj_cfg = stage_root / "project_override.toml"
+    proj_cfg.write_text(
+        f'[code_review]\nrules = ["{rule_holder.name}/rules.md"]\n',
+        encoding="utf-8",
+    )
+
     res = execute_pr_review(
         pr.url,
         repo=repo_link,
         host_config=host_link,
+        config_file=proj_cfg,
         github_client=_CheckingLinkClient(repo_path=git_repo.path, pr=pr),
     )
     assert res.status == "ok"
     assert res.archive_error is None
     assert not stale.exists()
     assert repo_link.is_symlink()
+    assert proj_rule.is_file()
     assert runs_db.is_file()
     assert calls_db.is_file()
     assert runner_py.is_file()

@@ -307,9 +307,13 @@ def global_opt_paths(
 ) -> tuple[Path | None, tuple[Path, ...]]:
     """Resolve effective cwd and filesystem paths named by git global options or env."""
     if cwd is not None:
-        effective_cwd: Path | None = (
-            cwd if cwd.is_absolute() else Path(os.path.abspath(cwd))
-        )
+        if cwd.is_absolute():
+            effective_cwd: Path | None = cwd
+        else:
+            try:
+                effective_cwd = Path.cwd() / cwd
+            except OSError:
+                effective_cwd = cwd
     else:
         try:
             effective_cwd = Path.cwd()
@@ -386,7 +390,9 @@ def local_remote_path(remote_url: str) -> Path | None:
         if scheme.lower() != "file":
             return None
         host, slash, path_part = rest.partition("/")
-        if not slash or host.lower() not in ("", "localhost"):
+        if not slash:
+            return None
+        if os.name == "nt" and host.lower() not in ("", "localhost"):
             return None
         local = url2pathname("/" + path_part)
         return Path(local) if local else None
@@ -434,3 +440,29 @@ def local_remote_protected_paths(
             with contextlib.suppress(InputError):
                 protected.extend(repo_roots(discover_repo(probe)))
     return protected
+
+
+def configured_remote_urls(
+    real_git: str, global_opts: Sequence[str], cwd: Path | None
+) -> tuple[str, ...]:
+    """Return all fetch and push remote URLs resolved by git for the repository."""
+    try:
+        proc = subprocess.run(
+            [real_git, *global_opts, "remote", "-v"],
+            cwd=None if cwd is None else str(cwd),
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return ()
+    if proc.returncode != 0:
+        return ()
+    urls: list[str] = []
+    for line in proc.stdout.decode("utf-8", "replace").splitlines():
+        _, tab, rest = line.partition("\t")
+        if not tab:
+            continue
+        url = rest.removesuffix(" (push)").removesuffix(" (fetch)")
+        if url:
+            urls.append(url)
+    return tuple(dict.fromkeys(urls))
