@@ -150,6 +150,7 @@ payload = json.dumps(
     }
 )
 if name == "claude":
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": "s-1", "mcp_servers": [{"name": "helper", "status": "connected"}]}))
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": payload}))
 elif name == "agy":
     print(json.dumps({"status": "SUCCESS", "response": payload}))

@@ -364,6 +364,7 @@ def test_review_and_privacy_seats_pass_short_lane_to_launch_hook_and_work_withou
         fake_bin / "claude",
         "#!/bin/sh\n"
         'prompt="$(cat)"\n'
+        'printf \'{"type":"system","subtype":"init","session_id":"s-1","mcp_servers":[{"name":"review","status":"connected"}]}\\n\'\n'
         'case "$prompt" in\n'
         '  *"Report only problems"*) printf \'{"type":"result","subtype":"success","is_error":false,"result":"{\\\\"issues\\\\": []}"}\\n\' ;;\n'
         '  *) printf \'{"type":"result","subtype":"success","is_error":false,"result":"{\\\\"choice\\\\": \\\\"clean\\\\", \\\\"reason\\\\": \\\\"ok\\\\"}"}\\n\' ;;\n'
@@ -406,9 +407,9 @@ def test_review_and_privacy_seats_pass_short_lane_to_launch_hook_and_work_withou
     review_res = review(git_repo.target(), host_config=host)
     assert review_res.status == "ok", review_res.step_failures
     priv_res = privacy_check(git_repo.target(), host_config=host)
-    assert (
-        priv_res.status == "ok" and priv_res.choice == "clean"
-    ), priv_res.step_failures
+    assert priv_res.status == "ok" and priv_res.choice == "clean", (
+        priv_res.step_failures
+    )
 
     events = [
         json.loads(line)

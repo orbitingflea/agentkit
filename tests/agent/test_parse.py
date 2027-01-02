@@ -171,6 +171,86 @@ def test_claude_stream_json_connected_and_failed_mcp_servers() -> None:
     assert "review (failed)" in init_only.error_message
 
 
+def test_claude_required_mcp_servers_rejects_omitted_server_and_missing_init() -> None:
+    def stream(*events: dict[str, Any]) -> bytes:
+        return "\n".join(json.dumps(ev) for ev in events).encode()
+
+    ok_res = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "result": "no tools",
+        "session_id": "s-1",
+    }
+    omitted = parse_output(
+        "claude",
+        stream(
+            {
+                "type": "system",
+                "subtype": "init",
+                "session_id": "s-omit",
+                "mcp_servers": [{"name": "aux", "status": "connected"}],
+            },
+            ok_res,
+        ),
+        required_mcp_servers=("review", "aux"),
+    )
+    assert omitted.reply is None and omitted.error_kind == "setup_failed"
+    assert "review (missing)" in omitted.error_message
+
+    missing_single = parse_output("claude", _claude(), required_mcp_servers=("review",))
+    assert missing_single.error_kind == "setup_failed"
+    assert "review" in missing_single.error_message
+
+    missing_stream = parse_output(
+        "claude",
+        stream({"type": "assistant", "message": {"role": "assistant"}}, ok_res),
+        required_mcp_servers=("review",),
+    )
+    assert missing_stream.error_kind == "setup_failed"
+    assert "review" in missing_stream.error_message
+
+    parsed_err = parse_output(
+        "claude",
+        _claude(is_error=True, result="Not logged in"),
+        required_mcp_servers=("review",),
+    )
+    assert parsed_err.error_kind == "cli_reported_error"
+    assert "Not logged in" in parsed_err.error_message
+
+    truncated = (
+        json.dumps(
+            {
+                "type": "system",
+                "subtype": "init",
+                "session_id": "s-trunc",
+                "mcp_servers": [{"name": "review", "status": "failed"}],
+            }
+        )
+        + '\n{"type":"assistant","partial'
+    ).encode()
+    parsed_trunc = parse_output("claude", truncated, required_mcp_servers=("review",))
+    assert parsed_trunc.error_kind == "setup_failed"
+    assert "review (failed)" in parsed_trunc.error_message
+
+    noise_before_init = (
+        "warning: noise\n"
+        + json.dumps(
+            {
+                "type": "system",
+                "subtype": "init",
+                "session_id": "s-noise",
+                "mcp_servers": [{"name": "review", "status": "failed"}],
+            }
+        )
+    ).encode()
+    parsed_noise = parse_output(
+        "claude", noise_before_init, required_mcp_servers=("review",)
+    )
+    assert parsed_noise.error_kind == "setup_failed"
+    assert "review (failed)" in parsed_noise.error_message
+
+
 def test_classify_error_marks_mcp_init_failures_as_setup_failed() -> None:
     from agentkit.agent._builtin import classify_error
 

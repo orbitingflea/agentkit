@@ -7,13 +7,14 @@ import contextlib
 import ctypes
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from ctypes import wintypes
 from pathlib import Path
 from typing import IO, Any, Literal
 
-WaitResult = Literal["exited", "timed_out", "memory_exceeded"]
+WaitResult = Literal["exited", "timed_out", "memory_exceeded", "aborted"]
 
 _CREATE_SUSPENDED = 0x4
 _PROCESS_ACCESS = 0x0001 | 0x0100 | 0x0800
@@ -289,15 +290,24 @@ if sys.platform == "win32":
                 raise ctypes.WinError(error)
             return None
 
-        def wait(self, timeout_seconds: float) -> WaitResult:
-            """Wait for the first process to exit, the deadline, or the memory limit."""
+        def wait(
+            self,
+            timeout_seconds: float,
+            *,
+            abort: threading.Event | None = None,
+        ) -> WaitResult:
+            """Wait for exit, the deadline, abort, or the memory limit."""
             deadline = time.monotonic() + timeout_seconds
             while True:
+                if abort is not None and abort.is_set():
+                    return "aborted"
                 exited = self.popen.poll() is not None
                 left_ms = max(0, int((deadline - time.monotonic()) * 1000))
                 event = self._next_event(0 if exited else min(_POLL_MS, left_ms))
                 if event == _MSG_JOB_MEMORY_LIMIT:
                     return "memory_exceeded"
+                if abort is not None and abort.is_set():
+                    return "aborted"
                 if exited and (event is None or left_ms == 0):
                     return "exited"
                 if left_ms == 0:

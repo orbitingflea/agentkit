@@ -16,6 +16,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Final, TypeAlias
 
+from agentkit.agent._allowlist import active_server_tools
 from agentkit.agent._argv import InvalidResumeError
 from agentkit.agent._env_hook import (
     HookMode,
@@ -28,9 +29,14 @@ from agentkit.agent._env_hook import (
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._lease import launch_lease
 from agentkit.agent._mxc import find_wxc_exec, read_mxc_error
-from agentkit.agent._parse import parse_output
+from agentkit.agent._parse import ParsedOutput, claude_mcp_init_watcher, parse_output
 from agentkit.agent._platform import IS_WINDOWS, find_program
-from agentkit.agent._proc import ProcError, ProcOutcome, run_process
+from agentkit.agent._proc import (
+    ProcError,
+    ProcOutcome,
+    StdoutLineCallback,
+    run_process,
+)
 from agentkit.agent._types import (
     AllowlistTools,
     ErrorKind,
@@ -256,6 +262,7 @@ def finish_builtin(
     secrets: Sequence[str] = (),
     resume_id: str | None = None,
     mxc: bool = False,
+    required_mcp_servers: Sequence[str] = (),
 ) -> RunnerResult:
     elapsed = int((time.monotonic() - started) * 1000)
     stderr = outcome.stderr
@@ -268,8 +275,28 @@ def finish_builtin(
         duration_ms=elapsed,
         peak_memory_mb=outcome.peak_memory_mb,
     )
+
+    def _setup_failed(parsed_out: ParsedOutput) -> RunnerResult:
+        parsed_sid = "" if parsed_out.invalid_session_id else parsed_out.session_id
+        err_text = stderr.decode("utf-8", "replace").strip()
+        msg = "\n".join(
+            dict.fromkeys(p for p in (parsed_out.error_message, err_text) if p)
+        )
+        return make_result(
+            error_kind="setup_failed",
+            error_message=msg,
+            usage=parsed_out.usage,
+            native_session_id=parsed_sid,
+        )
+
     mxc_error = read_mxc_error(stderr) if mxc else None
     if outcome.timed_out or mxc_error == "timed_out":
+        if runner == "claude" and outcome.stdout:
+            early = parse_output(
+                runner, outcome.stdout, required_mcp_servers=required_mcp_servers
+            )
+            if early.error_kind == "setup_failed":
+                return _setup_failed(early)
         return make_result(
             error_kind="timed_out",
             error_message=f"timed out after {timeout_seconds:g}s",
@@ -279,7 +306,11 @@ def finish_builtin(
             error_kind="memory_limit",
             error_message=f"exceeded {memory_limit_mb} MB memory limit",
         )
-    parsed = parse_output(runner, outcome.stdout)
+    parsed = parse_output(
+        runner, outcome.stdout, required_mcp_servers=required_mcp_servers
+    )
+    if parsed.error_kind == "setup_failed":
+        return _setup_failed(parsed)
     sid = "" if parsed.invalid_session_id else parsed.session_id
     if (
         runner == "codex"
@@ -326,6 +357,7 @@ def _execute_plan(
     stdin: bytes,
     timeout_seconds: float,
     memory_limit_mb: int,
+    on_stdout_line: StdoutLineCallback | None = None,
 ) -> ProcOutcome:
     run = functools.partial(
         run_process,
@@ -335,6 +367,7 @@ def _execute_plan(
         cwd=plan.cwd,
         timeout_seconds=timeout_seconds + (_MXC_CLEANUP_SECONDS if plan.mxc else 0),
         memory_limit_mb=memory_limit_mb,
+        on_stdout_line=on_stdout_line,
     )
     if plan.bwrap is not None:
         with tempfile.TemporaryFile() as options:
@@ -432,6 +465,17 @@ def run_builtin(
                     effective_runner = chosen
                     effective_program = alternate_programs[chosen]
             start_label = "sandbox" if home_isolated else effective_runner
+            required_mcp_servers: tuple[str, ...] = (
+                tuple(active_server_tools(req.tools))
+                if effective_runner == "claude"
+                and isinstance(req.tools, AllowlistTools)
+                else ()
+            )
+            on_stdout_line = (
+                claude_mcp_init_watcher(required_mcp_servers)
+                if required_mcp_servers
+                else None
+            )
             try:
                 with plan_spawn(
                     effective_runner,
@@ -446,6 +490,7 @@ def run_builtin(
                         stdin=req.prompt.encode("utf-8"),
                         timeout_seconds=req.timeout_seconds,
                         memory_limit_mb=memory_limit_mb,
+                        on_stdout_line=on_stdout_line,
                     )
             except InvalidResumeError as exc:
                 lease.result = fail("session_invalid", str(exc))
@@ -468,6 +513,7 @@ def run_builtin(
                 secrets=secrets,
                 resume_id=req.resume_id,
                 mxc=plan.mxc,
+                required_mcp_servers=required_mcp_servers,
             )
             return lease.result
     except LaunchHookError as exc:

@@ -415,3 +415,46 @@ def test_find_memrun_resolves_relative_path(
     monkeypatch.setenv("PATH", "relbin")
     found = _proc._find_memrun()
     assert found is not None and os.path.isabs(found) and Path(found) == exe
+
+
+def test_run_process_on_stdout_line_aborts_and_drains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_proc, "KILL_GRACE_SECONDS", 0.1)
+    pid_file = tmp_path / "desc.pid"
+    abort_code = (
+        "import subprocess, sys, time;"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
+        f"open({str(pid_file)!r}, 'w').write(str(c.pid));"
+        "print('ABORT_NOW', flush=True);"
+        "time.sleep(60)"
+    )
+    started = time.monotonic()
+    out = run_process(
+        [PY, "-c", abort_code],
+        stdin=b"",
+        env=ENV,
+        timeout_seconds=15.0,
+        on_stdout_line=lambda line: "abort" if b"ABORT_NOW" in line else "continue",
+    )
+    assert not out.timed_out
+    assert b"ABORT_NOW" in out.stdout
+    assert time.monotonic() - started < 3.0
+    assert _wait_dead(int(pid_file.read_text()))
+
+    seen_lines: list[bytes] = []
+
+    def _watch_done(line: bytes) -> _proc.StdoutLineAction:
+        seen_lines.append(line)
+        return "done" if b"INIT_OK" in line else "continue"
+
+    ok_out = run_process(
+        [PY, "-c", "print('INIT_OK', flush=True); print('BODY', flush=True)"],
+        stdin=b"",
+        env=ENV,
+        timeout_seconds=15.0,
+        on_stdout_line=_watch_done,
+    )
+    assert ok_out.returncode == 0 and not ok_out.timed_out
+    assert ok_out.stdout.splitlines() == [b"INIT_OK", b"BODY"]
+    assert [line.rstrip(b"\r\n") for line in seen_lines] == [b"INIT_OK"]

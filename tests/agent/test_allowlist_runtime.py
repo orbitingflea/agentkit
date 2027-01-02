@@ -413,3 +413,84 @@ def test_agy_allowlist_concurrent_resume_falls_back_without_clobbering(
         or ""
     )
     assert after["home"] == t1_info["home"]
+
+
+def test_claude_mcp_init_failure_aborts_before_model_call_or_timeout(
+    tmp_path: Path, write_exe: Callable[..., Path]
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    model_called = tmp_path / "model_called.txt"
+    fake_claude = write_exe(
+        tmp_path / "claude",
+        f"""#!{sys.executable}
+import json, sys, time
+from pathlib import Path
+
+mode = sys.stdin.read().strip()
+if mode == "failed_hang":
+    print(json.dumps({{
+        "type": "system",
+        "subtype": "init",
+        "session_id": "s-fail-hang",
+        "mcp_servers": [{{"name": "review", "status": "failed"}}],
+    }}), flush=True)
+    time.sleep(30)
+    Path({str(model_called)!r}).write_text("called", encoding="utf-8")
+elif mode == "omitted_hang":
+    print(json.dumps({{
+        "type": "system",
+        "subtype": "init",
+        "session_id": "s-omit-hang",
+        "mcp_servers": [],
+    }}), flush=True)
+    time.sleep(30)
+    Path({str(model_called)!r}).write_text("called", encoding="utf-8")
+elif mode == "no_init_success":
+    print(json.dumps({{
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "result": "no tools used",
+        "session_id": "s-no-init",
+    }}), flush=True)
+    time.sleep(30)
+""",
+    )
+    allow = AllowlistTools(
+        mcp_servers={"review": McpServer([sys.executable, "-c", "pass"])},
+        allowed_mcp_tools=("review/read_file",),
+    )
+    cfg = LaunchConfig(
+        runner="claude",
+        model="m",
+        binary_path=fake_claude,
+        timeout_seconds=10.0,
+    )
+    ws = HostWorkspace(work)
+
+    started = time.monotonic()
+    rec_failed = run(
+        "failed_hang", config=cfg, workspace=ws, tools=allow, ledger_path=None
+    ).record
+    elapsed_failed = time.monotonic() - started
+    assert rec_failed.error_kind == "setup_failed"
+    assert "review (failed)" in rec_failed.error_message
+    assert elapsed_failed < 3.0
+    assert not model_called.exists()
+
+    started = time.monotonic()
+    rec_omitted = run(
+        "omitted_hang", config=cfg, workspace=ws, tools=allow, ledger_path=None
+    ).record
+    elapsed_omitted = time.monotonic() - started
+    assert rec_omitted.error_kind == "setup_failed"
+    assert "review (missing)" in rec_omitted.error_message
+    assert elapsed_omitted < 3.0
+    assert not model_called.exists()
+
+    rec_no_init = run(
+        "no_init_success", config=cfg, workspace=ws, tools=allow, ledger_path=None
+    ).record
+    assert rec_no_init.error_kind == "setup_failed"
+    assert "review" in rec_no_init.error_message

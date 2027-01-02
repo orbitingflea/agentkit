@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from agentkit.agent._types import ErrorKind, TokenUsage
 
@@ -109,6 +109,7 @@ def _parse_claude_result(
     init_sid: str | None = None,
     bad_init_sid: bool = False,
     failed_mcp: Sequence[str] = (),
+    missing_init_mcp: Sequence[str] = (),
 ) -> ParsedOutput:
     if data.get("session_id") not in (None, ""):
         sid, bad_sid = _session_id_field(data, "session_id")
@@ -124,35 +125,98 @@ def _parse_claude_result(
     if data.get("is_error") is not False or subtype != "success" or errors:
         detail = _text_field(result) or _text_field(errors) or f"claude {subtype}"
         return ParsedOutput(None, "cli_reported_error", detail, usage, sid, bad_sid)
+    if missing_init_mcp:
+        detail = "claude MCP servers missing from init event: " + ", ".join(
+            missing_init_mcp
+        )
+        return ParsedOutput(None, "setup_failed", detail, usage, sid, bad_sid)
     if not isinstance(result, str):
         detail = "claude output has no result text"
         return ParsedOutput(None, "invalid_output", detail, usage, sid, bad_sid)
     return ParsedOutput(clean_text(result), None, "", usage, sid, bad_sid)
 
 
-def _claude_failed_mcp_servers(event: Mapping[str, Any]) -> list[str]:
+def _claude_failed_mcp_servers(
+    event: Mapping[str, Any],
+    required_mcp_servers: Sequence[str] = (),
+) -> list[str]:
     servers = event.get("mcp_servers")
-    if not isinstance(servers, list):
-        return []
     failed: list[str] = []
-    for entry in servers:
-        if not isinstance(entry, Mapping):
-            continue
-        status = entry.get("status")
-        if status == "connected":
-            continue
-        name = _text_field(entry.get("name")) or "unknown"
-        status_text = _text_field(status) or "unknown"
-        failed.append(f"{name} ({status_text})")
+    connected: set[str] = set()
+    reported: set[str] = set()
+    if isinstance(servers, list):
+        for entry in servers:
+            if not isinstance(entry, Mapping):
+                continue
+            raw_name = entry.get("name")
+            name = _text_field(raw_name) or "unknown"
+            status = entry.get("status")
+            if status == "connected":
+                if isinstance(raw_name, str):
+                    connected.add(raw_name)
+                continue
+            if isinstance(raw_name, str):
+                reported.add(raw_name)
+            status_text = _text_field(status) or "unknown"
+            failed.append(f"{name} ({status_text})")
+    for req_name in required_mcp_servers:
+        if req_name not in connected and req_name not in reported:
+            failed.append(f"{req_name} (missing)")
     return failed
 
 
-def _parse_claude(text: str) -> ParsedOutput:
+def claude_mcp_init_watcher(
+    required_mcp_servers: Sequence[str],
+) -> Callable[[bytes], Literal["continue", "done", "abort"]]:
+    """Return a stdout-line watcher that aborts Claude on failed or missing MCP init."""
+    required = tuple(dict.fromkeys(required_mcp_servers))
+    saw_init = False
+
+    def _watch(raw_line: bytes) -> Literal["continue", "done", "abort"]:
+        nonlocal saw_init
+        if b'"init"' not in raw_line and b'"result"' not in raw_line:
+            return "continue"
+        try:
+            line = raw_line.decode("utf-8").strip(" \t\r\n")
+        except UnicodeDecodeError:
+            return "continue"
+        if not line:
+            return "continue"
+        event = _json_object(line)
+        if event is None:
+            return "continue"
+        kind = event.get("type")
+        if kind == "system" and event.get("subtype") == "init":
+            saw_init = True
+            return (
+                "abort" if _claude_failed_mcp_servers(event, required) else "continue"
+            )
+        if kind == "result":
+            if (
+                not saw_init
+                and required
+                and event.get("is_error") is False
+                and event.get("subtype") == "success"
+                and not event.get("errors")
+            ):
+                return "abort"
+            return "done"
+        return "continue"
+
+    return _watch
+
+
+def _parse_claude(
+    text: str, *, required_mcp_servers: Sequence[str] = ()
+) -> ParsedOutput:
+    required = tuple(dict.fromkeys(required_mcp_servers))
     single = _json_object(text)
     if single is not None and single.get("type") not in ("system", "assistant", "user"):
-        return _parse_claude_result(single)
+        return _parse_claude_result(single, missing_init_mcp=required)
     init_sid: str | None = None
     bad_init_sid = False
+    saw_init = False
+    saw_bad_json = False
     failed_mcp: list[str] = []
     result_event: Mapping[str, Any] | None = None
     for raw_line in _split_ascii_lines(text):
@@ -161,29 +225,44 @@ def _parse_claude(text: str) -> ParsedOutput:
             continue
         event = _json_object(line)
         if event is None:
-            return ParsedOutput(
-                None,
-                "invalid_output",
-                "claude: bad JSON",
-                session_id=init_sid,
-                invalid_session_id=bad_init_sid,
-            )
+            saw_bad_json = True
+            continue
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
+            saw_init = True
             init_sid, bad_init_sid = _session_id_field(event, "session_id")
-            failed_mcp = _claude_failed_mcp_servers(event)
+            failed_mcp = list(
+                dict.fromkeys(
+                    (*failed_mcp, *_claude_failed_mcp_servers(event, required))
+                )
+            )
         elif kind == "result":
             result_event = event
-    if result_event is None:
-        if failed_mcp:
-            detail = f"claude MCP servers failed to connect: {', '.join(failed_mcp)}"
-            return ParsedOutput(
-                None,
-                "setup_failed",
-                detail,
-                session_id=init_sid,
-                invalid_session_id=bad_init_sid,
-            )
+    if failed_mcp and (saw_bad_json or result_event is None):
+        detail = f"claude MCP servers failed to connect: {', '.join(failed_mcp)}"
+        return ParsedOutput(
+            None,
+            "setup_failed",
+            detail,
+            session_id=init_sid,
+            invalid_session_id=bad_init_sid,
+        )
+    if (
+        saw_bad_json
+        and not saw_init
+        and required
+        and result_event is not None
+        and result_event.get("is_error") is False
+        and result_event.get("subtype") == "success"
+        and not result_event.get("errors")
+    ):
+        return _parse_claude_result(
+            result_event,
+            init_sid=init_sid,
+            bad_init_sid=bad_init_sid,
+            missing_init_mcp=required,
+        )
+    if saw_bad_json or result_event is None:
         return ParsedOutput(
             None,
             "invalid_output",
@@ -196,6 +275,7 @@ def _parse_claude(text: str) -> ParsedOutput:
         init_sid=init_sid,
         bad_init_sid=bad_init_sid,
         failed_mcp=failed_mcp,
+        missing_init_mcp=() if saw_init else required,
     )
 
 
@@ -400,11 +480,25 @@ def _parse_agy(text: str) -> ParsedOutput:
 _PARSERS = {"claude": _parse_claude, "codex": _parse_codex, "agy": _parse_agy}
 
 
-def parse_output(runner: str, stdout: bytes) -> ParsedOutput:
+def parse_output(
+    runner: str,
+    stdout: bytes,
+    *,
+    required_mcp_servers: Sequence[str] = (),
+) -> ParsedOutput:
     try:
         text = stdout.decode("utf-8")
     except UnicodeDecodeError:
+        if runner == "claude":
+            recovered = _parse_claude(
+                stdout.decode("utf-8", "replace"),
+                required_mcp_servers=required_mcp_servers,
+            )
+            if recovered.error_kind == "setup_failed":
+                return recovered
         return ParsedOutput(
             error_kind="invalid_output", error_message=f"{runner}: invalid UTF-8 output"
         )
+    if runner == "claude":
+        return _parse_claude(text, required_mcp_servers=required_mcp_servers)
     return _PARSERS[runner](text)
