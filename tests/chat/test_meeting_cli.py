@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from support.attendee import receiver, sample_meeting_config
@@ -112,3 +112,52 @@ def test_the_bridge_tells_the_agents_how_to_speak(
         cli_entrypoint(["--config", str(path)])
     assert prompts == [meeting_call_prompt(config["socket_path"])]
     assert "voice_speak" in prompts[0] and "${" not in prompts[0]
+
+
+def test_meeting_shutdown_stops_receiver_before_flush_and_stack_close(
+    tmp_path: Path, fake: FakeT3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+
+    class FakeStack:
+        router = object()
+        core = object()
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            events.append("stack_close")
+
+    class FakeReceiver:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            events.append("receiver_close")
+
+    monkeypatch.setattr(_meeting_cli, "open_t3_stack", lambda **_kw: FakeStack())
+    monkeypatch.setattr(_meeting_cli, "MeetingReceiverServer", FakeReceiver)
+    monkeypatch.setattr(
+        _meeting_cli, "install_signals", lambda _s, set_stop: set_stop()
+    )
+    monkeypatch.setattr(
+        _meeting_cli.MeetingAdapter,
+        "bind",
+        lambda self, _router, **_kw: None,
+    )
+    monkeypatch.setattr(
+        _meeting_cli.MeetingAdapter,
+        "flush_all",
+        lambda self: events.append("flush_all"),
+    )
+    monkeypatch.setenv(ENV_ATTENDEE_API_KEY, "key")
+    monkeypatch.setenv(ENV_T3_TOKEN, fake.token)
+    config = sample_meeting_config(tmp_path)
+    config["t3code"]["base_url"] = fake.base_url
+    path = write_config(tmp_path, config, "meeting.json")
+    assert cli_entrypoint(["--config", str(path)]) == 0
+    assert events == ["receiver_close", "flush_all", "stack_close"]
