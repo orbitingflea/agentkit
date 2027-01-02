@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import datetime
+import functools
 import json
 import re
 
 from agentkit.memory._types import ValidationError
 
 _KEY_LINE_RE: re.Pattern[str] = re.compile(r"^([a-z][a-z0-9_]*):(.*)$")
+_KEY_NAME_RE: re.Pattern[str] = re.compile(r"^[a-z][a-z0-9_]*\Z")
 _LIST_ITEM_RE: re.Pattern[str] = re.compile(r"^(\s*)-\s+(.*)$")
+_DQ_SPECIAL_RE: re.Pattern[str] = re.compile(r'["\\\x00-\x1f]')
 _DATE_RE: re.Pattern[str] = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 _YAML_DATE_OR_TS_RE: re.Pattern[str] = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[Tt\s].*)?\Z")
 _YAML_LEADING_CHARS: frozenset[str] = frozenset("[{>|&*!?@`#%\"'-")
@@ -27,6 +30,9 @@ def parse_yaml_scalar(raw: str) -> str:
     if text.startswith('"'):
         if len(text) < 2 or not text.endswith('"'):
             raise ValidationError(f"unterminated double-quoted scalar: {raw!r}")
+        inner = text[1:-1]
+        if _DQ_SPECIAL_RE.search(inner) is None:
+            return inner
         try:
             decoded = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -148,6 +154,11 @@ def split_frontmatter(raw: str) -> tuple[str, str]:
     raise ValidationError("missing closing '---' YAML frontmatter delimiter")
 
 
+@functools.lru_cache(maxsize=32)
+def _valid_allowed_keys(allowed_keys: frozenset[str]) -> frozenset[str]:
+    return frozenset(key for key in allowed_keys if _KEY_NAME_RE.match(key))
+
+
 def parse_frontmatter_fields(
     fm_text: str,
     *,
@@ -155,42 +166,52 @@ def parse_frontmatter_fields(
     list_keys: frozenset[str] = frozenset(),
 ) -> dict[str, str | list[str]]:
     """Parse strict YAML-subset frontmatter key/value and block-list fields."""
+    valid_keys = _valid_allowed_keys(allowed_keys)
     fields: dict[str, str | list[str]] = {}
     active_list_key: str | None = None
     active_list_indent: int | None = None
 
     for line_no, line in enumerate(fm_text.split("\n"), start=2):
-        if not line.strip():
+        if not line:
             continue
-        if "\t" in line[: len(line) - len(line.lstrip())]:
-            raise ValidationError(
-                f"line {line_no}: tabs are forbidden in YAML indentation"
-            )
-        list_match = _LIST_ITEM_RE.match(line)
-        if list_match and active_list_key is not None:
-            indent = len(list_match.group(1))
-            if active_list_indent is None:
-                active_list_indent = indent
-            elif indent != active_list_indent:
+        ch0 = line[0]
+        if ch0.isspace():
+            stripped = line.lstrip()
+            if not stripped:
+                continue
+            if "\t" in line[: len(line) - len(stripped)]:
                 raise ValidationError(
-                    f"line {line_no}: inconsistent list indentation for {active_list_key!r}"
+                    f"line {line_no}: tabs are forbidden in YAML indentation"
                 )
-            entry = parse_yaml_scalar(list_match.group(2))
-            target_list = fields[active_list_key]
-            assert isinstance(target_list, list)
-            target_list.append(entry)
-            continue
+        if active_list_key is not None and (ch0 == "-" or ch0.isspace()):
+            list_match = _LIST_ITEM_RE.match(line)
+            if list_match:
+                indent = len(list_match.group(1))
+                if active_list_indent is None:
+                    active_list_indent = indent
+                elif indent != active_list_indent:
+                    raise ValidationError(
+                        f"line {line_no}: inconsistent list indentation for {active_list_key!r}"
+                    )
+                entry = parse_yaml_scalar(list_match.group(2))
+                target_list = fields[active_list_key]
+                assert isinstance(target_list, list)
+                target_list.append(entry)
+                continue
 
-        key_match = _KEY_LINE_RE.match(line)
-        if not key_match:
+        key, sep, raw_rest = line.partition(":")
+        if not sep or key not in valid_keys:
+            key_match = _KEY_LINE_RE.match(line)
+            if not key_match:
+                raise ValidationError(
+                    f"line {line_no}: unparseable frontmatter line {line!r}"
+                )
             raise ValidationError(
-                f"line {line_no}: unparseable frontmatter line {line!r}"
+                f"line {line_no}: unexpected frontmatter key {key_match.group(1)!r}"
             )
-        key, rest = key_match.group(1), key_match.group(2).strip()
         if key in fields:
             raise ValidationError(f"line {line_no}: duplicate frontmatter key {key!r}")
-        if key not in allowed_keys:
-            raise ValidationError(f"line {line_no}: unexpected frontmatter key {key!r}")
+        rest = raw_rest.strip()
         if key in list_keys:
             if rest:
                 raise ValidationError(

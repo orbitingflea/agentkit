@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
@@ -133,9 +134,17 @@ def load_pool_snapshot(
                 + "; ".join(f"{i.file}: {i.message}" for i in fs_issues[:3])
             )
         items: dict[str, Item] = {}
+        root_str = str(pool_root)
+        prefix_len = len(_ITEMS_PREFIX)
         for rel, raw in before_files.items():
             if rel.startswith(_ITEMS_PREFIX) and rel.endswith(".md"):
-                it = parse_item_bytes(raw, path=pool_root / rel, pool=pool)
+                name = rel[prefix_len:]
+                it = parse_item_bytes(
+                    raw,
+                    path=Path(os.path.join(root_str, rel)),
+                    pool=pool,
+                    expected_id=name[:-3] if name != ".md" else ".md",
+                )
                 items[it.id] = it
         synced_items: dict[str, Item] = {}
         synced_redirects: dict[str, RedirectEntry] = {}

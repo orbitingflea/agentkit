@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import tomllib
@@ -378,13 +379,17 @@ def parse_item_text(
 
 
 def _read_markdown_bytes(path: Path, *, kind: str) -> bytes:
-    if path.is_symlink():
-        raise ValidationError(f"{kind} file cannot be a symlink: {path.name}")
     if path.suffix != ".md":
+        if path.is_symlink():
+            raise ValidationError(f"{kind} file cannot be a symlink: {path.name}")
         raise ValidationError(f"{kind} file must end with '.md': {path.name}")
     try:
         data = read_regular_bytes(path)
     except OSError as exc:
+        if exc.errno == errno.ELOOP and path.is_symlink():
+            raise ValidationError(
+                f"{kind} file cannot be a symlink: {path.name}"
+            ) from exc
         raise ValidationError(f"cannot read {kind} file {path.name}: {exc}") from exc
     if data is None:
         raise ValidationError(f"{kind} file must be a regular file: {path.name}")
@@ -408,18 +413,31 @@ def read_markdown_with_revision(path: Path, *, kind: str) -> tuple[str, Revision
     )
 
 
-def parse_item_bytes(data: bytes, *, path: Path, pool: Pool) -> Item:
+def parse_item_bytes(
+    data: bytes,
+    *,
+    path: Path,
+    pool: Pool,
+    expected_id: str | None = None,
+) -> Item:
     """Decode raw bytes as UTF-8, compute RevisionMarker, and parse a v3 Item."""
     text, revision = _decode_markdown_with_revision(data, kind="item")
     return parse_item_text(
-        text, pool=pool, expected_id=path.stem, path=path, revision=revision
+        text,
+        pool=pool,
+        expected_id=path.stem if expected_id is None else expected_id,
+        path=path,
+        revision=revision,
     )
 
 
-def load_item(path: Path, *, pool: Pool) -> Item:
+def load_item(path: Path, *, pool: Pool, expected_id: str | None = None) -> Item:
     """Read raw bytes once from disk, compute RevisionMarker, and parse a v3 Item."""
     return parse_item_bytes(
-        _read_markdown_bytes(path, kind="item"), path=path, pool=pool
+        _read_markdown_bytes(path, kind="item"),
+        path=path,
+        pool=pool,
+        expected_id=expected_id,
     )
 
 
@@ -429,9 +447,16 @@ def load_pool_items(pool_root: Path, pool: Pool) -> tuple[Item, ...]:
     directory = pool_items_dir(pool_root, pool)
     if not directory.is_dir():
         return ()
+    with os.scandir(directory) as entries:
+        md_entries = [
+            (entry.name[:-3] if entry.name != ".md" else ".md", entry.path)
+            for entry in entries
+            if entry.name.endswith(".md")
+        ]
+    md_entries.sort(key=lambda pair: item_sort_key(pair[0]))
     return tuple(
-        load_item(path, pool=pool)
-        for path in sorted(directory.glob("*.md"), key=lambda p: item_sort_key(p.stem))
+        load_item(Path(raw_path), pool=pool, expected_id=stem)
+        for stem, raw_path in md_entries
     )
 
 
