@@ -94,6 +94,7 @@ def make_ctx(
     delivered_receipts: tuple[str, ...],
     *,
     request_prompt_budgets: Mapping[str, LaunchBudget] = MappingProxyType({}),
+    event_timestamps: tuple[float | None, ...] = (),
 ) -> Ctx:
     return Ctx(
         events,
@@ -102,6 +103,7 @@ def make_ctx(
         max_input_tokens=max_input_tokens,
         delivered_receipts=delivered_receipts,
         request_prompt_budgets=request_prompt_budgets,
+        event_timestamps=event_timestamps,
     )
 
 
@@ -116,6 +118,7 @@ def load_plugins(
     log: logging.Logger,
     max_input_tokens: int | None,
     state: State,
+    event_timestamps: tuple[float | None, ...] = (),
 ) -> tuple[list[_LoadedItem], list[str], list[str]]:
     bound: list[str] = []
     loaded: list[_LoadedItem] = []
@@ -136,6 +139,7 @@ def load_plugins(
                         row,
                         max_input_tokens,
                         delivered_receipts_for(state, name),
+                        event_timestamps=event_timestamps,
                     )
                 )
             )
@@ -164,13 +168,19 @@ def collect_active(
     *,
     max_input_tokens: int | None,
     state: State,
+    event_timestamps: tuple[float | None, ...] = (),
 ) -> list[_ActiveItem]:
     active: list[_ActiveItem] = []
     for name, row, plugin, pre_text in items:
         if name in handled:
             continue
         ctx = make_ctx(
-            events, cur, row, max_input_tokens, delivered_receipts_for(state, name)
+            events,
+            cur,
+            row,
+            max_input_tokens,
+            delivered_receipts_for(state, name),
+            event_timestamps=event_timestamps,
         )
         try:
             text = plugin.prompt(ctx)

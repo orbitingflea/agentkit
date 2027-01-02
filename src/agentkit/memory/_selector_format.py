@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,7 @@ from agentkit.agent._limits import estimate_text_tokens as _est_tokens
 from agentkit.memory._routing import MergedChannel
 from agentkit.memory._selector_parse import MAX_MATCHED_CHANNELS
 from agentkit.memory._session_state import format_read_cmd
+from agentkit.memory._yaml import parse_iso_epoch
 
 _DEFAULT_MAX_INPUT_TOKENS = 75_000
 _DEFAULT_OVERHEAD_RESERVE = CLI_OVERHEAD_TOKENS + 2
@@ -292,6 +294,76 @@ def event_prompts(events: Sequence[Mapping[str, Any]]) -> list[str]:
         if isinstance(raw, str) and raw.strip():
             parts.append(raw.strip())
     return parts
+
+
+def _timestamp_of(raw: object) -> float | None:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        val = float(raw)
+        return val if math.isfinite(val) else None
+    if isinstance(raw, str) and any(ch in raw for ch in ("T", "t", " ")):
+        return parse_iso_epoch(raw)
+    return None
+
+
+def merge_session_requests(
+    transcript_requests: Sequence[str],
+    events: Sequence[Mapping[str, Any]],
+    *,
+    transcript_timestamps: Sequence[float | None] = (),
+    event_timestamps: Sequence[float | None] = (),
+) -> tuple[str, ...]:
+    """Merge transcript requests and hook prompts chronologically when both sides are timed."""
+    transcript: list[tuple[str, float | None]] = []
+    for idx, raw in enumerate(transcript_requests):
+        if isinstance(raw, str) and raw.strip():
+            ts = (
+                _timestamp_of(transcript_timestamps[idx])
+                if idx < len(transcript_timestamps)
+                else None
+            )
+            transcript.append((raw.strip(), ts))
+
+    hooks: list[tuple[str, float | None]] = []
+    for idx, ev in enumerate(events):
+        if ev.get("event") != "PromptSubmit":
+            continue
+        raw = ev.get("prompt")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        ts = (
+            _timestamp_of(event_timestamps[idx])
+            if idx < len(event_timestamps)
+            else None
+        )
+        if ts is None:
+            ts = _timestamp_of(ev.get("ts"))
+        if ts is None:
+            ts = _timestamp_of(ev.get("timestamp"))
+        hooks.append((raw.strip(), ts))
+
+    if not transcript:
+        return tuple(text for text, _ in hooks)
+    if not hooks:
+        return tuple(text for text, _ in transcript)
+    if all(ts is not None for _, ts in transcript) and all(
+        ts is not None for _, ts in hooks
+    ):
+        merged: list[str] = []
+        i = j = 0
+        while i < len(transcript) and j < len(hooks):
+            t_ts = transcript[i][1]
+            h_ts = hooks[j][1]
+            assert t_ts is not None and h_ts is not None
+            if t_ts <= h_ts:
+                merged.append(transcript[i][0])
+                i += 1
+            else:
+                merged.append(hooks[j][0])
+                j += 1
+        merged.extend(text for text, _ in transcript[i:])
+        merged.extend(text for text, _ in hooks[j:])
+        return tuple(merged)
+    return tuple(text for text, _ in transcript) + tuple(text for text, _ in hooks)
 
 
 def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:

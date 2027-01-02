@@ -14,12 +14,16 @@ from agentkit.agent._types import AllowlistTools
 from agentkit.helper import _agent, _cli
 from agentkit.helper._root import Root
 from agentkit.helper._stateless import _prepare_stateless_prompts
-from agentkit.memory import StoreLayout, load_session_context
+from agentkit.memory import Pool, StoreLayout, init_v3_pool, load_session_context
 from agentkit.memory._selector_check import build_check_specs, read_rules
+from agentkit.memory._selector_format import merge_session_requests
 from agentkit.memory._selector_snapshot import load_selector_snapshot
 from agentkit.memory._session_state import (
+    PendingPost,
+    SessionDelivery,
     SessionTask,
     _load_session_state,
+    _locked_session,
     _session_path,
 )
 from agentkit.memory.helper_plugin import handle, requests
@@ -422,3 +426,180 @@ def test_build_check_specs_omits_notes_when_budget_truncates_id(
             for required_id in spec.item_ids:
                 assert required_id in spec.user_prompt
     assert saw_empty
+
+
+def test_session_requests_merge_by_real_timestamps_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    item_id = synced_id(1)
+    write_item(synced, item_id, summary="Rule", body="Body.")
+    transcript = tmp_path / "tx.jsonl"
+    rows = [
+        {"role": "user", "ts": "2026-12-31T10:00:00.100Z", "content": "First request"},
+        {
+            "role": "user",
+            "ts": "2026-12-31T10:01:00.100Z",
+            "content": "Newer transcript request",
+        },
+    ]
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    seen_checks: list[str] = []
+
+    def _reply(
+        helper: Any, _m: Any, _c: Any, _t: Any, prompt: str, _s: str | None
+    ) -> Any:
+        if helper["launch"]["model"] == "check-m":
+            seen_checks.append(prompt)
+            return SimpleNamespace(record=ok_record(json.dumps({item_id: ["step", 0]})))
+        return SimpleNamespace(
+            record=ok_record(json.dumps({"channels": [], "picks": [item_id]}))
+        )
+
+    monkeypatch.setattr(_agent, "run_once", fake_run_once(_reply))
+    root = tmp_path / "helper" / "sess" / "memory"
+    (root / "queue").mkdir(parents=True)
+    # Queued at 2026-12-31T10:00:00.050Z (before the second transcript request).
+    ts_ns = 1798711200050000000
+    ev = {
+        "event": "PromptSubmit",
+        "session_id": SESSION,
+        "cwd": str(tmp_path),
+        "transcript_path": str(transcript),
+        "prompt": "First request",
+    }
+    (root / "queue" / f"{ts_ns}.100.abcd.json").write_text(
+        json.dumps(ev), encoding="utf-8"
+    )
+    conf = helper_conf(
+        {"memory": "agentkit.memory.helper_plugin"},
+        helper="memory",
+        stateless=True,
+        max_rounds=3,
+        launch={"runner": "claude", "model": "scan-m"},
+        request_launches={"check": {"runner": "claude", "model": "check-m"}},
+    )
+    conf["plugin"]["memory"]["options"] = {"host_config": str(cfg)}
+    assert _cli.batch(root, conf) is True
+    assert len(seen_checks) == 1
+    assert "First request of the session:\nFirst request" in seen_checks[0]
+    assert "Latest request:\nNewer transcript request" in seen_checks[0]
+    saved = _load_session_state(_session_path(state, SESSION)).task
+    assert (saved.first_request, saved.latest_request) == (
+        "First request",
+        "Newer transcript request",
+    )
+
+
+def test_empty_pool_saves_session_task_and_retries_on_write_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    init_v3_pool(synced, Pool.SYNCED)
+    root = tmp_path / "helper" / "sess" / "memory"
+    (root / "queue").mkdir(parents=True)
+    ev = {
+        "event": "PromptSubmit",
+        "session_id": SESSION,
+        "cwd": str(tmp_path),
+        "prompt": "Build the billing engine",
+    }
+    (root / "queue" / "1.json").write_text(json.dumps(ev), encoding="utf-8")
+    conf = helper_conf(
+        {"memory": "agentkit.memory.helper_plugin"},
+        helper="memory",
+        stateless=True,
+        max_rounds=3,
+        launch={"runner": "claude", "model": "scan-m"},
+    )
+    conf["plugin"]["memory"]["options"] = {"host_config": str(cfg)}
+
+    # Unwritable session dir must retain the batch instead of consuming it.
+    state.mkdir(parents=True, exist_ok=True)
+    blocker = state / "sessions"
+    blocker.write_text("not a dir", encoding="utf-8")
+    assert _cli.batch(root, conf) is False
+    assert Root(root).queued()
+
+    # Once writable, the empty-pool batch succeeds and persists the session goal.
+    blocker.unlink()
+    Root(root).save({**Root(root).load(), "retry_at": 0.0})
+    assert _cli.batch(root, conf) is True
+    assert not Root(root).queued()
+
+    first = synced_id(1)
+    write_item(synced, first, summary="Billing rule", body="Use integer cents.")
+    ctx2 = _ctx(tmp_path, cfg, prompt="Now run tests")
+    (check,) = handle(ctx2, _scan(ctx2, [first])).requests
+    assert "First request of the session:\nBuild the billing engine" in check.prompt
+    assert "Latest request:\nNow run tests" in check.prompt
+
+
+def test_merge_session_requests_handles_repeated_omitted_and_interleaved_prompts() -> (
+    None
+):
+    # I02: fresh repeated prompt after an identical earlier transcript entry stays latest.
+    assert merge_session_requests(
+        ("Run tests", "Fix failures"),
+        ({"event": "PromptSubmit", "prompt": "Run tests"},),
+        transcript_timestamps=(1700000000.1, 1700000060.1),
+        event_timestamps=(1700000120.05,),
+    ) == ("Run tests", "Fix failures", "Run tests")
+
+    # I04: unmatched hook between first and third preserves first as session goal.
+    assert merge_session_requests(
+        ("First", "Third"),
+        (
+            {"event": "PromptSubmit", "prompt": "Second"},
+            {"event": "PromptSubmit", "prompt": "Third"},
+        ),
+        transcript_timestamps=(1700000000.1, 1700000120.1),
+        event_timestamps=(1700000060.05, 1700000120.05),
+    ) == ("First", "Second", "Third", "Third")
+
+    # I01: older queued hook omitted from transcript stays before newer transcript entry.
+    assert merge_session_requests(
+        ("Newer prompt",),
+        ({"event": "PromptSubmit", "prompt": "Older prompt"},),
+        transcript_timestamps=(1700000300.1,),
+        event_timestamps=(1700000000.05,),
+    ) == ("Older prompt", "Newer prompt")
+
+    # Untimed fallback appends hooks without misordering repeated or interleaved prompts.
+    assert merge_session_requests(
+        ("Run tests", "Fix failures"),
+        ({"event": "PromptSubmit", "prompt": "Run tests"},),
+    ) == ("Run tests", "Fix failures", "Run tests")
+    assert merge_session_requests(
+        ("First", "Third"),
+        (
+            {"event": "PromptSubmit", "prompt": "Second"},
+            {"event": "PromptSubmit", "prompt": "Third"},
+        ),
+    ) == ("First", "Third", "Second", "Third")
+
+
+def test_empty_pool_retry_with_unsent_posts_does_not_duplicate_activity(
+    tmp_path: Path,
+) -> None:
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    init_v3_pool(synced, Pool.SYNCED)
+    with _locked_session(state, SESSION) as st:
+        st.delivery = SessionDelivery(
+            batch="prior",
+            round=1,
+            log={},
+            posts=[PendingPost("k1", "unsent text", [], {})],
+        )
+    ctx = _ctx(
+        tmp_path,
+        cfg,
+        prompt="Follow-up",
+        cursor=_Cursor(delta="Tool: Read a.py"),
+    )
+    first = requests(ctx)
+    second = requests(ctx)
+    assert getattr(first, "agentkit_helper_control", None) == "send_posts"
+    assert getattr(second, "agentkit_helper_control", None) == "send_posts"
+    saved = _load_session_state(_session_path(state, SESSION)).task
+    assert saved.activity == "Tool: Read a.py"

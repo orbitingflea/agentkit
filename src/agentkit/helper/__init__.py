@@ -68,6 +68,7 @@ class Cursor(NamedTuple):
     committed_line: int = 0
     delta: str = ""
     requests: tuple[str, ...] = ()
+    request_timestamps: tuple[float | None, ...] = ()
 
 
 class LaunchBudget(NamedTuple):
@@ -83,6 +84,7 @@ class Ctx(NamedTuple):
     delivered_receipts: tuple[str, ...] = ()
     final_round: bool = False
     request_prompt_budgets: Mapping[str, LaunchBudget] = MappingProxyType({})
+    event_timestamps: tuple[float | None, ...] = ()
 
 
 class Post(NamedTuple):

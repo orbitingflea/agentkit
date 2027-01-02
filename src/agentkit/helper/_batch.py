@@ -23,7 +23,7 @@ from agentkit.helper import (
     _deliver,
     _reply,
 )
-from agentkit.helper._fs import json_text
+from agentkit.helper._fs import json_text, queue_event_timestamp
 from agentkit.helper._launch import LaunchDistribution, parse_launch_distribution
 from agentkit.helper._reply import _ActiveItem, _LoadedItem
 from agentkit.helper._root import (
@@ -199,6 +199,7 @@ class Batch:
     _state: State
     _prior_crashes: dict[str, int]
     max_input_tokens: int | None = None
+    event_timestamps: tuple[float | None, ...] = ()
     _turn_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def delivered_receipts(self, name: str) -> tuple[str, ...]:
@@ -248,6 +249,7 @@ class Batch:
             self.log,
             max_input_tokens=self.max_input_tokens,
             state=self._state,
+            event_timestamps=self.event_timestamps,
         )
 
     def timed_turn(
@@ -587,6 +589,9 @@ def admit(
     )
     cwd.mkdir(parents=True, exist_ok=True)
     max_in = _agent.resolve_max_input_tokens(dist, h)
+    ev_ts = tuple(
+        queue_event_timestamp(f, ev) for f, ev in zip(files, evs, strict=True)
+    )
     loaded, bound, load_failed = _reply.load_plugins(
         conf,
         root.helper,
@@ -597,6 +602,7 @@ def admit(
         log=log,
         max_input_tokens=max_in,
         state=state,
+        event_timestamps=ev_ts,
     )
     b = Batch(
         root,
@@ -620,6 +626,7 @@ def admit(
         state,
         old_crashes,
         max_in,
+        ev_ts,
     )
     if not loaded:
         idle_talk = (

@@ -249,3 +249,50 @@ def test_invalid_request_launches_still_allows_idle_and_saved_posts(
         )
         assert _cli.batch(root, conf) is True
         assert not Root(root).queued()
+
+
+def test_requests_retry_batch_and_event_and_cursor_timestamps(
+    tmp_path: Path, plugin: Any
+) -> None:
+    transcript = tmp_path / "tx.jsonl"
+    rows = [
+        {"role": "user", "ts": "2026-12-31T10:00:00.250Z", "content": "One"},
+        {"role": "user", "content": "Untimed"},
+    ]
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    snapshot = read_snapshot(
+        FileSessionTarget.from_input(transcript), {}, {}, transcript, {}, now=0
+    )
+    assert isinstance(snapshot, StreamSnapshot)
+    assert snapshot.cursor(0).request_timestamps == (1798711200.25, None)
+
+    class _RetryBatch:
+        agentkit_helper_control = "retry_batch"
+        reason = "transient save error"
+
+    seen: list[Any] = []
+
+    def _requests(ctx: Any) -> Any:
+        seen.append(ctx.event_timestamps)
+        return _RetryBatch()
+
+    mod = plugin.register(
+        Plugin(
+            lambda _ctx: "",
+            lambda _ctx: None,
+            lambda _ctx, _results: (),
+            requests=_requests,
+        ),
+        name="retry_in_requests",
+    )
+    root = tmp_path / "state" / "agentkit-helper" / "7282" / "batch"
+    (root / "queue").mkdir(parents=True)
+    event = {"event": "PromptSubmit", "session_id": "s-ts", "prompt": "hi"}
+    (root / "queue" / "1798711200050000000.42.abcd.json").write_text(
+        json.dumps(event), encoding="utf-8"
+    )
+    conf = helper_conf({"p": mod}, helper="batch", stateless=True)
+    assert _cli.batch(root, conf) is False
+    assert seen == [(1798711200.05,)]
+    assert Root(root).queued()
+    assert Root(root).load()["crashes"] == {}
