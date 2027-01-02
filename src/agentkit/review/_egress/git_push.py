@@ -95,6 +95,16 @@ def _sh_path(path: Path) -> str:
     return shlex.quote(path.as_posix())
 
 
+def _split_git_lines(data: bytes) -> list[bytes]:
+    """Split Git newline-delimited output without breaking on Unix carriage returns."""
+    lines = data.split(b"\n")
+    if lines and lines[-1] == b"":
+        lines.pop()
+    if sys.platform == "win32":
+        return [line[:-1] if line.endswith(b"\r") else line for line in lines]
+    return lines
+
+
 def _locate_repo_dirs(
     real_git: str, global_opts: Sequence[str], cwd: Path | None
 ) -> tuple[Path, Path, tuple[Path, ...]]:
@@ -111,11 +121,7 @@ def _locate_repo_dirs(
         capture_output=True,
         check=False,
     )
-    lines = [
-        os.fsdecode(line.rstrip(b"\r"))
-        for line in gdir.stdout.splitlines()
-        if line.rstrip(b"\r")
-    ]
+    lines = [os.fsdecode(line) for line in _split_git_lines(gdir.stdout) if line]
     if gdir.returncode == 0 and len(lines) >= 2:
         raw_git, raw_common = Path(lines[0]), Path(lines[1])
         return (
@@ -142,8 +148,8 @@ def _locate_work_tree(
         capture_output=True,
         check=False,
     )
-    if proc.returncode == 0 and (val := os.fsdecode(proc.stdout.rstrip(b"\r\n"))):
-        return Path(val)
+    if proc.returncode == 0 and (lines := _split_git_lines(proc.stdout)) and lines[0]:
+        return Path(os.fsdecode(lines[0]))
     return None
 
 
@@ -277,8 +283,8 @@ def _push_remote_urls(
             check=False,
         )
         if proc.returncode == 0:
-            for raw_line in proc.stdout.splitlines():
-                line = os.fsdecode(raw_line.rstrip(b"\r"))
+            for raw_line in _split_git_lines(proc.stdout):
+                line = os.fsdecode(raw_line)
                 if line and line not in urls:
                     urls.append(line)
     return urls
@@ -341,6 +347,15 @@ def _dir_and_symlinks(directory: Path) -> list[Path]:
     return out
 
 
+def _object_dir_paths(obj_dir: Path) -> list[Path]:
+    """Return an object directory and symlinked entries in its root, pack, and info dirs."""
+    return [
+        *_dir_and_symlinks(obj_dir),
+        *_dir_and_symlinks(obj_dir / "pack"),
+        *_dir_and_symlinks(obj_dir / "info"),
+    ]
+
+
 def _repo_protected_paths(
     real_git: str,
     git_dir: Path,
@@ -371,8 +386,7 @@ def _repo_protected_paths(
         *_dir_and_symlinks(common_dir / "refs"),
     ]
     for obj_dir in obj_dirs:
-        paths.extend(_dir_and_symlinks(obj_dir))
-        paths.extend(_dir_and_symlinks(obj_dir / "info"))
+        paths.extend(_object_dir_paths(obj_dir))
 
     env = clean_env(extra_env or None, preserve_user_config=True)
     run_cwd = None if cwd is None else str(cwd)
@@ -391,30 +405,38 @@ def _repo_protected_paths(
             "core.fsmonitor=false",
         )
     )
-    has_alternates = bool(extra_env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")) or any(
-        (obj_dir / "info" / "alternates").is_file() for obj_dir in obj_dirs
-    )
-    if has_alternates:
+    alt_envs: list[dict[str, str]] = []
+    if bool(extra_env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")) or (
+        (obj_dirs[-1] / "info" / "alternates").is_file()
+    ):
+        alt_envs.append(env)
+    if (
+        "GIT_OBJECT_DIRECTORY" in extra_env
+        and (common_dir / "objects" / "info" / "alternates").is_file()
+    ):
+        common_extra = (
+            {"GIT_COMMON_DIR": extra_env["GIT_COMMON_DIR"]}
+            if "GIT_COMMON_DIR" in extra_env
+            else None
+        )
+        alt_envs.append(clean_env(common_extra, preserve_user_config=True))
+    for alt_env in alt_envs:
         count = subprocess.run(
             [*base_cmd, "-c", "core.quotePath=false", "count-objects", "-v"],
             cwd=run_cwd,
             capture_output=True,
-            env=env,
+            env=alt_env,
             check=False,
         )
         if count.returncode == 0:
-            for raw_line in count.stdout.splitlines():
+            for raw_line in _split_git_lines(count.stdout):
                 if not raw_line.startswith(b"alternate: "):
                     continue
                 raw = os.fsdecode(
-                    _unquote_git_bytes(
-                        raw_line.removeprefix(b"alternate: ").rstrip(b"\r")
-                    )
+                    _unquote_git_bytes(raw_line.removeprefix(b"alternate: "))
                 )
                 if raw:
-                    alt = Path(raw)
-                    paths.extend(_dir_and_symlinks(alt))
-                    paths.extend(_dir_and_symlinks(alt / "info"))
+                    paths.extend(_object_dir_paths(Path(raw)))
     wt_list = subprocess.run(
         [*base_cmd, "worktree", "list", "--porcelain", "-z"],
         cwd=run_cwd,
@@ -435,8 +457,12 @@ def _repo_protected_paths(
         env=env,
         check=False,
     )
-    if top.returncode == 0 and (top_raw := os.fsdecode(top.stdout.rstrip(b"\r\n"))):
-        paths.append(Path(top_raw))
+    if (
+        top.returncode == 0
+        and (top_lines := _split_git_lines(top.stdout))
+        and top_lines[0]
+    ):
+        paths.append(Path(os.fsdecode(top_lines[0])))
     return paths
 
 
@@ -470,11 +496,7 @@ def _destination_repo_paths(
     )
     if proc.returncode != 0:
         return []
-    lines = [
-        Path(os.fsdecode(line.rstrip(b"\r")))
-        for line in proc.stdout.splitlines()
-        if line.rstrip(b"\r")
-    ]
+    lines = [Path(os.fsdecode(line)) for line in _split_git_lines(proc.stdout) if line]
     if len(lines) < 2:
         return lines
     return _repo_protected_paths(real_git, lines[0], lines[1], cwd=cwd)

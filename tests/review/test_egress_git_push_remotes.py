@@ -1556,3 +1556,57 @@ def test_push_gate_preserves_local_destination_in_sentinel_stage(
         assert not stale14.exists()
         assert (cesc_alt / "objects").is_dir()
         assert git(cesc_dest, "rev-parse", "refs/heads/main") == head_sha4
+
+    # 19. Individual symlinked pack/idx files inside objects/pack pointing into a stage.
+    sympackfile_stage = _holder("agentkit-review-run-sympackfile")
+    sympackfile_dest = init_bare(tmp_path / "outside-sympackfile.git")
+    git(work, "push", str(sympackfile_dest), "main")
+    git(sympackfile_dest, "repack", "-a", "-d")
+    moved_packs: list[Path] = []
+    try:
+        for pf in (sympackfile_dest / "objects" / "pack").iterdir():
+            dst = sympackfile_stage / pf.name
+            pf.rename(dst)
+            os.symlink(dst, pf)
+            moved_packs.append(dst)
+    except OSError:
+        moved_packs = []
+    if moved_packs:
+        head_sha5 = _dated_commit(work, "e.txt", "clean 5\n", "fifth", 1700000040)
+        stale15 = _holder("agentkit-review-push-gate-stale15")
+        err_spf = io.StringIO()
+        rc_spf = run_git_push_gate(
+            ["-C", str(work), "push", str(sympackfile_dest), "main"],
+            host_config=host_toml,
+            runner_override={"fake": leak_runner()},
+            stderr=err_spf,
+            execute=True,
+        )
+        assert rc_spf == 0, err_spf.getvalue()
+        assert not stale15.exists()
+        assert all(p.is_file() for p in moved_packs)
+        assert git(sympackfile_dest, "rev-parse", "refs/heads/main") == head_sha5
+
+    # 20. Multi-pushurl remote where a later push URL contains a carriage return on POSIX.
+    if os.name != "nt":
+        cr_first = init_bare(tmp_path / "outside-cr-first.git")
+        cr_stage = _holder("agentkit-review-run-crdest")
+        cr_second = init_bare(cr_stage / "dest\rrepo.git")
+        git(work, "remote", "add", "cr-multi", str(cr_first))
+        git(work, "remote", "set-url", "--add", "--push", "cr-multi", str(cr_first))
+        git(work, "remote", "set-url", "--add", "--push", "cr-multi", str(cr_second))
+        stale16 = _holder("agentkit-review-push-gate-stale16")
+        err_cr = io.StringIO()
+        rc_cr = run_git_push_gate(
+            ["-C", str(work), "push", "cr-multi", "main"],
+            host_config=host_toml,
+            runner_override={"fake": leak_runner()},
+            stderr=err_cr,
+            execute=True,
+        )
+        assert rc_cr == 0, err_cr.getvalue()
+        assert not stale16.exists()
+        assert cr_second.is_dir()
+        assert git(cr_second, "rev-parse", "refs/heads/main") == git(
+            work, "rev-parse", "HEAD"
+        )
