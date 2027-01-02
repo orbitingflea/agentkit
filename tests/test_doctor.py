@@ -126,6 +126,9 @@ def test_config_and_sync_skipped(tmp_path: Path) -> None:
     assert project_not_dir[1].status == "error"
     assert "not a directory" in project_not_dir[1].summary
 
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX path resolution")
+def test_posix_dotdot_with_missing_parent_not_collapsed(tmp_path: Path) -> None:
     existing_proj = tmp_path / "real-project"
     existing_proj.mkdir()
     missing_dotdot = tmp_path / "no-such-parent" / ".." / "real-project"
@@ -134,6 +137,17 @@ def test_config_and_sync_skipped(tmp_path: Path) -> None:
     )
     assert collapsed_check[1].status == "error"
     assert "does not exist" in collapsed_check[1].summary
+
+    existing_home = tmp_path / "real-home"
+    existing_home.mkdir()
+    missing_home = tmp_path / "no-such-parent" / ".." / "real-home"
+    proc = _run_cli(missing_home, "doctor", "--json")
+    assert proc.returncode == 1
+    parsed = json.loads(proc.stdout)
+    assert parsed["home"] == str(missing_home)
+    cfg_check = next(c for c in parsed["checks"] if c["section"] == "config")
+    assert cfg_check["status"] == "error"
+    assert "does not exist" in cfg_check["summary"]
 
 
 def test_windows_path_parity_skips_cwd_and_accepts_cmd_wrappers(

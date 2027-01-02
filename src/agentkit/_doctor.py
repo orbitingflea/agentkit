@@ -662,7 +662,7 @@ def run_doctor(
     *, home: Path | None = None, project: Path | None = None
 ) -> DoctorReport:
     """Run all read-only host diagnostic checks for home and optional project."""
-    resolved_home = _kernel_path(home) if home is not None else Path.home().resolve()
+    resolved_home = _kernel_path(home if home is not None else Path.home())
     resolved_project = _kernel_path(project) if project is not None else None
     config_checks = check_config(resolved_home, is_windows=IS_WINDOWS)
     runtime_checks, node_path = check_runtimes()
