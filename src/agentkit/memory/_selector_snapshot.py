@@ -89,12 +89,17 @@ def _load_snapshot_items_unlocked(
 ) -> dict[str, SnapshotItem]:
     buf_set = set(routing.buffer_ids)
     loaded: dict[str, SnapshotItem] = {}
+    items_dirs: dict[Pool, Path] = {}
     for item_id in sorted(target_ids, key=item_sort_key):
         pool = pool_for_item_id(item_id)
         pr = routing.pools.get(pool)
         if pr is None:
             continue
-        path = pool_items_dir(pr.root, pool) / f"{item_id}.md"
+        items_dir = items_dirs.get(pool)
+        if items_dir is None:
+            items_dir = pool_items_dir(pr.root, pool)
+            items_dirs[pool] = items_dir
+        path = items_dir / f"{item_id}.md"
         try:
             item = load_item(path, pool=pool)
         except ValidationError:
