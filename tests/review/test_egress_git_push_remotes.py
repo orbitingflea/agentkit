@@ -893,7 +893,7 @@ def test_push_gate_locks_and_reaps_staging_dir(
     assert (nested_work / "b.txt").is_file()
 
 
-def test_push_gate_preserves_linked_worktree_local_destination_and_host_owned_paths(
+def test_push_gate_preserves_host_owned_paths(
     tmp_path: Path, host_config_writer: Any
 ) -> None:
     from agentkit.review._workspace.stage import _SENTINEL
@@ -909,40 +909,19 @@ def test_push_gate_preserves_linked_worktree_local_destination_and_host_owned_pa
     stale = _holder("agentkit-review-push-gate-stale")
     (stale / "leftover.txt").write_text("stale\n", encoding="utf-8")
 
-    dest_holder = _holder("agentkit-review-push-gate-dest")
-    dest_bare = init_bare(dest_holder / "dest.git")
+    _, work = init_pair(tmp_path)
+    _dated_commit(work, "a.txt", "a\n", "a", 1700000000)
 
-    main_work = tmp_path / "main_repo"
-    subprocess.run(
-        ["git", "init", "-b", "main", str(main_work)], check=True, capture_output=True
-    )
-    git(main_work, "config", "user.name", "Test")
-    git(main_work, "config", "user.email", "test@example.com")
-    commit(main_work, "base.txt", "base\n", "base")
-    git(main_work, "remote", "add", "origin", str(dest_bare))
-    git(main_work, "push", "origin", "main")
-
-    wt_holder = _holder("agentkit-review-push-gate-wt")
-    linked_wt = wt_holder / "wt"
-    git(main_work, "worktree", "add", "-b", "feat", str(linked_wt))
-    commit(linked_wt, "feat.txt", "feature\n", "feature commit")
-    wip_file = linked_wt / "uncommitted.txt"
-    wip_file.write_text("unsaved local work\n", encoding="utf-8")
-
-    db_holder = _holder("agentkit-review-push-gate-runsdb")
-    runs_db = db_holder / "runs.sqlite"
-    calls_holder = _holder("agentkit-review-push-gate-callsdb")
-    calls_db = calls_holder / "calls.sqlite"
-    runner_holder = _holder("agentkit-review-push-gate-runner")
-    runner_py = runner_holder / "custom_runner.py"
+    runs_db = _holder("agentkit-review-push-gate-runsdb") / "runs.sqlite"
+    calls_db = _holder("agentkit-review-push-gate-callsdb") / "calls.sqlite"
+    runner_py = _holder("agentkit-review-push-gate-runner") / "custom_runner.py"
     runner_py.write_text(
         "from agentkit.review import SeatResult\n"
         "def run(req):\n"
         '    return SeatResult(reply=\'{"choice": "clean", "reason": "ok"}\')\n',
         encoding="utf-8",
     )
-    auth_holder = _holder("agentkit-review-push-gate-auth")
-    auth_file = auth_holder / "creds.json"
+    auth_file = _holder("agentkit-review-push-gate-auth") / "creds.json"
     auth_file.write_text(
         '{"token": "secret-token-value-1234567890"}\n', encoding="utf-8"
     )
@@ -963,131 +942,13 @@ def test_push_gate_preserves_linked_worktree_local_destination_and_host_owned_pa
 
     err = io.StringIO()
     rc = run_git_push_gate(
-        ["-C", str(linked_wt), "push", "origin", "feat"],
+        ["-C", str(work), "push", "origin", "main"],
         host_config=host_toml,
         stderr=err,
     )
     assert rc == 0, err.getvalue()
     assert not stale.exists()
-    assert wip_file.read_text(encoding="utf-8") == "unsaved local work\n"
-    assert (dest_bare / "HEAD").is_file()
     assert runs_db.is_file()
     assert calls_db.is_file()
     assert runner_py.is_file()
     assert auth_file.is_file()
-
-    wt_git_dir = Path(
-        git(linked_wt, "rev-parse", "--path-format=absolute", "--git-dir")
-    )
-    err_gdir = io.StringIO()
-    rc_gdir = run_git_push_gate(
-        [f"--git-dir={wt_git_dir}", "push", "origin", "feat"],
-        host_config=host_toml,
-        cwd=tmp_path,
-        stderr=err_gdir,
-    )
-    assert rc_gdir == 0, err_gdir.getvalue()
-    assert wip_file.read_text(encoding="utf-8") == "unsaved local work\n"
-    assert (dest_bare / "HEAD").is_file()
-
-    file_uri_dest_holder = _holder("agentkit-review-push-gate-fileuri")
-    file_uri_bare = init_bare(file_uri_dest_holder / "dest.git")
-    err_uri = io.StringIO()
-    rc_uri = run_git_push_gate(
-        ["-C", str(linked_wt), "push", file_uri_bare.as_uri(), "feat"],
-        host_config=host_toml,
-        stderr=err_uri,
-    )
-    assert rc_uri == 0, err_uri.getvalue()
-    assert (file_uri_bare / "HEAD").is_file()
-
-    rel_dest_holder = _holder("agentkit-review-push-gate-reldest")
-    rel_bare = init_bare(rel_dest_holder / "dest.git")
-    rel_url = os.path.relpath(rel_bare, linked_wt)
-    err_rel = io.StringIO()
-    rc_rel = run_git_push_gate(
-        ["-C", str(linked_wt), "push", rel_url, "feat"],
-        host_config=host_toml,
-        stderr=err_rel,
-    )
-    assert rc_rel == 0, err_rel.getvalue()
-    assert (rel_bare / "HEAD").is_file()
-
-    host_uri_holder = _holder("agentkit-review-push-gate-hosturi")
-    host_uri_bare = init_bare(host_uri_holder / "dest.git")
-    err_host_uri = io.StringIO()
-    rc_host_uri = run_git_push_gate(
-        ["-C", str(linked_wt), "push", f"file://somehost{host_uri_bare}", "feat"],
-        host_config=host_toml,
-        stderr=err_host_uri,
-    )
-    assert rc_host_uri == 0, err_host_uri.getvalue()
-    assert (host_uri_bare / "HEAD").is_file()
-
-    multi_holder_1 = _holder("agentkit-review-push-gate-multi1")
-    multi_holder_2 = _holder("agentkit-review-push-gate-multi2")
-    multi_bare_1 = init_bare(multi_holder_1 / "dest1.git")
-    multi_bare_2 = init_bare(multi_holder_2 / "dest2.git")
-    git(linked_wt, "remote", "add", "mirror", str(multi_bare_1))
-    git(linked_wt, "remote", "set-url", "--add", "--push", "mirror", str(multi_bare_1))
-    git(linked_wt, "remote", "set-url", "--add", "--push", "mirror", str(multi_bare_2))
-    err_multi = io.StringIO()
-    rc_multi = run_git_push_gate(
-        ["-C", str(linked_wt), "push", "mirror", "feat"],
-        host_config=host_toml,
-        stderr=err_multi,
-    )
-    assert rc_multi == 0, err_multi.getvalue()
-    assert (multi_bare_1 / "HEAD").is_file()
-    assert (multi_bare_2 / "HEAD").is_file()
-
-
-def test_local_remote_path_and_global_opt_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from agentkit.review._egress.git_push_args import (
-        global_opt_paths,
-        local_remote_path,
-    )
-
-    assert local_remote_path("/tmp/dest.git") == Path("/tmp/dest.git")
-    assert local_remote_path("../dest.git") == Path("../dest.git")
-    assert local_remote_path("/tmp/dir:1/dest.git") == Path("/tmp/dir:1/dest.git")
-    assert local_remote_path("./dir:1/dest.git") == Path("./dir:1/dest.git")
-    assert local_remote_path("file:///tmp/a%20b/dest.git") == Path("/tmp/a b/dest.git")
-    assert local_remote_path("file://localhost/tmp/dest.git") == Path("/tmp/dest.git")
-    assert local_remote_path("file://somehost/tmp/dest.git") == Path("/tmp/dest.git")
-    assert local_remote_path("FILE:///tmp/dest.git") == Path("/tmp/dest.git")
-    for non_local in (
-        "",
-        "https://github.com/org/repo.git",
-        "ssh://git@github.com/org/repo.git",
-        "git@github.com:org/repo.git",
-        "cred-broker::https://github.com/org/repo.git",
-    ):
-        assert local_remote_path(non_local) is None, non_local
-
-    monkeypatch.setenv("GIT_DIR", "env.git")
-    monkeypatch.setenv("GIT_WORK_TREE", "env-wt")
-    eff_cwd, opt_paths = global_opt_paths(
-        [
-            "-c",
-            "core.sshCommand=-C",
-            "-C",
-            "a",
-            "-Cb",
-            "--git-dir",
-            "g1.git",
-            "--work-tree=wt1",
-        ],
-        tmp_path,
-    )
-    expected_cwd = tmp_path / "a" / "b"
-    assert eff_cwd == expected_cwd
-    assert tmp_path in opt_paths
-    assert tmp_path / "a" in opt_paths
-    assert expected_cwd in opt_paths
-    assert expected_cwd / "g1.git" in opt_paths
-    assert expected_cwd / "wt1" in opt_paths
-    assert expected_cwd / "env.git" in opt_paths
-    assert expected_cwd / "env-wt" in opt_paths

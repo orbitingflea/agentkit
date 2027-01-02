@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import shutil
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
-from urllib.request import url2pathname
 
 from agentkit.review import InputError
-from agentkit.review._git import discover_repo, parse_repo_slug
-from agentkit.review._workspace.inputs import repo_roots
+from agentkit.review._git import parse_repo_slug
 
 _GLOBAL_OPTS_WITH_VALUE: frozenset[str] = frozenset(
     {
@@ -300,169 +296,3 @@ def classify_git_remote(
         if resolved and _GITHUB_ALIASES.get(resolved, resolved) in gated_set:
             return True, slug
     return gate_all_remotes, slug if gate_all_remotes else None
-
-
-def global_opt_paths(
-    global_opts: Sequence[str], cwd: Path | None
-) -> tuple[Path | None, tuple[Path, ...]]:
-    """Resolve effective cwd and filesystem paths named by git global options or env."""
-    if cwd is not None:
-        if cwd.is_absolute():
-            effective_cwd: Path | None = cwd
-        else:
-            try:
-                effective_cwd = Path.cwd() / cwd
-            except OSError:
-                effective_cwd = cwd
-    else:
-        try:
-            effective_cwd = Path.cwd()
-        except OSError:
-            effective_cwd = None
-    paths: list[Path] = []
-    if effective_cwd is not None:
-        paths.append(effective_cwd)
-    deferred: list[str] = []
-    i = 0
-    n = len(global_opts)
-    while i < n:
-        tok = global_opts[i]
-        if tok == "-C" and i + 1 < n:
-            val = global_opts[i + 1]
-            i += 2
-            if val:
-                step = Path(val)
-                effective_cwd = (
-                    step
-                    if step.is_absolute() or effective_cwd is None
-                    else effective_cwd / step
-                )
-                paths.append(effective_cwd)
-            continue
-        if tok.startswith("-C") and len(tok) > 2:
-            val = tok[2:]
-            i += 1
-            step = Path(val)
-            effective_cwd = (
-                step
-                if step.is_absolute() or effective_cwd is None
-                else effective_cwd / step
-            )
-            paths.append(effective_cwd)
-            continue
-        if tok in ("--git-dir", "--work-tree") and i + 1 < n:
-            if global_opts[i + 1]:
-                deferred.append(global_opts[i + 1])
-            i += 2
-            continue
-        if tok.startswith("--git-dir="):
-            if val := tok.removeprefix("--git-dir="):
-                deferred.append(val)
-            i += 1
-            continue
-        if tok.startswith("--work-tree="):
-            if val := tok.removeprefix("--work-tree="):
-                deferred.append(val)
-            i += 1
-            continue
-        if tok in _GLOBAL_OPTS_WITH_VALUE:
-            i += 2
-            continue
-        i += 1
-    for env_key in ("GIT_DIR", "GIT_WORK_TREE"):
-        if env_val := os.environ.get(env_key):
-            deferred.append(env_val)
-    for raw in deferred:
-        p = Path(raw)
-        paths.append(
-            p if p.is_absolute() or effective_cwd is None else effective_cwd / p
-        )
-    return effective_cwd, tuple(paths)
-
-
-def local_remote_path(remote_url: str) -> Path | None:
-    """Return the local filesystem path for a plain-path or file:// Git remote URL."""
-    url = remote_url.strip()
-    if not url:
-        return None
-    scheme, sep, rest = url.partition("://")
-    if sep and "/" not in scheme and "\\" not in scheme:
-        if scheme.lower() != "file":
-            return None
-        host, slash, path_part = rest.partition("/")
-        if not slash:
-            return None
-        if os.name == "nt" and host.lower() not in ("", "localhost"):
-            return None
-        local = url2pathname("/" + path_part)
-        return Path(local) if local else None
-    if os.path.splitdrive(url)[0]:
-        return Path(url)
-    colon = url.find(":")
-    if colon != -1:
-        before_colon = url[:colon]
-        seps = ("/", "\\") if os.name == "nt" else ("/",)
-        if not any(s in before_colon for s in seps):
-            return None
-    path = Path(url)
-    if url == "~" or url.startswith(("~/", "~\\")):
-        with contextlib.suppress(RuntimeError):
-            return path.expanduser()
-    return path
-
-
-def local_remote_protected_paths(
-    remote_url: str, base_dirs: Sequence[Path]
-) -> list[Path]:
-    """Return paths to protect from stage reaping when remote_url targets a local repo."""
-    target = local_remote_path(remote_url)
-    if target is None:
-        return []
-    candidates = (
-        [target] if target.is_absolute() else [base / target for base in base_dirs]
-    )
-    protected: list[Path] = []
-    seen_dirs: set[Path] = set()
-    for cand in candidates:
-        protected.append(cand)
-        probes = [cand]
-        if cand.name and not cand.name.endswith(".git"):
-            git_cand = cand.with_name(f"{cand.name}.git")
-            protected.append(git_cand)
-            probes.append(git_cand)
-        for probe in probes:
-            if not probe.is_dir():
-                continue
-            real_probe = Path(os.path.realpath(probe))
-            if real_probe in seen_dirs:
-                continue
-            seen_dirs.add(real_probe)
-            with contextlib.suppress(InputError):
-                protected.extend(repo_roots(discover_repo(probe)))
-    return protected
-
-
-def configured_remote_urls(
-    real_git: str, global_opts: Sequence[str], cwd: Path | None
-) -> tuple[str, ...]:
-    """Return all fetch and push remote URLs resolved by git for the repository."""
-    try:
-        proc = subprocess.run(
-            [real_git, *global_opts, "remote", "-v"],
-            cwd=None if cwd is None else str(cwd),
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        return ()
-    if proc.returncode != 0:
-        return ()
-    urls: list[str] = []
-    for line in proc.stdout.decode("utf-8", "replace").splitlines():
-        _, tab, rest = line.partition("\t")
-        if not tab:
-            continue
-        url = rest.removesuffix(" (push)").removesuffix(" (fetch)")
-        if url:
-            urls.append(url)
-    return tuple(dict.fromkeys(urls))

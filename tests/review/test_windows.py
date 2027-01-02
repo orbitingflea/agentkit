@@ -17,10 +17,7 @@ from fakes import write_exe
 from agentkit import cli
 from agentkit.agent._file_lock import link_directory
 from agentkit.review import InputError, _cli, _git, _git_windows, _gitleaks, _shell
-from agentkit.review._egress.git_push_args import (
-    classify_git_remote,
-    local_remote_path,
-)
+from agentkit.review._egress.git_push_args import classify_git_remote
 from agentkit.review._git import GIT_WRAPPER_NOTE
 from agentkit.review._inspect import Inspector, call_tool
 from agentkit.review._workflow import privacy
@@ -122,17 +119,14 @@ def test_git_wrapper_gates_push_with_its_host_config(
 
 def test_drive_paths_are_local_remotes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(os.path, "splitdrive", ntpath.splitdrive)
-    for url, slug, local in [
-        ("C:/repos/tool.git", None, Path("C:/repos/tool.git")),
-        ("C:\\repos\\tool.git", None, Path("C:\\repos\\tool.git")),
-        ("git@github.com:o/r.git", "o/r", None),
+    for url, slug in [
+        ("C:/repos/tool.git", None),
+        ("C:\\repos\\tool.git", None),
+        ("git@github.com:o/r.git", "o/r"),
     ]:
         assert classify_git_remote(
             url, gated_hosts=["github.com"], gate_all_remotes=True
         ) == (True, slug)
-        assert local_remote_path(url) == local
-    monkeypatch.setattr(os, "name", "nt")
-    assert local_remote_path("file://remotehost/share/tool.git") is None
 
 
 def test_a_launcher_named_git_acts_as_git(

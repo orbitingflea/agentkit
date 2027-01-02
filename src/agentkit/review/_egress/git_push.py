@@ -28,9 +28,6 @@ from agentkit.review._egress import unix_socket
 from agentkit.review._egress.git_push_args import (
     ParsedPushCommand,
     classify_git_remote,
-    configured_remote_urls,
-    global_opt_paths,
-    local_remote_protected_paths,
     parse_git_push_args,
     prepare_push_args,
 )
@@ -96,53 +93,17 @@ def _sh_path(path: Path) -> str:
     return shlex.quote(path.as_posix())
 
 
-def _locate_repo(
-    real_git: str, global_opts: Sequence[str], cwd: Path | None
-) -> tuple[Path, tuple[Path, ...]]:
+def _locate_repo(real_git: str, global_opts: Sequence[str], cwd: Path | None) -> Path:
     gdir = subprocess.run(
         [real_git, *global_opts, "rev-parse", "--path-format=absolute", "--git-dir"],
         cwd=None if cwd is None else str(cwd),
         capture_output=True,
         check=False,
     )
-    if not (
-        gdir.returncode == 0 and (val := gdir.stdout.decode("utf-8", "replace").strip())
-    ):
-        detail = (
-            gdir.stderr.decode("utf-8", "replace").strip() or "not a git repository"
-        )
-        raise InputError(f"cannot locate git repository: {detail}")
-    raw_git_dir = Path(val)
-    git_dir = Path(os.path.realpath(val))
-    extra: list[Path] = [raw_git_dir]
-    top = subprocess.run(
-        [
-            real_git,
-            *global_opts,
-            "rev-parse",
-            "--path-format=absolute",
-            "--show-toplevel",
-        ],
-        cwd=None if cwd is None else str(cwd),
-        capture_output=True,
-        check=False,
-    )
-    if top.returncode == 0 and (tval := top.stdout.decode("utf-8", "replace").strip()):
-        extra.append(Path(tval))
-        extra.append(Path(os.path.realpath(tval)))
-    gitdir_file = git_dir / "gitdir"
-    if gitdir_file.is_file():
-        with contextlib.suppress(OSError):
-            raw_wt_git = gitdir_file.read_text(
-                encoding="utf-8", errors="surrogateescape"
-            ).strip()
-            if raw_wt_git:
-                linked = Path(raw_wt_git)
-                if not linked.is_absolute():
-                    linked = git_dir / linked
-                extra.append(linked.parent)
-                extra.append(Path(os.path.realpath(linked.parent)))
-    return git_dir, tuple(dict.fromkeys(extra))
+    if gdir.returncode == 0 and (val := gdir.stdout.decode("utf-8", "replace").strip()):
+        return Path(os.path.realpath(val))
+    detail = gdir.stderr.decode("utf-8", "replace").strip() or "not a git repository"
+    raise InputError(f"cannot locate git repository: {detail}")
 
 
 def _find_original_pre_push_hook(
@@ -248,46 +209,17 @@ def _check_invocation(
         if not _ZERO_SHA_RE.fullmatch(u.local_sha) and u.local_sha != u.remote_sha
     ]
     if is_gated and active_updates:
-        repo_path, extra_repo_paths = _locate_repo(real_git, parsed.global_opts, cwd)
-        repo_info = discover_repo(repo_path)
-        effective_cwd, opt_paths = global_opt_paths(parsed.global_opts, cwd)
+        repo_path = _locate_repo(real_git, parsed.global_opts, cwd)
         active_checks = [
             check for check in host.push_gate.checks if not check.should_skip(repo_slug)
         ]
         checks: list[BranchCheck] = []
-        base_dirs = tuple(
-            dict.fromkeys(
-                d
-                for d in (
-                    effective_cwd,
-                    *extra_repo_paths,
-                    repo_path,
-                    repo_path.parent,
-                    repo_info.common_dir,
-                    repo_info.common_dir.parent,
-                )
-                if d is not None
-            )
-        )
-        remote_urls = tuple(
-            dict.fromkeys(
-                (
-                    remote_url,
-                    *configured_remote_urls(real_git, parsed.global_opts, cwd),
-                )
-            )
-        )
         protected_paths = [
             *host.stage_protected_paths(),
-            *repo_roots(repo_info),
-            *extra_repo_paths,
-            *opt_paths,
-            *(
-                p
-                for url in remote_urls
-                for p in local_remote_protected_paths(url, base_dirs)
-            ),
+            *repo_roots(discover_repo(repo_path)),
         ]
+        if cwd is not None:
+            protected_paths.append(cwd)
         host.limits.staging_dir.mkdir(parents=True, exist_ok=True)
         with open_stage(
             host.limits.staging_dir,
