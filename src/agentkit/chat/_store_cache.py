@@ -6,7 +6,6 @@ import bisect
 import errno
 import os
 import stat
-import time
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -16,8 +15,6 @@ from agentkit.chat._store_dir_watch import (
     DIR_MONITOR,
     StatSig,
     WatchToken,
-    settled_dir_sig,
-    sig_settled,
     stat_sig,
     stat_sig_or_none,
 )
@@ -127,7 +124,7 @@ class MetaCache:
         self._read = read_thread
         self._projects: dict[str, ProjectMetaCache] = {}
         self._watches: dict[str, WatchToken] = {}
-        weakref.finalize(self, DIR_MONITOR.release_all, self._watches)
+        weakref.finalize(self, DIR_MONITOR.schedule_release_all, self._watches)
 
     def _drop_project(self, p: str) -> None:
         self._projects.pop(p, None)
@@ -144,7 +141,6 @@ class MetaCache:
     def sync_dir(
         self, p: str, d: Path
     ) -> tuple[ProjectMetaCache | None, bool, dict[str, Exception]]:
-        scan_start_ns = time.time_ns()
         try:
             st = os.stat(d)
         except OSError as exc:
@@ -203,11 +199,8 @@ class MetaCache:
             entry = entries.get(tid)
             if entry is not None:
                 by_key.setdefault(entry.thread.key, []).append(tid)
-        cached_dsig = (
-            dsig if watch_tok is not None or sig_settled(dsig, scan_start_ns) else None
-        )
         proj = ProjectMetaCache(
-            cached_dsig, watch_tok, watch_gen, tids, tid_set, entries, corrupt, by_key
+            dsig, watch_tok, watch_gen, tids, tid_set, entries, corrupt, by_key
         )
         self._projects[p] = proj
         return proj, True, errors
@@ -318,7 +311,7 @@ class MetaCache:
                 return
             pr.dir_sig = None
             return
-        pr.dir_sig = settled_dir_sig(d)
+        pr.dir_sig = stat_sig_or_none(d)
 
     def refresh_dir_sig(self, p: str, d: Path) -> None:
         if (pr := self._projects.get(p)) is not None:

@@ -1,4 +1,4 @@
-"""Linux inotify directory monitor and racy-stat fallback for `MetaCache`."""
+"""Process-wide Linux inotify directory monitor for `MetaCache`."""
 
 from __future__ import annotations
 
@@ -7,16 +7,12 @@ import os
 import struct
 import sys
 import threading
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
 StatSig = tuple[int, int, int, int, int]
 WatchToken = tuple[int, int, tuple[int, int]]
 
-_NS_PER_SECOND = 1_000_000_000
-_RACY_SUBSEC_WINDOW_NS = 100_000_000
-_RACY_COARSE_WINDOW_NS = 2_000_000_000
 _IN_MOVED_FROM = 0x00000040
 _IN_MOVED_TO = 0x00000080
 _IN_CREATE = 0x00000100
@@ -50,22 +46,6 @@ def stat_sig_or_none(path: Path) -> StatSig | None:
         return None
 
 
-def sig_settled(sig: StatSig, scan_start_ns: int) -> bool:
-    latest_ns = max(sig[3], sig[4])
-    window_ns = (
-        _RACY_COARSE_WINDOW_NS
-        if sig[3] % _NS_PER_SECOND == 0 or sig[4] % _NS_PER_SECOND == 0
-        else _RACY_SUBSEC_WINDOW_NS
-    )
-    return scan_start_ns - latest_ns > window_ns
-
-
-def settled_dir_sig(d: Path) -> StatSig | None:
-    now_ns = time.time_ns()
-    sig = stat_sig_or_none(d)
-    return sig if sig is not None and sig_settled(sig, now_ns) else None
-
-
 @dataclass(slots=True)
 class _WatchEntry:
     epoch: int
@@ -77,7 +57,7 @@ class _WatchEntry:
 class DirMonitor:
     """Process-wide Linux inotify tracker for directory entry mutations."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, register_fork: bool = False) -> None:
         self._lock = threading.Lock()
         self._libc: ctypes.CDLL | None = None
         self._init_done = False
@@ -85,14 +65,46 @@ class DirMonitor:
         self._pid = -1
         self._next_epoch = 0
         self._entries: dict[int, _WatchEntry] = {}
+        self._dead: list[WatchToken] = []
+        if register_fork and hasattr(os, "register_at_fork"):
+            os.register_at_fork(
+                before=self._before_fork,
+                after_in_parent=self._after_fork_parent,
+                after_in_child=self._after_fork_child,
+            )
+
+    def _before_fork(self) -> None:
+        self._lock.acquire()
+
+    def _after_fork_parent(self) -> None:
+        self._lock.release()
+
+    def _after_fork_child(self) -> None:
+        fd = self._fd
+        self._lock = threading.Lock()
+        self._fd = -1
+        self._pid = -1
+        self._entries.clear()
+        self._dead.clear()
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     def _ensure_fd_locked(self) -> int:
         pid = os.getpid()
         if self._fd >= 0 and self._pid == pid:
             return self._fd
         if self._fd >= 0 and self._pid != pid:
+            old_fd = self._fd
             self._fd = -1
             self._entries.clear()
+            self._dead.clear()
+            try:
+                os.close(old_fd)
+            except OSError:
+                pass
         if not self._init_done:
             self._init_done = True
             if sys.platform == "linux":
@@ -158,10 +170,15 @@ class DirMonitor:
             if self._fd >= 0 and self._libc is not None and self._pid == os.getpid():
                 self._libc.inotify_rm_watch(self._fd, wd)
 
+    def _flush_dead_locked(self) -> None:
+        while self._dead:
+            self._release_locked(self._dead.pop())
+
     def watch(
         self, d: Path, dev_ino: tuple[int, int], existing: WatchToken | None
     ) -> tuple[WatchToken, int] | None:
         with self._lock:
+            self._flush_dead_locked()
             fd = self._ensure_fd_locked()
             if fd < 0 or self._libc is None:
                 if existing is not None:
@@ -189,6 +206,7 @@ class DirMonitor:
 
     def gen(self, token: WatchToken) -> int | None:
         with self._lock:
+            self._flush_dead_locked()
             if self._fd < 0 or self._pid != os.getpid():
                 return None
             self._drain_locked()
@@ -199,13 +217,13 @@ class DirMonitor:
 
     def release(self, token: WatchToken) -> None:
         with self._lock:
+            self._flush_dead_locked()
             self._release_locked(token)
 
-    def release_all(self, watches: dict[str, WatchToken]) -> None:
-        with self._lock:
-            for token in watches.values():
-                self._release_locked(token)
+    def schedule_release_all(self, watches: dict[str, WatchToken]) -> None:
+        if watches:
+            self._dead.extend(watches.values())
             watches.clear()
 
 
-DIR_MONITOR = DirMonitor()
+DIR_MONITOR = DirMonitor(register_fork=True)

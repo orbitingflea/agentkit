@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import threading
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any
 import pytest
 
 from agentkit.chat import Core, MockAdapter, Thread
-from agentkit.chat import _store_cache as store_cache
+from agentkit.chat import _store_dir_watch as store_dir_watch
 from agentkit.chat._fsio import fsync_dir
 from agentkit.chat._router_store import RouterStore, Row
 from agentkit.chat._store import ThreadStore
@@ -123,6 +124,13 @@ def test_i11_store_detects_same_tick_external_dir_mutations(
     )
 
     frozen_dir_stat = os.stat(threads_dir)
+    probe = store_dir_watch.DIR_MONITOR.watch(
+        threads_dir, (frozen_dir_stat.st_dev, frozen_dir_stat.st_ino), None
+    )
+    if probe is None:
+        pytest.skip("inotify directory monitor unavailable on this host")
+    store_dir_watch.DIR_MONITOR.release(probe[0])
+
     real_stat = os.stat
 
     def stat_frozen_dir(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
@@ -175,20 +183,11 @@ def test_i11_store_detects_same_tick_external_dir_mutations(
     assert store.load_exact("p1", "t3") is not None
     assert scandir_calls == 0
 
-    frozen_dir_stat = real_stat(threads_dir)
-    monkeypatch.setattr(
-        store_cache,
-        "DIR_MONITOR",
-        type(
-            "_NoWatch", (), {"watch": lambda *_a: None, "release_all": lambda *_a: None}
-        )(),
-    )
-    fallback_store = ThreadStore(tmp_path)
-    assert fallback_store.scan("p1")
-    ext_path.write_text(ext_body, encoding="utf-8")
-    assert fallback_store.find_by_key("p1", "k-ext") is not None
-    ext_path.unlink()
-    assert fallback_store.find_by_key("p1", "k-ext") is None
+    ephemeral = ThreadStore(tmp_path)
+    assert ephemeral.find_by_key("p1", "k3") is not None
+    del ephemeral
+    gc.collect()
+    assert store.find_by_key("p1", "k3") is not None
 
 
 def test_i11_core_io_locks_stay_empty_after_many_threads_and_serialize_same_thread(
