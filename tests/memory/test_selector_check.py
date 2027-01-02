@@ -338,6 +338,7 @@ def test_check_uses_request_launches_limit_and_overhead_end_to_end(
         lambda id1, _id2: {id1: ["edit the file", 8]},
         lambda _id1, _id2: {synced_id(999): ["edit the file", 8]},
         lambda id1, id2: {id1: ["edit the file", 100], id2: ["none", 0]},
+        lambda id1, id2: {id1: ["edit the file", 10**400], id2: ["none", 0]},
     ],
 )
 def test_incomplete_or_out_of_range_check_reply_retries_without_dropping(

@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
-from agentkit.agent._limits import CLI_OVERHEAD_TOKENS
-from agentkit.agent._limits import estimate_text_tokens as _est_tokens
+from agentkit.agent._limits import CLI_OVERHEAD_TOKENS, estimate_text_tokens
 from agentkit.memory._routing import MergedChannel
 from agentkit.memory._selector_parse import MAX_MATCHED_CHANNELS
 from agentkit.memory._session_state import format_read_cmd
@@ -19,6 +19,12 @@ from agentkit.memory._yaml import parse_iso_epoch
 _DEFAULT_MAX_INPUT_TOKENS = 75_000
 _DEFAULT_OVERHEAD_RESERVE = CLI_OVERHEAD_TOKENS + 2
 _MAX_PROMPTS_CHARS = 4000
+_BAD_PROMPT_RE = re.compile(r"[\x00\ud800-\udfff]")
+
+
+def _est_tokens(text: str) -> int:
+    return estimate_text_tokens(_BAD_PROMPT_RE.sub("\ufffd", text))
+
 
 _ROOT_SYSTEM_HEADER = render("memory/selector#root", limit=MAX_MATCHED_CHANNELS)
 

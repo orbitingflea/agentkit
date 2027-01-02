@@ -10,6 +10,7 @@ import pytest
 
 from agentkit.agent import FileSessionTarget
 from agentkit.helper import BatchRequest, LaunchBudget, Plugin, Post, _agent, _cli
+from agentkit.helper._launch import parse_request_launches
 from agentkit.helper._root import Root
 from agentkit.helper._transcript import StreamSnapshot, read_snapshot
 from tests.helper._support import fake_run_once, helper_conf, make_result
@@ -73,6 +74,65 @@ def test_invalid_request_launches_keep_the_batch(
 ) -> None:
     done, models = run_batch({"request_launches": ["large"]})
     assert not done and models == {}
+    assert "invalid request_launches config" in caplog.text
+
+
+def test_empty_key_in_request_launches_is_rejected_and_preserves_default_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plugin: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with pytest.raises(ValueError, match="empty"):
+        parse_request_launches({"": {"runner": "claude", "model": "big"}})
+    with pytest.raises(TypeError, match="strings"):
+        parse_request_launches({1: {"runner": "claude", "model": "big"}})
+
+    seen_budgets: list[dict[str, LaunchBudget]] = []
+    calls: list[str] = []
+
+    def _reply(_h: Any, _m: Any, _c: Any, _t: Any, prompt: str, _s: Any) -> Any:
+        calls.append(prompt)
+        return make_result(call_id=prompt, reply="ok")
+
+    monkeypatch.setattr(_agent, "run_once", fake_run_once(_reply))
+    mod = plugin.register(
+        Plugin(
+            lambda _ctx: "",
+            lambda _ctx: None,
+            lambda _ctx, _results: (),
+            requests=lambda ctx: (
+                seen_budgets.append(dict(ctx.request_prompt_budgets))
+                or (BatchRequest("c", "sys", "check", launch="check"),)
+            ),
+        ),
+        name="request_launches_empty_key",
+    )
+    root = tmp_path / "state" / "agentkit-helper" / "7280" / "batch"
+    (root / "queue").mkdir(parents=True)
+    event = {"event": "Stop", "launch": "t3-thread", "session_id": "s-empty-key"}
+    (root / "queue" / "1.json").write_text(json.dumps(event), encoding="utf-8")
+    conf = helper_conf(
+        {"p": mod},
+        helper="batch",
+        stateless=True,
+        launch={
+            "runner": "claude",
+            "model": "claude-haiku-5-5",
+            "max_input_tokens": 12_000,
+        },
+        request_launches={
+            "": {
+                "runner": "claude",
+                "model": "claude-sonnet-5-6",
+                "max_input_tokens": 0,
+            }
+        },
+    )
+    assert _cli.batch(root, conf) is False
+    assert calls == []
+    assert seen_budgets == [{"": LaunchBudget(11_000, 8_000)}]
     assert "invalid request_launches config" in caplog.text
 
 

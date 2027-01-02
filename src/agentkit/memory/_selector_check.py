@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
-from agentkit.agent._limits import estimate_text_tokens
 from agentkit.memory._delivery import undelivered_ids
 from agentkit.memory._delivery_state import state_with_unsent
 from agentkit.memory._hook_policy import worktree_root
 from agentkit.memory._selector_format import (
     PageSpec,
+    _est_tokens,
     _pack_entries,
     available_input_tokens,
 )
@@ -83,10 +83,8 @@ def build_check_specs(
         system_prompt += render("memory/selector#rules", text=rules)
     remaining = (
         available_input_tokens(max_input_tokens, prompt_budget=prompt_budget)
-        - estimate_text_tokens(system_prompt)
-        - estimate_text_tokens(
-            render("memory/selector#session_so_far", text=session, notes="")
-        )
+        - _est_tokens(system_prompt)
+        - _est_tokens(render("memory/selector#session_so_far", text=session, notes=""))
     )
     entries = [
         (item.id, format_note(item)) for item in map(snapshot.items.__getitem__, ids)
