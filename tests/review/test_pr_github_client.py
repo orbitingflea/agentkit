@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -491,6 +492,125 @@ def test_execute_pr_review_locks_and_reaps_pr_repo_stage(
 
     with open_stage(stage_root):
         pass
+
+
+def test_execute_pr_review_preserves_symlinked_repo_and_host_owned_paths(
+    tmp_path: Path,
+    git_repo: Any,
+    host_config_writer: Any,
+) -> None:
+    from agentkit.review._pr.run import execute_pr_review
+    from agentkit.review._workspace.stage import _SENTINEL
+
+    base_sha = git_repo.commit(
+        "base",
+        files={
+            "rules.md": "No bugs.\n",
+            "agentkit.review.toml": '[code_review]\nrules = ["rules.md"]\n',
+            "a.py": "x = 1\n",
+        },
+    )
+    git_repo.branch("feat")
+    head_sha = git_repo.commit("feat", files={"a.py": "x = 2\n"})
+    pr = _make_pr(base_sha, head_sha, number=14)
+
+    stage_root = tmp_path / "staging"
+
+    def _holder(name: str) -> Path:
+        holder = stage_root / name
+        holder.mkdir(parents=True)
+        (holder / _SENTINEL).write_text("", encoding="ascii")
+        return holder
+
+    stale = _holder("agentkit-review-pr-repo-stale")
+    (stale / "old.txt").write_text("stale\n", encoding="utf-8")
+
+    link_holder = _holder("agentkit-review-pr-repo-link")
+    repo_link = link_holder / "repo-link"
+    os.symlink(git_repo.path, repo_link)
+
+    db_holder = _holder("agentkit-review-pr-repo-runsdb")
+    runs_db = db_holder / "runs.sqlite"
+    runs_marker = db_holder / "keep.txt"
+    runs_marker.write_text("keep\n", encoding="utf-8")
+
+    calls_holder = _holder("agentkit-review-pr-repo-callsdb")
+    calls_db = calls_holder / "calls.sqlite"
+    calls_marker = calls_holder / "keep.txt"
+    calls_marker.write_text("keep\n", encoding="utf-8")
+
+    runner_holder = _holder("agentkit-review-pr-repo-runner")
+    runner_py = runner_holder / "custom_runner.py"
+    runner_py.write_text(
+        "from agentkit.review import SeatResult\n"
+        "def run(req):\n"
+        "    return SeatResult(reply='{\"issues\": []}')\n",
+        encoding="utf-8",
+    )
+
+    auth_holder = _holder("agentkit-review-pr-repo-auth")
+    auth_file = auth_holder / "creds.json"
+    auth_file.write_text(
+        '{"token": "secret-token-value-1234567890"}\n', encoding="utf-8"
+    )
+
+    host_holder = _holder("agentkit-review-pr-repo-hostlink")
+    real_host = host_config_writer(
+        "pr_host_real.toml",
+        limits={"staging_dir": stage_root},
+        runs_database=runs_db,
+        calls_database=calls_db,
+        runners={"custom": (runner_py, "run")},
+        profiles={"a": ("custom", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+        extra_toml=f'[harnesses.claude]\nauth_files = ["{auth_file.as_posix()}"]\n',
+    )
+    host_link = host_holder / "host.toml"
+    os.symlink(real_host, host_link)
+
+    class _CheckingLinkClient(FakeGitHubClient):
+        def ensure_pr_repo(
+            self,
+            pr: Any,
+            *,
+            dest_dir: Path,
+            local_repo: Path | None = None,
+            extra_revs: tuple[str, ...] = (),
+        ) -> Path:
+            assert local_repo == repo_link
+            assert repo_link.is_symlink() and repo_link.exists()
+            return super().ensure_pr_repo(
+                pr, dest_dir=dest_dir, local_repo=local_repo, extra_revs=extra_revs
+            )
+
+    rule_holder = _holder("agentkit-review-pr-repo-projrule")
+    proj_rule = rule_holder / "rules.md"
+    proj_rule.write_text("Custom project rule.\n", encoding="utf-8")
+    proj_cfg = stage_root / "project_override.toml"
+    proj_cfg.write_text(
+        f'[code_review]\nrules = ["{rule_holder.name}/rules.md"]\n',
+        encoding="utf-8",
+    )
+
+    res = execute_pr_review(
+        pr.url,
+        repo=repo_link,
+        host_config=host_link,
+        config_file=proj_cfg,
+        github_client=_CheckingLinkClient(repo_path=git_repo.path, pr=pr),
+    )
+    assert res.status == "ok"
+    assert res.archive_error is None
+    assert not stale.exists()
+    assert repo_link.is_symlink()
+    assert proj_rule.is_file()
+    assert runs_db.is_file()
+    assert runs_marker.is_file()
+    assert calls_db.is_file()
+    assert calls_marker.is_file()
+    assert runner_py.is_file()
+    assert auth_file.is_file()
+    assert host_link.is_symlink()
 
 
 def test_gh_cli_ensure_pr_repo_fetches_shallow_and_deepens_without_local_repo(

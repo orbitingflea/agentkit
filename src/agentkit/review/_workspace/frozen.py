@@ -9,7 +9,7 @@ import os
 import stat
 import sys
 import threading
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
@@ -275,9 +275,10 @@ def freeze_workspace(
     staging_dir: Path,
     max_bytes: int = 536_870_912,
     defer_git_code: bool = False,
+    protected_paths: Iterable[Path] = (),
 ) -> Generator[FrozenWorkspace, None, None]:
     """Create and lock /code and /attachments/<name> mounts; clean up on exit."""
-    protected_dirs = _ancestor_dir_ids(resolved.raw_input_paths)
+    protected_dirs = _ancestor_dir_ids((*resolved.raw_input_paths, *protected_paths))
     staging_dir.mkdir(parents=True, exist_ok=True)
 
     with open_stage(staging_dir, protected_dirs=protected_dirs) as stage:

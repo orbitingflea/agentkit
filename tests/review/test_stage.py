@@ -842,3 +842,177 @@ def test_reaps_abandoned_pr_repo_and_push_gate_stages(tmp_path: Path) -> None:
         stage_mod.open_stage(staging, prefix="unrelated-"),
     ):
         pass
+
+
+def test_review_preserves_host_owned_paths_in_sentinel_stages(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    from agentkit.review import review
+
+    staging = _make_dir(tmp_path, "staging")
+    stale = _make_stage(staging, f"{_P}stale", files={"old.txt": "old\n"})
+    runs_db = _make_stage(staging, f"{_P}runsdb") / "runs.sqlite"
+    runs_marker = runs_db.parent / "keep.txt"
+    runs_marker.write_text("keep\n", encoding="utf-8")
+    calls_db = _make_stage(staging, f"{_P}callsdb") / "calls.sqlite"
+    calls_marker = calls_db.parent / "keep.txt"
+    calls_marker.write_text("keep\n", encoding="utf-8")
+    runner_py = _make_stage(staging, f"{_P}runner") / "custom_runner.py"
+    runner_py.write_text(
+        "from agentkit.review import SeatResult\n"
+        "def run(req):\n"
+        "    return SeatResult(reply='{\"issues\": []}')\n",
+        encoding="utf-8",
+    )
+    auth_file = _make_stage(staging, f"{_P}auth") / "creds.json"
+    auth_file.write_text(
+        '{"token": "secret-token-value-1234567890"}\n', encoding="utf-8"
+    )
+
+    host = host_config_writer(
+        "stage_host.toml",
+        limits={"staging_dir": staging},
+        runs_database=runs_db,
+        calls_database=calls_db,
+        runners={"custom": (runner_py, "run")},
+        profiles={"a": ("custom", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+        extra_toml=f'[harnesses.claude]\nauth_files = ["{auth_file.as_posix()}"]\n',
+    )
+    target = _plain_target(tmp_path)
+    assert target.project_file is not None
+    target.project_file.write_text("[code_review]\n", encoding="utf-8")
+
+    res = review(target, host_config=host)
+    assert res.status == "ok"
+    assert res.archive_error is None
+    assert not stale.exists()
+    assert runs_db.is_file()
+    assert runs_marker.is_file()
+    assert calls_db.is_file()
+    assert calls_marker.is_file()
+    assert runner_py.is_file()
+    assert auth_file.is_file()
+
+
+def test_privacy_check_and_recheck_preserve_host_owned_paths(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    from agentkit.review import privacy_check, privacy_recheck
+
+    staging = _make_dir(tmp_path, "staging")
+    stale = _make_stage(staging, f"{_P}stale", files={"old.txt": "old\n"})
+    runs_db = _make_stage(staging, f"{_P}runsdb") / "runs.sqlite"
+    runs_marker = runs_db.parent / "keep.txt"
+    runs_marker.write_text("keep\n", encoding="utf-8")
+    calls_db = _make_stage(staging, f"{_P}callsdb") / "calls.sqlite"
+    calls_marker = calls_db.parent / "keep.txt"
+    calls_marker.write_text("keep\n", encoding="utf-8")
+    runner_py = _make_stage(staging, f"{_P}runner") / "privacy_runner.py"
+    runner_py.write_text(
+        "from agentkit.review import SeatResult\n"
+        "def run(req):\n"
+        '    choice = "clean" if req.seat.model == "m-strong" else "leak"\n'
+        '    return SeatResult(reply=f\'{{"choice": "{choice}", "reason": "ok"}}\')\n',
+        encoding="utf-8",
+    )
+    auth_file = _make_stage(staging, f"{_P}auth") / "creds.json"
+    auth_file.write_text(
+        '{"token": "secret-token-value-1234567890"}\n', encoding="utf-8"
+    )
+    real_rule = tmp_path / "real_rule.md"
+    real_rule.write_text("No leaks.\n", encoding="utf-8")
+    rule_link = _make_stage(staging, f"{_P}rulelink") / "rule.md"
+    os.symlink(real_rule, rule_link)
+
+    host = host_config_writer(
+        "privacy_stage_host.toml",
+        limits={"staging_dir": staging},
+        runs_database=runs_db,
+        calls_database=calls_db,
+        runners={"custom": (runner_py, "run")},
+        profiles={"fast": ("custom", "m-fast"), "strong": ("custom", "m-strong")},
+        panel={"finders": ["fast"], "voters": ["fast"], "classifier": "fast"},
+        extra_toml=(
+            f'[harnesses.claude]\nauth_files = ["{auth_file.as_posix()}"]\n'
+            "[privacy_check]\n"
+            'classifier = "fast"\n'
+            'recheck_classifier = "strong"\n'
+            f'rules = ["{rule_link.as_posix()}"]\n'
+        ),
+    )
+    src_dir = _make_dir(tmp_path, "src_input")
+    (src_dir / "a.txt").write_text("hello\n", encoding="utf-8")
+
+    first = privacy_check(PathTarget(path=src_dir), host_config=host)
+    assert first.status == "ok"
+    assert first.choice == "leak"
+    assert first.verdict_id is not None
+    assert not stale.exists()
+    assert runs_db.is_file()
+    assert runs_marker.is_file()
+    assert calls_db.is_file()
+    assert calls_marker.is_file()
+    assert runner_py.is_file()
+    assert auth_file.is_file()
+    assert rule_link.is_symlink()
+
+    stale2 = _make_stage(staging, f"{_P}stale2", files={"old2.txt": "old2\n"})
+    second = privacy_recheck(verdict_id=first.verdict_id, host_config=host)
+    assert second.status == "ok"
+    assert second.choice == "clean"
+    assert not stale2.exists()
+    assert runs_db.is_file()
+    assert calls_db.is_file()
+    assert runner_py.is_file()
+    assert auth_file.is_file()
+    assert rule_link.is_symlink()
+
+
+def test_symlink_dotdot_config_paths_avoid_false_boundary_refusal(
+    tmp_path: Path, git_repo: Any, host_config_writer: Any
+) -> None:
+    from agentkit.review import GitTarget, SeatResult, review
+
+    base_sha = git_repo.commit("base", files={"a.py": "x = 1\n"})
+    head_sha = git_repo.commit("head", files={"a.py": "x = 2\n"})
+
+    staging = _make_dir(tmp_path, "staging")
+    outside = _make_dir(tmp_path, "outside")
+    outside_sub = _make_dir(outside, "sub")
+
+    real_host = host_config_writer(
+        "outside/host.toml",
+        limits={"staging_dir": staging},
+        runs_database=False,
+        calls_database=False,
+        profiles={"a": ("claude", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+    )
+    real_proj = outside / "project.toml"
+    real_proj.write_text("[code_review]\n", encoding="utf-8")
+
+    in_input_link = git_repo.path / "to_outside_sub"
+    os.symlink(outside_sub, in_input_link)
+    host_via_dotdot = in_input_link / ".." / real_host.name
+    proj_via_dotdot = in_input_link / ".." / real_proj.name
+
+    res = review(
+        GitTarget(repo=git_repo.path, base=base_sha, head=head_sha),
+        host_config=host_via_dotdot,
+        config_file=proj_via_dotdot,
+        runner_override={"claude": lambda _req: SeatResult(reply='{"issues": []}')},
+    )
+    assert res.status == "ok"
+
+    holder = _make_stage(staging, f"{_P}dotdot")
+    holder_link = holder / "to_outside_sub"
+    os.symlink(outside_sub, holder_link)
+    res2 = review(
+        GitTarget(repo=git_repo.path, base=base_sha, head=head_sha),
+        host_config=holder_link / ".." / real_host.name,
+        config_file=real_proj,
+        runner_override={"claude": lambda _req: SeatResult(reply='{"issues": []}')},
+    )
+    assert res2.status == "ok"
+    assert holder_link.is_symlink()

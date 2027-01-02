@@ -214,7 +214,10 @@ def _check_invocation(
             check for check in host.push_gate.checks if not check.should_skip(repo_slug)
         ]
         checks: list[BranchCheck] = []
-        protected_paths = [*host.source_paths, *repo_roots(discover_repo(repo_path))]
+        protected_paths = [
+            *host.stage_protected_paths(),
+            *repo_roots(discover_repo(repo_path)),
+        ]
         if cwd is not None:
             protected_paths.append(cwd)
         host.limits.staging_dir.mkdir(parents=True, exist_ok=True)

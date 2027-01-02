@@ -154,6 +154,12 @@ class HostConfig:
                 items.append((label, path))
         return tuple(items)
 
+    def stage_protected_paths(self) -> tuple[Path, ...]:
+        """Return every host-owned path except staging_dir for stale-stage protection."""
+        return tuple(
+            path for label, path in self.owned_paths() if label != "staging_dir"
+        )
+
 
 def _path_or_off(
     tbl: Mapping[str, Any], key: str, default: str | None, where: str
@@ -188,7 +194,8 @@ def load_host_config(path: Path | None = None) -> HostConfig:
     raw, digest, real = _read_host_file(target, str(target))
     label = str(real)
     host_dir = real.parent
-    source_paths: set[Path] = {real}
+    raw_target = target if target.is_absolute() else Path.cwd() / target
+    source_paths: set[Path] = {real, raw_target}
     doc = _parse_toml(raw, label)
 
     _reject_unknown(

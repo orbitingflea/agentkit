@@ -891,3 +891,70 @@ def test_push_gate_locks_and_reaps_staging_dir(
     )
     assert rc2 == 0
     assert (nested_work / "b.txt").is_file()
+
+
+def test_push_gate_preserves_host_owned_paths(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    from agentkit.review._workspace.stage import _SENTINEL
+
+    staging = tmp_path / "staging"
+
+    def _holder(name: str) -> Path:
+        holder = staging / name
+        holder.mkdir(parents=True)
+        (holder / _SENTINEL).write_text("", encoding="ascii")
+        return holder
+
+    stale = _holder("agentkit-review-push-gate-stale")
+    (stale / "leftover.txt").write_text("stale\n", encoding="utf-8")
+
+    _, work = init_pair(tmp_path)
+    _dated_commit(work, "a.txt", "a\n", "a", 1700000000)
+
+    runs_db = _holder("agentkit-review-push-gate-runsdb") / "runs.sqlite"
+    runs_marker = runs_db.parent / "keep.txt"
+    runs_marker.write_text("keep\n", encoding="utf-8")
+    calls_db = _holder("agentkit-review-push-gate-callsdb") / "calls.sqlite"
+    calls_marker = calls_db.parent / "keep.txt"
+    calls_marker.write_text("keep\n", encoding="utf-8")
+    runner_py = _holder("agentkit-review-push-gate-runner") / "custom_runner.py"
+    runner_py.write_text(
+        "from agentkit.review import SeatResult\n"
+        "def run(req):\n"
+        '    return SeatResult(reply=\'{"choice": "clean", "reason": "ok"}\')\n',
+        encoding="utf-8",
+    )
+    auth_file = _holder("agentkit-review-push-gate-auth") / "creds.json"
+    auth_file.write_text(
+        '{"token": "secret-token-value-1234567890"}\n', encoding="utf-8"
+    )
+
+    host_toml = host_config_writer(
+        "push_host.toml",
+        limits={"staging_dir": staging},
+        runs_database=runs_db,
+        calls_database=calls_db,
+        runners={"custom": (runner_py, "run")},
+        profiles={"fast": ("custom", "m-fast")},
+        panel={"finders": ["fast"], "voters": ["fast"], "classifier": "fast"},
+        extra_toml=(
+            GATE_ALL_REMOTES
+            + f'[harnesses.claude]\nauth_files = ["{auth_file.as_posix()}"]\n'
+        ),
+    )
+
+    err = io.StringIO()
+    rc = run_git_push_gate(
+        ["-C", str(work), "push", "origin", "main"],
+        host_config=host_toml,
+        stderr=err,
+    )
+    assert rc == 0, err.getvalue()
+    assert not stale.exists()
+    assert runs_db.is_file()
+    assert runs_marker.is_file()
+    assert calls_db.is_file()
+    assert calls_marker.is_file()
+    assert runner_py.is_file()
+    assert auth_file.is_file()

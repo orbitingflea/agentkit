@@ -284,6 +284,7 @@ def execute_privacy_check(
         staging_dir=host.limits.staging_dir,
         max_bytes=host.limits.max_bytes,
         defer_git_code=True,
+        protected_paths=host.stage_protected_paths(),
     ) as ws:
         if host.runs_database is not None:
             runs_db = host.runs_database
@@ -463,6 +464,7 @@ def execute_privacy_recheck(
         staging_dir=host.limits.staging_dir,
         max_bytes=host.limits.max_bytes,
         defer_git_code=True,
+        protected_paths=host.stage_protected_paths(),
     ) as ws:
         if existing is not None:
             if ws.input_id != existing.payload_hash:
