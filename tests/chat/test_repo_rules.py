@@ -14,6 +14,7 @@ MAX_FILE_BYTES = 20_480
 # Exact module names override prefix rules ending with `*` (longest prefix wins).
 MODULE_LAYERS: dict[str, int] = {
     # 0: shared leaves
+    "_constants": 0,
     "_validate": 0,
     "_outbound_text": 0,
     "_bounded": 0,
