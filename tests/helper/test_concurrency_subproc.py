@@ -395,12 +395,14 @@ def test_take_worker_prefers_claimed_slot_when_earlier_slot_frees(
             lease.release()
 
     workers_dir = state_root / "workers"
+    os.chmod(workers_dir, 0o755)
     now = time.time()
     os.utime(workers_dir / "slot-0.lock", (now - 20.0, now - 20.0))
     os.utime(workers_dir / "slot-1.lock", (now, now))
     oldest = _workers.take_worker(state_root, 2)
     try:
         assert oldest is not None and oldest.slot == 0
+        assert (os.stat(workers_dir).st_mode & 0o777) == 0o700
     finally:
         if oldest is not None:
             oldest.release()
@@ -472,18 +474,55 @@ def test_claim_workers_skips_corrupt_slot_and_rejects_symlink_dir(
     assert not vanished.exists()
 
     enospc_state = tree.tmp / "enospc-state" / "agentkit-helper"
+    real_claim = _workers._claim
     attempts = 0
 
-    def fail_enospc(_path: Path) -> int | None:
+    def fail_on_second(path: Path) -> int | None:
         nonlocal attempts
         attempts += 1
+        if attempts == 1:
+            return real_claim(path)
         raise OSError(errno.ENOSPC, "no space left on device")
 
-    monkeypatch.setattr(_workers, "_claim", fail_enospc)
+    monkeypatch.setattr(_workers, "_claim", fail_on_second)
     with pytest.raises(OSError) as exc_info:
-        _workers.claim_slots(enospc_state, 10**9, 1)
+        _workers.claim_slots(enospc_state, 10**9, 2)
     assert exc_info.value.errno == errno.ENOSPC
-    assert attempts == 1
+    assert attempts == 2
+    monkeypatch.setattr(_workers, "_claim", real_claim)
+    assert _workers.claim_workers(enospc_state, 1, 1) == 1
+
+    eacces_state = tree.tmp / "eacces-state" / "agentkit-helper"
+    (eacces_state / "workers").mkdir(parents=True)
+    locked_slot0 = eacces_state / "workers" / "slot-0.lock"
+    locked_slot0.write_bytes(b"")
+    os.utime(locked_slot0, (0, 0))
+
+    def fail_slot0_eacces(path: Path) -> int | None:
+        if path == locked_slot0:
+            raise PermissionError(errno.EACCES, "permission denied", str(path))
+        return real_claim(path)
+
+    monkeypatch.setattr(_workers, "_claim", fail_slot0_eacces)
+    assert _workers.claim_workers(eacces_state, 2, 1) == 1
+    assert (eacces_state / "workers" / "slot-1.lock").is_file()
+    monkeypatch.setattr(_workers, "_claim", real_claim)
+
+    vanish_state = tree.tmp / "vanish-claim" / "agentkit-helper"
+    (vanish_state / "workers").mkdir(parents=True)
+    vanish_slot = vanish_state / "workers" / "slot-0.lock"
+    vanish_slot.write_bytes(b"")
+    os.utime(vanish_slot, (0, 0))
+    real_open = _workers.open_private_file
+
+    def unlink_before_open(path: Path, *, create: bool = True) -> int:
+        if path == vanish_slot:
+            path.unlink(missing_ok=True)
+        return real_open(path, create=create)
+
+    monkeypatch.setattr(_workers, "open_private_file", unlink_before_open)
+    assert len(_workers.claim_slots(vanish_state, 1, 1)) == 1
+    monkeypatch.setattr(_workers, "open_private_file", real_open)
 
 
 def test_spawn_fallback_tries_next_root_log_and_releases_claim_on_total_failure(

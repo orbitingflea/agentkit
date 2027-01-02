@@ -189,6 +189,8 @@ def _release_one_claim(
     preferred: tuple[int, int],
     pool: list[tuple[int, int]],
 ) -> None:
+    if preferred[0] < 0:
+        return
     from agentkit.helper._workers import release_claim
 
     candidates = [preferred, *(c for c in pool if c != preferred)]

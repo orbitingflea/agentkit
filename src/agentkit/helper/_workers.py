@@ -13,7 +13,17 @@ from agentkit._slots import SlotLease, ensure_slots_dir, open_private_file
 
 # How long a claimed worker slot waits for its worker. hooks-rs/helper/src/io.rs has the same value.
 CLAIM_S = 30.0
-_CORRUPT_SLOT_ERRNOS = frozenset({errno.EINVAL, errno.ELOOP, errno.EISDIR})
+_CORRUPT_SLOT_ERRNOS = frozenset(
+    {errno.EINVAL, errno.ELOOP, errno.EISDIR, errno.EACCES, errno.EPERM}
+)
+
+
+def _is_skippable_slot_error(path: Path, exc: OSError) -> bool:
+    if exc.errno not in _CORRUPT_SLOT_ERRNOS:
+        return False
+    if exc.errno in (errno.EACCES, errno.EPERM):
+        return os.path.lexists(path)
+    return True
 
 
 def _is_claimed(st: os.stat_result) -> bool:
@@ -35,8 +45,7 @@ def _parse_slot_index(name: str, cap: int) -> int | None:
 def _take_claimed(slots: Path, cap: int) -> SlotLease | None:
     claimed: list[tuple[int, int]] = []
     try:
-        if not stat.S_ISDIR(os.lstat(slots).st_mode):
-            return None
+        ensure_slots_dir(slots)
         with os.scandir(slots) as entries:
             for entry in entries:
                 slot = _parse_slot_index(entry.name, cap)
@@ -102,12 +111,22 @@ def _claim(path: Path) -> int | None:
             return os.fstat(fd).st_mtime_ns
         finally:
             os.close(fd)
-    st = os.lstat(path)
-    if not stat.S_ISREG(st.st_mode):
-        raise OSError(errno.EINVAL, "must be a regular file", str(path))
-    if _is_claimed(st):
-        return None
-    fd = open_private_file(path)
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "must be a regular file", str(path))
+        if _is_claimed(st):
+            return None
+        fd = open_private_file(path, create=False)
+    except FileNotFoundError:
+        try:
+            fd = os.open(path, flags, 0o600)
+        except FileExistsError:
+            return None
+        try:
+            return os.fstat(fd).st_mtime_ns
+        finally:
+            os.close(fd)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if _is_claimed(os.fstat(fd)):
@@ -134,13 +153,16 @@ def claim_slots(state_root: Path, cap: int, wanted: int) -> list[tuple[int, int]
     for slot in range(cap):
         if len(claimed) == wanted:
             break
+        slot_path = slots / f"slot-{slot}.lock"
         try:
-            mtime_ns = _claim(slots / f"slot-{slot}.lock")
+            mtime_ns = _claim(slot_path)
             any_usable = True
             if mtime_ns is not None:
                 claimed.append((slot, mtime_ns))
         except OSError as exc:
-            if exc.errno not in _CORRUPT_SLOT_ERRNOS:
+            if not _is_skippable_slot_error(slot_path, exc):
+                for claimed_slot, claimed_mtime in claimed:
+                    release_claim(state_root, claimed_slot, claimed_mtime)
                 raise
             last_err = exc
     if not claimed and not any_usable and last_err is not None:
