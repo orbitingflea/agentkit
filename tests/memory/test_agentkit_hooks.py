@@ -146,7 +146,7 @@ def test_agentkit_lifecycle_freshness_replay_and_stop(
     assert call("PromptSubmit", prompt="Again") is None
 
     compact = _context(call("PostCompact"))
-    assert f"- {S1} [new 2026-12-13]: test | Synced retries v2." in compact
+    assert f"- {S1} [2026-12-13]: Synced retries v2.. Use jittered backoff." in compact
     assert L1 not in compact
 
     assert _stop(env.paths, session, agent=agent, cwd=str(env.ws)) is None
@@ -372,4 +372,4 @@ def test_cli_hook_agentkit_stdio_reads_host_toml(
         "session_id": "cli-s1",
     }
     reply = json.loads(run(json.dumps(event), "--no-spawn"))
-    assert f"- {S1} [new 2026-12-13]: test | Default host config." in reply["context"]
+    assert f"- {S1} [2026-12-13]: Default host config.. Works." in reply["context"]

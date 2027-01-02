@@ -1,5 +1,5 @@
 <!-- replay -->
-[agentkit-memory] Replayed catalog after compaction (session `${session}`; read via `${command}`):
+[agentkit-memory] Replayed memory notes after compaction (session `${session}`; read others via `${command}`):
 
 <!-- snapshot -->
   * ${id} [${date}; ${tag}]: ${line} (sources: ${sources})
@@ -8,7 +8,7 @@
 - [CONFLICT — verify both sources via `agentkit memory source show <id>` before acting]
 
 <!-- current -->
-    (current live ${id} [${date}]: ${summary})
+    (current live ${line})
 
 <!-- unavailable -->
   * ${id} [unavailable — verify via `agentkit memory source show ${id}`]

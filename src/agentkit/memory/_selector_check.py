@@ -17,7 +17,7 @@ from agentkit.memory._selector_format import (
     _pack_entries,
     available_input_tokens,
 )
-from agentkit.memory._selector_snapshot import SelectorSnapshot
+from agentkit.memory._selector_snapshot import SelectorSnapshot, format_note
 from agentkit.memory._session_state import SessionTask
 
 CHECK_KEY = "check"
@@ -89,17 +89,7 @@ def build_check_specs(
         )
     )
     entries = [
-        (
-            item.id,
-            render(
-                "memory/selector#note",
-                id=item.id,
-                date=item.as_of,
-                summary=item.summary,
-                body=item.body.strip(),
-            ),
-        )
-        for item in map(snapshot.items.__getitem__, ids)
+        (item.id, format_note(item)) for item in map(snapshot.items.__getitem__, ids)
     ]
     pages = _pack_entries(entries, remaining, require_id=True)
     if not pages:

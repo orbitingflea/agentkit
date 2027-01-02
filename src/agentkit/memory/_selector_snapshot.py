@@ -39,7 +39,7 @@ class SnapshotItem(_CatalogLineMixin):
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def format_item_line(item: SnapshotItem, *, prefix: str = BULLET) -> str:
+def format_item_line(item: SnapshotItem) -> str:
     """Render the catalog line of a pinned item."""
     return format_catalog_line(
         item.id,
@@ -47,7 +47,21 @@ def format_item_line(item: SnapshotItem, *, prefix: str = BULLET) -> str:
         item.keywords,
         item.summary,
         is_buffer=item.is_buffer,
+    )
+
+
+def format_note(item: SnapshotItem, *, prefix: str = BULLET) -> str:
+    """Render a pinned item with its full body, as the check and the session see it.
+
+    `MAX_BODY_CHARS` bounds the body of every item that loads.
+    """
+    return render(
+        "memory/selector#note",
         prefix=prefix,
+        id=item.id,
+        date=item.as_of,
+        summary=item.summary,
+        body=item.body.strip(),
     )
 
 
@@ -265,7 +279,7 @@ def format_conflict_group(
     group: ConflictGroupSpec,
     items: Mapping[str, SnapshotItem],
 ) -> str:
-    """Render the members of a conflict group with dates, summaries, sources, and R3 warnings."""
+    """Render the members of a conflict group with dates, bodies, sources, and R3 warnings."""
     lines = [render("memory/catalog#conflict")]
     recs_by_partner: dict[str, list[tuple[ConflictRecord, PartnerSnapshot]]] = {}
     for rec in group.records:
@@ -290,18 +304,13 @@ def format_conflict_group(
         live_item = items.get(mid)
         if live_item is not None and warnings:
             lines.append(
-                render(
-                    "memory/catalog#current",
-                    id=live_item.id,
-                    date=live_item.as_of,
-                    summary=live_item.summary,
-                )
+                render("memory/catalog#current", line=format_note(live_item, prefix=""))
             )
         elif live_item is not None:
             lines.append(
                 render(
                     "memory/catalog#nested",
-                    line=format_item_line(live_item, prefix=""),
+                    line=format_note(live_item, prefix=""),
                     sources=_compact_sources(live_item.sources),
                 )
             )

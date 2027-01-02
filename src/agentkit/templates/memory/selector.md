@@ -31,7 +31,7 @@ ${text}
 ${notes}
 
 <!-- note -->
-- ${id} [${date}]: ${summary}. ${body}
+${prefix}${id} [${date}]: ${summary}. ${body}
 
 <!-- first_request -->
 
@@ -89,10 +89,10 @@ New notes:
 - ${slug}: ${label}
 
 <!-- session -->
-[agentkit-memory] Relevant memory catalog (session `${session}`; read via `${command}`):
+[agentkit-memory] Relevant memory notes (session `${session}`; read others via `${command}`):
 
 <!-- additional -->
-[agentkit-memory] Additional memory items (read via `${command}`):
+[agentkit-memory] Additional memory notes (read others via `${command}`):
 
 <!-- separator -->
 ---

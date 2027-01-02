@@ -24,7 +24,7 @@ from agentkit.memory._selector_snapshot import (
     SelectorSnapshot,
     build_conflict_groups,
     format_conflict_group,
-    format_item_line,
+    format_note,
 )
 from agentkit.memory._session_state import format_read_cmd
 
@@ -113,7 +113,7 @@ def plan_replay(
             _RankedUnit(
                 canonical_id=tid,
                 grade=live_grade.get(tid, MIN_DELIVERY_GRADE),
-                rendered=format_item_line(it),
+                rendered=format_note(it),
                 item=it,
             )
         )

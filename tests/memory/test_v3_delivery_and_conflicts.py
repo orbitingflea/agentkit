@@ -61,10 +61,10 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
     synced, state = tmp_path / "synced", tmp_path / "state"
     s1, s2 = synced_id(1), synced_id(2)
     _, rev1 = _write_item(
-        synced, s1, summary="Old rule A", as_of="2026-11-01", sources=(SRC_A,)
+        synced, s1, body="Body A.", as_of="2026-11-01", sources=(SRC_A,)
     )
     _, rev2 = _write_item(
-        synced, s2, summary="New rule B", as_of="2026-12-13", sources=(SRC_B,)
+        synced, s2, body="Body B.", as_of="2026-12-13", sources=(SRC_B,)
     )
     write_channel(synced, "global", "Global", [], scan="always")
     write_channel(synced, "unopened-ops", "Ops", [s1], scan="matched")
@@ -95,6 +95,7 @@ def test_conflict_first_expansion_surfaces_unopened_partner_and_overrides_read(
     )
     assert "[CONFLICT" in plan1.chunks[0].text
     assert s1 in plan1.chunks[0].text and s2 in plan1.chunks[0].text
+    assert "Body A." in plan1.chunks[0].text and "Body B." in plan1.chunks[0].text
     assert SRC_A in plan1.chunks[0].text and SRC_B in plan1.chunks[0].text
     assert "agentkit memory source show" in plan1.chunks[0].text
     assert len(plan1.chunks[0].delivered_conflicts) == 1

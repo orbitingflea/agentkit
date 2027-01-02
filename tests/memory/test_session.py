@@ -268,20 +268,20 @@ def test_replay_session_clears_read_prunes_deleted_and_returns_live_catalog(
     state = tmp_path / "state"
     _write(synced, S1, "Synced v1.", "Body 1.")
     p_s2 = _write(synced, S2, "Will delete.", "Body 2.")
-    _write(local, L1, "Local v1.", "Local body 1.")
+    _write(local, L1, "Local v1", "Local body 1.")
 
     record_injected(state, "s-compact", [L1, S2, S1])
     for item_id in (L1, S2, S1):
         read_item(synced, local, item_id, session="s-compact", state_dir=state)
 
-    _write(synced, S1, "Synced v2.", "Body 1 updated.")
+    _write(synced, S1, "Synced v2", "Body 1 updated.")
     p_s2.unlink()
 
     plan = replay_session(synced, local, session="s-compact", state_dir=state)
     assert {m.id for m in plan.replayed_items} == {S1, L1}
     assert "--session s-compact" in plan.text
-    assert S1 in plan.text and "Synced v2." in plan.text
-    assert L1 in plan.text and "Local v1." in plan.text
+    assert f"- {S1} [2026-12-13]: Synced v2. Body 1 updated." in plan.text
+    assert f"- {L1} [2026-12-13]: Local v1. Local body 1." in plan.text
     assert S2 not in plan.text
 
     assert load_session_context("s-compact", state_dir=state).injected == (S1, L1)

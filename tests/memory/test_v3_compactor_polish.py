@@ -196,6 +196,34 @@ def test_zero_read_signals_gated_on_telemetry_span_and_item_age(
     assert id_old_read not in zero_lines[0]
     assert id_young_unread not in zero_lines[0]
 
+    # 4. A delivery shows the body, so it counts as a read, also without any read.
+    (state / "telemetry.jsonl").unlink()
+    (state / "selector.jsonl").write_text(
+        "".join(
+            json.dumps(
+                {
+                    "ts": _iso_days_ago(now, days_ago),
+                    "session": "s1",
+                    "status": "ok",
+                    "newly_injected": [item_id],
+                }
+            )
+            + "\n"
+            for days_ago, item_id in ((20, id_old_read), (1, id_old_unread))
+        ),
+        encoding="utf-8",
+    )
+    delivered = compute_channel_signals(
+        state,
+        snap.routing,
+        now=now,
+        item_created_epochs=dict.fromkeys(
+            (id_old_unread, id_old_read), now - 25 * 86400
+        ),
+    )["global"]
+    assert delivered.telemetry_span_days == 20
+    assert delivered.zero_read_ids == (id_old_read,)
+
 
 def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
     tmp_path: Path,

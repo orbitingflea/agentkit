@@ -20,7 +20,7 @@ from agentkit.memory._selector_snapshot import (
     _record_node_ids,
     build_conflict_groups,
     format_conflict_group,
-    format_item_line,
+    format_note,
 )
 
 DEFAULT_RESURFACE_AFTER_ROUNDS: int = 12
@@ -314,7 +314,7 @@ def plan_delivery(
             _RankedUnit(
                 canonical_id=snap_item.id,
                 grade=grade,
-                rendered=format_item_line(snap_item),
+                rendered=format_note(snap_item),
                 item=snap_item,
             )
         )

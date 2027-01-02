@@ -254,8 +254,7 @@ def _large_batch(tmp_path: Path, count: int) -> tuple[_Ctx, Any, list[str], Path
         _write_item(
             synced,
             item_id,
-            keywords=("kw-" + item_id + ", ") * 8 + "end",
-            summary="Summary text " + ("y" * 120),
+            body="Body text " + ("y" * 350),
         )
     ctx = _Ctx(
         events=(

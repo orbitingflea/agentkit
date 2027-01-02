@@ -30,7 +30,7 @@ sources:
     title: "Memory selector plugin"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2027-01-02T00:08:15+00:00
+  at: 2027-01-02T01:24:45+00:00
 status: stable
 ---
 
@@ -45,11 +45,11 @@ status: stable
 
 Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `recorded_at`, `sources`) above a Markdown body. Thin channel index files under `<pool>/v3/channels/<slug>.md` group items into `global` (`scan: always`) and domain channels (`scan: matched`); unfiled items surface immediately in the derived L0 buffer. The Python code uses only the Python 3.11+ standard library. The hooks, the write guard and the delivery of selected items also need `agentkit-hooks-runner`, transcript reads need `agentkit-session-reader`, and `agentkit memory serve` needs `agentkit-store-core`. Built-in runners (`claude`, `codex`, `agy`) import `agentkit.agent` lazily.
 
-- `agentkit.memory.helper_plugin` selects items in three rounds. Round 1 scans the L0 buffer and `global` and names up to four matched channels. Round 2 scans those channels. Round 3, the check, reads the bodies of all picked items next to the standing rules and the goal of the session, and gives each item a grade from 0 to 10 for how much worse the next step of the agent would turn out without it. Items of grade 4 or higher go to the session inbox as conflict-grouped catalog lines. A session often gets nothing. [An experiment](experiments/2026-12-31-memory-selector-precision.md) chose this design.
-- Worker agents fetch full bodies with `agentkit memory read`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only.
+- `agentkit.memory.helper_plugin` selects items in three rounds. Round 1 scans the L0 buffer and `global` and names up to four matched channels. Round 2 scans those channels. Round 3, the check, reads the bodies of all picked items next to the standing rules and the goal of the session, and gives each item a grade from 0 to 10 for how much worse the next step of the agent would turn out without it. Items of grade 4 or higher go to the session inbox with their summary and full body. An item in an open conflict comes with the other items of the conflict and the sources of each. A session often gets nothing. [An experiment](experiments/2026-12-31-memory-selector-precision.md) chose this design.
+- Worker agents look up other items with `agentkit memory list` and `agentkit memory read`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only. A delivered item needs no `read`.
 - `agentkit memory write` lets a working agent add one item to the L0 buffer. It finds each `--quote` in the transcript of the session, applies the evidence checks and the write-lint of the Extractor, and stores the item in the same form as an extracted one. `--revises <id>` opens a conflict with the corrected item. The next extraction of the session is told about the item.[^write]
 - `agentkit memory move <id> --to <page>` deletes an item once an existing doc page states its fact, so each fact lives in one place. With the three `--keep-*` options it keeps the item and replaces its text with what the page does not state. It writes through `publish()` and refuses items in an unresolved conflict.
-- `agentkit-memory-write-guard`, a part of `agentkit-hooks-runner`, blocks file-edit tools and plain shell writes under the configured `synced` and `local` pool roots on `PreTool`. It is a [mistake guard, not a security boundary](guardrails.md). `agentkit memory hook agentkit` reports stale or redirected reads on `PromptSubmit`, lists on `PostCompact` the items that the session read since the last compaction and the items that it has not received yet, and queues extraction nudges on `PromptSubmit` (lazy), `Stop`, and `PostCompact`.
+- `agentkit-memory-write-guard`, a part of `agentkit-hooks-runner`, blocks file-edit tools and plain shell writes under the configured `synced` and `local` pool roots on `PreTool`. It is a [mistake guard, not a security boundary](guardrails.md). `agentkit memory hook agentkit` reports stale or redirected reads on `PromptSubmit`, repeats on `PostCompact` the full bodies of the items that the session opened with `read` since the last compaction and of the items that it has not received yet, and queues extraction nudges on `PromptSubmit` (lazy), `Stop`, and `PostCompact`.
 - A tool-less Extractor appends source-grounded atomic items through a crash-safe write-ahead journal (`publish()`), with optional single-card soft write-lint. Built-in runners reuse the extraction session for corrections within one window, pass `prompt_caching=False` (setting `DISABLE_PROMPT_CACHING=1` on `claude` and a no-op on `codex` and `agy`) to avoid cache-write surcharges on one-shot windows, and start a fresh session for each new window.
 - An offline agentic Compactor runs with pool-isolated MCP tools (`list_channels`, `read_channel`, `read_item`, `verify_source`, `apply_operations`) to absorb the L0 buffer, deduplicate, verify contradictions against primary sources with unforgeable receipts, prune obsolete facts, and commit changes through transactional `publish()` via `agentkit memory compact` or `agentkit memory drain --all`.
 
@@ -197,7 +197,7 @@ The helper must have `stateless = true` and no other plugin; otherwise the plugi
 - `scheduled_turns = false` [skips retrieval](helper.md#work-and-recovery) in turns that a T3 Code scheduled task started. A person's message in the same thread gets memory as usual.
 - `request_launches.check` sets the model of the check. Without it, the check uses the model of `launch`.
 - `rules_files` lists the instruction files that the agent already follows, so that the check rejects items that repeat them. A relative path starts at the root of the repository of the session and must stay in it.
-- `min_grade` is the lowest grade that is delivered. A lower value delivers more items, and more of them are not useful.
+- `min_grade` is the lowest grade that is delivered. A lower value delivers more items, and more of them are not useful: in the experiment, grade 3 delivered 4.5 items per run with 48% useful, and grade 4 delivered 2.8 with 62%.
 
 ## Periodic drain and compaction
 
