@@ -94,7 +94,7 @@ agentkit sync project <folder>    # .claude/skills, and a CLAUDE.md beside each 
 agentkit check project <folder>   # the same, the project's hook rules, and the hook wiring of each home
 ```
 
-A project command without a folder works on the folder you run it in.
+A project command without a folder works on the folder you run it in. `agentkit doctor [--home <dir>] [--project <dir>] [--json]` checks config, binaries, homes, sync, hooks and subscriptions read-only.
 
 What `sync global` writes in each agent's config folder:
 
@@ -163,7 +163,7 @@ agentkit prune --older-than-days 90
 
 ## Windows
 
-`agentkit run`, `calls`, `show`, `prune`, `review`, `issue`, `sync` and `check` work on Windows. Every other command prints that it is not supported on Windows and exits with code `1`.
+`agentkit run`, `calls`, `show`, `prune`, `review`, `issue`, `sync`, `check` and `doctor` work on Windows. Every other command prints that it is not supported on Windows and exits with code `1`.
 
 - **Sandbox:** A `SandboxWorkspace` runs in a Microsoft MXC process container instead of `bwrap`. It needs Windows 11 and a desktop session. Install `@microsoft/mxc-sdk` 1.3 or later and set `MXC_BIN_DIR` to its `bin` folder.[^mxc] Without a working MXC, the run fails. For `codex` with active `AllowlistTools` MCP servers, `agentkit` runs an in-container loopback Streamable HTTP-to-stdio bridge (`_mcp_http_bridge.py`) so MCP servers communicate over standard anonymous pipes and container-local loopback instead of Codex's AppContainer-blocked stdio named pipes.[^sandbox-windows]
 - **Paths in the sandbox:** MXC cannot rename a folder. The agent sees each mount at its host path, not at a name such as `/code`.[^sandbox-windows]
