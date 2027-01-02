@@ -73,6 +73,7 @@ class SelectorRunState:
     ok_rows: list[dict[str, Any]] = field(default_factory=list)
     matched_channels: tuple[str, ...] = ()
     page_item_ids: dict[str, frozenset[str]] = field(default_factory=dict)
+    page_channel_slugs: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,6 +268,8 @@ def parse_wave_batch(
     results: Sequence[Any],
     page_item_ids: Mapping[str, frozenset[str]],
     common_log: Mapping[str, Any],
+    *,
+    page_channel_slugs: Mapping[str, frozenset[str]] | None = None,
 ) -> WaveParseResult:
     error_rows: list[dict[str, Any]] = []
     failed_keys: list[str] = []
@@ -305,13 +308,23 @@ def parse_wave_batch(
 
         head = batch_key.split("#", 1)[0]
         is_root = head == "root"
+        allowed_slugs = (
+            page_channel_slugs.get(batch_key)
+            if page_channel_slugs is not None
+            else None
+        )
         named: Sequence[str] | None
         scores: dict[str, int] | None = None
-        if is_root:
+        if is_root and (allowed_slugs is None or allowed_slugs):
             root = parse_root_reply(reply)
             named = root.picks if root is not None else None
             if root is not None:
-                root_noms.append(root.channels)
+                if allowed_slugs is None:
+                    root_noms.append(root.channels)
+                elif filtered := tuple(
+                    slug for slug in root.channels if slug in allowed_slugs
+                ):
+                    root_noms.append(filtered)
         elif head == CHECK_KEY:
             scores = parse_check_reply(reply)
             named = tuple(scores) if scores is not None else None

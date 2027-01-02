@@ -311,6 +311,7 @@ def requests(ctx: Any) -> Sequence[Any]:
             turn_context=turn_ctx,
             task=task,
             page_item_ids={s.key: s.item_ids for s in specs},
+            page_channel_slugs={s.key: s.channel_slugs for s in specs},
         ),
     )
     return tuple(map(_batch_request, specs))
@@ -396,7 +397,12 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
     common_log = make_common_log(
         session_id, last_ev, cwd=run.cwd, repo=run.repo, wave=run.wave_index
     )
-    parsed = parse_wave_batch(results, run.page_item_ids, common_log)
+    parsed = parse_wave_batch(
+        results,
+        run.page_item_ids,
+        common_log,
+        page_channel_slugs=run.page_channel_slugs,
+    )
     for err_row in parsed.error_rows:
         safe_log_selector(host_paths.state_dir, err_row)
 
@@ -446,6 +452,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
         if specs:
             run.wave_index += 1
             run.page_item_ids = {s.key: s.item_ids for s in specs}
+            run.page_channel_slugs = {s.key: s.channel_slugs for s in specs}
             cache_put(cache_key, run)
             return _MoreRequests(tuple(map(_batch_request, specs)))
 
