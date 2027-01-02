@@ -189,6 +189,13 @@ class OpState:
     def _batch_targets(self, iid: str) -> tuple[str, ...]:
         return resolve_redirect(iid, self._batch_redirects) or (iid,)
 
+    def _pair_exists_pre_op(self, pair: tuple[str, str]) -> bool:
+        return item_rel_path(pair[0]) in self.before_files and (
+            item_rel_path(pair[1]) in self.before_files
+            if pool_for_item_id(pair[1]) is self.pool
+            else pair[1] in self.synced_items
+        )
+
     def _count_resolved_origins(self, origins: set[tuple[str, str]]) -> None:
         remaining = {
             orig
@@ -327,7 +334,6 @@ class OpState:
         if action not in {"keep_a", "keep_b", "dismiss"}:
             raise ValidationError(f"resolve_conflict: invalid action {action!r}")
         pair = canonical_conflict_pair(id_x, id_y)
-        migrated: list[tuple[str, str]] = []
         if pair in self.conflicts:
             del self.conflicts[pair]
             origins = self._conflict_origins.pop(pair, set())
@@ -336,6 +342,8 @@ class OpState:
             if origins:
                 for orig in sorted(origins, key=_pair_key):
                     self.add_resolved(orig[0], orig[1])
+                if self._pair_exists_pre_op(pair):
+                    self.add_resolved(pair[0], pair[1])
             else:
                 self.add_resolved(pair[0], pair[1])
         else:
@@ -363,21 +371,26 @@ class OpState:
                     if not self._conflict_origins[cur]:
                         del self.conflicts[cur]
                         del self._conflict_origins[cur]
+                    if self._pair_exists_pre_op(cur):
+                        self.add_resolved(cur[0], cur[1])
                 self._count_resolved_origins(removed)
         winner = id_x if action == "keep_a" else (id_y if action == "keep_b" else "")
         loser = id_y if action == "keep_a" else (id_x if action == "keep_b" else "")
         if loser:
-            if (
-                len(migrated) == 1
-                and winner not in migrated[0]
-                and loser in migrated[0]
-            ):
-                winner = migrated[0][0] if migrated[0][1] == loser else migrated[0][1]
+            if not self._is_live_winner(winner) and winner in self._batch_redirects:
+                targets = self._batch_targets(winner)
+                if len(targets) == 1 and targets[0] != loser:
+                    winner = targets[0]
+                    remapped = canonical_conflict_pair(winner, loser)
+                    if self._pair_exists_pre_op(remapped):
+                        self.add_resolved(remapped[0], remapped[1])
             if pool_for_item_id(loser) is not self.pool:
                 raise ValidationError(
                     f"H5 {self.pool.value} compactor cannot delete {loser}"
                 )
-            if migrated and loser in self._batch_redirects:
+            if loser in self._batch_redirects and self._batch_targets(loser) != (
+                winner,
+            ):
                 raise ValidationError(
                     f"resolve_conflict: loser {loser} was redirected; "
                     "resolve the migrated conflict or use dismiss"

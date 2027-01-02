@@ -444,3 +444,100 @@ def test_merge_then_resolve_target_keep_or_remerge_and_count_resolutions(
     assert _raw_conflicts(synced, Pool.SYNCED) == ()
     assert not (synced / item_rel_path(id_b)).exists()
     assert replies[0]["conflicts_resolved"] == 2
+
+
+def test_merged_winner_h7_receipt_delete_order_and_new_conflict_redirected_loser(
+    tmp_path: Path,
+) -> None:
+    synced, _, code, cfg = _setup_pools(tmp_path)
+    state = cfg.paths.state_dir
+    id_a = _add_card(synced, Pool.SYNCED, state, code, "a")
+    id_b = _add_card(synced, Pool.SYNCED, state, code, "b", revises=(id_a,))
+    id_c = _add_card(synced, Pool.SYNCED, state, code, "c")
+    id_d = _add_card(synced, Pool.SYNCED, state, code, "d")
+    id_e = _add_card(synced, Pool.SYNCED, state, code, "e")
+    errors: list[str] = []
+
+    def runner(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            _verify(mcp, [id_a, id_b])
+            missing_c = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {
+                            "op": "merge",
+                            "source_ids": [id_a],
+                            "target_id": id_c,
+                            "summary": "Merged A into C",
+                            "body": "Body.",
+                        },
+                        {
+                            "op": "resolve_conflict",
+                            "id_a": id_c,
+                            "id_b": id_b,
+                            "action": "keep_a",
+                        },
+                    ]
+                },
+            )
+            assert missing_c.is_error
+            errors.append(missing_c.text)
+
+            _verify(mcp, [id_c, id_d, id_e])
+            new_contra_redir = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {
+                            "op": "merge",
+                            "source_ids": [id_d],
+                            "target_id": id_c,
+                            "summary": "Merged D into C",
+                            "body": "Body.",
+                        },
+                        {
+                            "op": "resolve_conflict",
+                            "id_a": id_d,
+                            "id_b": id_e,
+                            "action": "keep_b",
+                        },
+                    ]
+                },
+            )
+            assert new_contra_redir.is_error
+            errors.append(new_contra_redir.text)
+
+            ok = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {"op": "delete_item", "id": id_b, "reason": "obsolete"},
+                        {
+                            "op": "merge",
+                            "source_ids": [id_a],
+                            "target_id": id_c,
+                            "summary": "Merged A into C",
+                            "body": "Body.",
+                        },
+                        {
+                            "op": "resolve_conflict",
+                            "id_a": id_a,
+                            "id_b": id_b,
+                            "action": "keep_a",
+                        },
+                        {"op": "file", "id": id_c, "channels": ["global"]},
+                        {"op": "file", "id": id_d, "channels": ["global"]},
+                        {"op": "file", "id": id_e, "channels": ["global"]},
+                    ]
+                },
+            )
+            assert not ok.is_error, ok.text
+        return OrganizerResult(reply="Verified conflict resolution guards.")
+
+    _flush(synced, None, code, cfg, runner)
+    assert "H7 conflict gate blocked" in errors[0]
+    assert "was redirected" in errors[1]
+    assert _raw_conflicts(synced, Pool.SYNCED) == ()
+    assert (synced / item_rel_path(id_c)).exists()
+    assert not (synced / item_rel_path(id_b)).exists()
