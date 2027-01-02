@@ -22,9 +22,12 @@ def test_validate_alias_and_artifact_payload_rules() -> None:
     assert validate_alias("claude.v2:a/b/c") == "claude.v2:a/b/c"
     bad_cases = ("", "no-colon", ":ns", "t3:", "T3:up", "bad ns:k", "t3: lead")
     bad_cases += ("t3:trail ", "t3:a\x00b", "t3:a\nb", "t3:\ud800", f"t3:{'x' * 513}")
+    bad_cases += tuple(f"t3:a{chr(cp)}b" for cp in (*range(32), 127, 0xD800, 0xDFFF))
     for bad in bad_cases:
         with pytest.raises(StoreValidationError):
             validate_alias(bad)
+    for ok in ("t3:a b", "t3:a~b", "t3:a\x80b", "t3:\ud7ff", "t3:\ue000", "t3:café"):
+        assert validate_alias(ok) == ok
     payload = {
         "artifact_id": "a" * 32,
         "owner": "alice",

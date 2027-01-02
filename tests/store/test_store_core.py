@@ -124,6 +124,106 @@ def test_any_text_can_be_an_owner_or_a_content_type(tmp_path: Path) -> None:
         store.verify_artifact_owner(first.artifact_id, "alice")
 
 
+def test_store_core_line_encoding_matches_quote_across_edge_inputs() -> None:
+    from urllib.parse import quote
+
+    from agentkit._store_access._core import _fields, _line
+
+    samples = [
+        ("", "fixed", "provider:sess-1/2~3_4.5", "0123456789abcdef"),
+        ("text/plain\n", "trailing\n", "a\tb", "a%20b", "a b", "caf\u00e9", "a+b"),
+        ("owner\r\n", "%09", "https://example.com/x?y=1#z", "\u2603"),
+    ]
+    for fields in samples:
+        expected = ("\t".join(quote(f, safe="/:") for f in fields) + "\n").encode()
+        encoded = _line(fields)
+        assert encoded == expected
+        assert _fields(encoded) == list(fields)
+    with pytest.raises(UnicodeEncodeError):
+        _line(("ok", "bad\ud800surrogate"))
+
+
+def test_chunked_alias_lookups_preserve_order_conflicts_and_shared_sha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_connect = sqlite3.connect
+
+    def connect(*args, **options) -> sqlite3.Connection:
+        conn = real_connect(*args, **options)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 6)
+        return conn
+
+    monkeypatch.setattr("sqlite3.connect", connect)
+    store = LocalStore(tmp_path / "data")
+    shared_payload = b"shared-chunk-payload"
+    first = upsert_bytes(store, "alice", shared_payload, ["n:a1", "n:a2"])
+    second = upsert_bytes(store, "alice", shared_payload, ["n:b1", "n:b2"])
+    foreign = upsert_bytes(store, "bob", b"bob-payload", ["n:f1"])
+    misses = [f"n:miss{i}" for i in range(7)]
+
+    assert (
+        store.find_artifact_by_aliases([*misses[:4], "n:b1", "n:a1", "n:miss7"])
+        == second
+    )
+    assert store.find_artifact_by_aliases([*misses, "n:a2", "n:b1"]) == first
+    assert store.find_artifact_by_aliases(misses) is None
+
+    with pytest.raises(AliasConflictError):
+        upsert_bytes(
+            store,
+            "alice",
+            b"conflict",
+            [*misses[:5], "n:a1", "n:miss7", "n:b1"],
+        )
+    with pytest.raises(ArtifactOwnershipError, match="n:f1"):
+        upsert_bytes(
+            store,
+            "alice",
+            b"foreign",
+            [*misses[:5], "n:a1"],
+            move_aliases=["n:miss7", "n:f1"],
+        )
+
+    with store._connect() as conn:
+        decision = store._decide(
+            conn,
+            ("write", "0" * 64, "0"),
+            "alice",
+            ("named",),
+            iter(
+                [
+                    ("fixed", "n:miss0"),
+                    ("fixed", "n:miss1"),
+                    ("fixed", "n:miss2"),
+                    ("fixed", "n:miss3"),
+                    ("fixed", "n:miss4"),
+                    ("fixed", "n:a1"),
+                    ("fixed", "n:a1"),
+                    ("fixed", "n:miss5"),
+                    ("fixed", "n:a2"),
+                ]
+            ),
+        )
+    assert decision == ["replace", first.artifact_id]
+
+    updated = upsert_bytes(
+        store,
+        "alice",
+        b"replaced-first",
+        ["n:a1", "n:a2", *misses[:6]],
+    )
+    assert updated.artifact_id == first.artifact_id
+    assert store.blob_path(shared_payload_sha := first.sha256).exists()
+    upsert_bytes(
+        store,
+        "alice",
+        b"replaced-second",
+        ["n:b1", "n:b2", *(f"n:other{i}" for i in range(6))],
+    )
+    assert not store.blob_path(shared_payload_sha).exists()
+    assert store.get_artifact(foreign.artifact_id) == foreign
+
+
 def test_commit_interrupt_keeps_committed_blob_and_cleans_uncommitted_blob(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

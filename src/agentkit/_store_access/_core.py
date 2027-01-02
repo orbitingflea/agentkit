@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable, Iterable, Sequence
@@ -13,6 +14,7 @@ from urllib.parse import quote, unquote
 from agentkit._store_access._types import StoreError
 
 PROGRAM = "agentkit-store-core"
+_SAFE_WIRE_RE = re.compile(r"^[A-Za-z0-9_./:~-]*\Z")
 
 
 def _program() -> str:
@@ -23,7 +25,13 @@ def _program() -> str:
 
 
 def _line(fields: Sequence[str]) -> bytes:
-    return ("\t".join(quote(field, safe="/:") for field in fields) + "\n").encode()
+    is_safe = _SAFE_WIRE_RE.match
+    return (
+        "\t".join(
+            [field if is_safe(field) else quote(field, safe="/:") for field in fields]
+        )
+        + "\n"
+    ).encode()
 
 
 def _fields(line: bytes) -> list[str]:
