@@ -66,9 +66,10 @@ def state_with_unsent(state_dir: Path, session: str) -> _SessionState:
     return with_unsent(_load_session_state(_session_path(state_dir, session)))
 
 
-def _log_delivery(
+def log_delivery(
     state_dir: Path, log: Mapping[str, Any], item_ids: Sequence[str]
 ) -> None:
+    """Append one confirmed delivery row to the selector log."""
     row = {
         **log,
         "ts": datetime.datetime.now(datetime.UTC).isoformat(),
@@ -89,7 +90,7 @@ def settle_posts(
     for post in list(posts):
         state.apply_post(post, delivery.round)
         delivery.posts.remove(post)
-        _log_delivery(state_dir, delivery.log, [item["id"] for item in post.items])
+        log_delivery(state_dir, delivery.log, [item["id"] for item in post.items])
     if not delivery.posts:
         state.round = delivery.round
 
@@ -99,18 +100,25 @@ def settle_replayed_posts(
     state_dir: Path,
     posts: Sequence[PendingPost],
     replayed_ids: Collection[str],
-) -> None:
+) -> set[str]:
     """Clear unsent `posts` absorbed by a replay and log only the items it showed."""
     delivery = state.delivery
     if delivery is None:
-        return
+        return set()
+    logged: set[str] = set()
+    has_session = isinstance(delivery.log.get("session"), str) and bool(
+        delivery.log.get("session")
+    )
     for post in list(posts):
         delivery.posts.remove(post)
         shown = [item["id"] for item in post.items if item["id"] in replayed_ids]
         if shown or not post.items:
-            _log_delivery(state_dir, delivery.log, shown)
+            log_delivery(state_dir, delivery.log, shown)
+            if has_session:
+                logged.update(shown)
     if not delivery.posts:
         state.round = delivery.round
+    return logged
 
 
 def confirm_posts(state_dir: Path, session: str, receipts: Collection[str]) -> None:

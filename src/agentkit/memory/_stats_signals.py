@@ -148,13 +148,16 @@ def _scan_selector_deliveries(
     state_dir: Path,
     read_rows: Sequence[tuple[str, str, float]],
     *,
-    used_since_floor: float | None = None,
+    used_since: float | None = None,
     used_out: set[str] | None = None,
 ) -> dict[tuple[str, str], float]:
     remaining, sid_counts, wanted_sids = _build_remaining_reads(read_rows)
-    collect_used = used_since_floor is not None and used_out is not None
+    collect_used = used_since is not None and used_out is not None
     if not remaining and not collect_used:
         return {}
+    used_floor = (
+        used_since - _REVERSE_CUTOFF_SLACK_S if used_since is not None else None
+    )
     delivered: dict[tuple[str, str], float] = {}
 
     def _raw_filter(raw: bytes) -> bool:
@@ -164,10 +167,14 @@ def _scan_selector_deliveries(
 
     for ts, sid, item_ids in _logged_deliveries(state_dir, raw_filter=_raw_filter):
         if collect_used:
-            assert used_since_floor is not None and used_out is not None
-            if ts < used_since_floor:
+            assert (
+                used_since is not None
+                and used_floor is not None
+                and used_out is not None
+            )
+            if ts < used_floor:
                 collect_used = False
-            else:
+            elif ts >= used_since:
                 used_out.update(item_ids)
         if remaining:
             for iid in item_ids:
@@ -329,9 +336,7 @@ def compute_channel_signals(
         delivered_ts = _scan_selector_deliveries(
             state_dir,
             session_reads,
-            used_since_floor=cutoff - _REVERSE_CUTOFF_SLACK_S
-            if zero_read_ready and has_targets
-            else None,
+            used_since=cutoff if zero_read_ready and has_targets else None,
             used_out=used if zero_read_ready and has_targets else None,
         )
         for sid, iid, ts in session_reads:
