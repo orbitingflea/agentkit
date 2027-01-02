@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
+from agentkit.chat._lifecycle import Lifecycle
 from agentkit.chat._meeting_attendee import ListenAddress
 from agentkit.chat._meeting_zoom_oauth import ZoomOAuthCallbacks
 from agentkit.chat._rpc import UnixRpcServer
@@ -80,34 +81,35 @@ class MeetingReceiverServer:
         self._zoom_oauth = zoom_oauth
         self._tick_interval = tick_interval
         self._stop = threading.Event()
-        self._close_lock = threading.Lock()
-        self._active_cond = threading.Condition()
-        self._active_callbacks = 0
-        with contextlib.ExitStack() as stack:
-            if zoom_oauth is not None:
-                stack.callback(zoom_oauth.close)
-            stack.callback(self._wait_active_callbacks)
-            stack.callback(self._set_stop)
-            webhook = HTTPServer(
-                (webhook_listen.host, webhook_listen.port), self._make_http_handler()
-            )
-            stack.callback(webhook.server_close)
-            self.webhook_port = webhook.server_address[1]
-            self._start(stack, "webhook", webhook.serve_forever, webhook.shutdown)
+        self._life = Lifecycle(threading.Condition(), "meeting receiver")
+        try:
+            with contextlib.ExitStack() as stack:
+                if zoom_oauth is not None:
+                    stack.callback(zoom_oauth.close)
+                webhook = HTTPServer(
+                    (webhook_listen.host, webhook_listen.port),
+                    self._make_http_handler(),
+                )
+                stack.callback(webhook.server_close)
+                self.webhook_port = webhook.server_address[1]
+                self._start(stack, "webhook", webhook.serve_forever, webhook.shutdown)
 
-            audio = self._listen_for_audio(websocket_listen)
-            self.websocket_port = audio.socket.getsockname()[1]
-            self._start(stack, "ws", audio.serve_forever, audio.shutdown)
-            self._start(stack, "tick", self._tick_loop, self._stop.set)
-            control = UnixRpcServer(
-                control_socket_path,
-                on_control,
-                fixed_path=True,
-                thread_name="agentkit-meeting-control",
-                closed_error="meeting control socket is closed",
-            )
-            stack.callback(control.close)
-            self._running = stack.pop_all()
+                audio = self._listen_for_audio(websocket_listen)
+                self.websocket_port = audio.socket.getsockname()[1]
+                self._start(stack, "ws", audio.serve_forever, audio.shutdown)
+                self._start(stack, "tick", self._tick_loop, self._stop.set)
+                control = UnixRpcServer(
+                    control_socket_path,
+                    on_control,
+                    fixed_path=True,
+                    thread_name="agentkit-meeting-control",
+                    closed_error="meeting control socket is closed",
+                )
+                stack.callback(control.close)
+                self._running = stack.pop_all()
+        except BaseException:
+            self._life.close(on_mark=self._stop.set)
+            raise
 
     @staticmethod
     def _start(
@@ -129,33 +131,20 @@ class MeetingReceiverServer:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def _set_stop(self) -> None:
-        with self._active_cond:
-            self._stop.set()
-
     def close(self) -> None:
         """Stop all listeners and wait for worker threads to exit."""
-        self._set_stop()
-        with self._close_lock:
-            self._running.close()
-
-    def _wait_active_callbacks(self) -> None:
-        with self._active_cond:
-            while self._active_callbacks > 0:
-                self._active_cond.wait()
+        self._life.close(on_mark=self._stop.set, after_mark=self._running.close)
 
     def _run_callback(self, fn: Callable[[], None]) -> bool:
-        with self._active_cond:
-            if self._stop.is_set():
-                return False
-            self._active_callbacks += 1
+        ctx = self._life.enter()
+        try:
+            ctx.__enter__()
+        except RuntimeError:
+            return False
         try:
             fn()
         finally:
-            with self._active_cond:
-                self._active_callbacks -= 1
-                if self._active_callbacks == 0:
-                    self._active_cond.notify_all()
+            ctx.__exit__(None, None, None)
         return True
 
     def _tick_loop(self) -> None:

@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from functools import partial
 from typing import Any
 
+from agentkit.chat._types import AttachmentRejected
 from agentkit.chat._voice_connector import CallChat, ingest_clip
 from agentkit.chat._voice_segmenter import AudioClip, MultiSpeakerSegmenter
 
@@ -18,7 +19,6 @@ __all__ = ["MeetingCall"]
 logger = logging.getLogger("agentkit.chat.meeting")
 _MAX_PENDING_CLIPS = 32
 _MAX_TICK_CLIPS = 4
-_MAX_CLIP_RETRIES = 2
 StoreFn = Callable[..., Any]
 
 
@@ -36,9 +36,10 @@ class MeetingCall:
         self.chat = chat
         self._cond = threading.Condition(threading.Lock())
         self._store_lock = threading.Lock()
-        self._pending_clips: deque[tuple[AudioClip, int]] = deque()
+        self._pending_clips: deque[AudioClip] = deque()
         self._closing = False
         self._closed = False
+        self._close_succeeded = False
 
     @property
     def is_open(self) -> bool:
@@ -59,7 +60,7 @@ class MeetingCall:
             while len(self._pending_clips) >= _MAX_PENDING_CLIPS:
                 self._pending_clips.popleft()
                 dropped += 1
-            self._pending_clips.append((clip, 0))
+            self._pending_clips.append(clip)
         if dropped:
             logger.warning(
                 "Dropped %d queued audio clip(s) for meeting %s: encoding fell behind",
@@ -123,14 +124,13 @@ class MeetingCall:
         store: StoreFn,
         on_close: Callable[[], object],
         *,
-        is_closed: Callable[[], bool],
         failed: bool,
         detail: str,
     ) -> bool:
         with self._cond:
             self._wait_closing()
             if self._closed:
-                return False
+                return self._close_succeeded
             self.enqueue(self.segmenter.flush_all())
             self._closing = True
         level = logging.WARNING if failed else logging.INFO
@@ -147,22 +147,14 @@ class MeetingCall:
                 close_attempted = True
                 on_close()
                 with self._cond:
+                    self._close_succeeded = True
                     self._closed = True
             return True
         finally:
-            if close_attempted and not self._closed:
-                try:
-                    if is_closed():
-                        with self._cond:
-                            self._closed = True
-                except Exception:
-                    logger.warning(
-                        "Could not verify closed state for meeting %s",
-                        self.bot_id,
-                        exc_info=True,
-                    )
             with self._cond:
-                if not self._closed:
+                if close_attempted:
+                    self._closed = True
+                elif not self._closed:
                     self._closing = False
                 self._cond.notify_all()
 
@@ -193,7 +185,7 @@ class MeetingCall:
                     if budget <= 0:
                         return drained
                     budget -= 1
-                clip, failures = self._pending_clips.popleft()
+                clip = self._pending_clips.popleft()
             try:
                 ingest_clip(
                     partial(
@@ -202,17 +194,15 @@ class MeetingCall:
                     ),
                     clip,
                 )
+            except AttachmentRejected:
+                logger.warning(
+                    "Dropped rejected audio clip for meeting %s",
+                    self.bot_id,
+                    exc_info=True,
+                )
             except Exception:
-                if failures < _MAX_CLIP_RETRIES:
-                    with self._cond:
-                        while len(self._pending_clips) >= _MAX_PENDING_CLIPS:
-                            self._pending_clips.popleft()
-                        self._pending_clips.appendleft((clip, failures + 1))
-                else:
-                    logger.warning(
-                        "Dropped audio clip for meeting %s after %d failed attempts",
-                        self.bot_id,
-                        failures + 1,
-                    )
+                with self._cond:
+                    if len(self._pending_clips) < _MAX_PENDING_CLIPS:
+                        self._pending_clips.appendleft(clip)
                 raise
             drained += 1

@@ -21,6 +21,7 @@ from agentkit.chat._core import Core
 from agentkit.chat._meeting_attendee import AttendeeClient
 from agentkit.chat._router import Router
 from agentkit.chat._runtime_port import Attachment
+from agentkit.chat._types import AttachmentRejected
 from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
 from agentkit.chat.meeting import MeetingAdapter
 from agentkit.chat.testing import MockRuntime
@@ -239,7 +240,7 @@ def test_close_retry_succeeds_after_store_or_close_error(
         assert adapter.join_meeting(URL, session_id=sid)["bot_id"] == "bot_2"
 
 
-def test_failing_clip_does_not_starve_other_meetings_and_wake_retry_deduplicates(
+def test_rejected_attachment_and_wake_error_do_not_starve_or_lose_clips(
     tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(subprocess, "run", fake_ffmpeg_m4a)
@@ -255,39 +256,30 @@ def test_failing_clip_does_not_starve_other_meetings_and_wake_retry_deduplicates
         adapter.handle_audio_frame(speech("p_bob", "bot_2"))
 
         real_ingest = router.ingest_message
-        real_wake = router.wake
         wake_calls = 0
 
-        def ingest_with_bad_alice(
+        def ingest_with_rejected_alice(
             project: str, key: str, text: str, *args: Any, **kwargs: Any
         ) -> Any:
             if key == "bot_1" and "p_alice" in text:
-                raise ValueError("attachment too large")
+                raise AttachmentRejected("attachment too large")
             return real_ingest(project, key, text, *args, **kwargs)
 
-        def flaky_wake(*args: Any, **kwargs: Any) -> None:
+        def fail_wake(*args: Any, **kwargs: Any) -> None:
             nonlocal wake_calls
             wake_calls += 1
-            if wake_calls == 1:
-                raise OSError("temporary wake failure")
-            real_wake(*args, **kwargs)
+            raise OSError("temporary wake failure")
 
-        monkeypatch.setattr(router, "ingest_message", ingest_with_bad_alice)
-        monkeypatch.setattr(router, "wake", flaky_wake)
-        adapter.tick(now=time.monotonic() + 10.0)
-        adapter.tick(now=time.monotonic() + 20.0)
-
-        assert wake_calls == 2
-        assert sum("[voice]" in text for text in texts(core, "bot_2")) == 1
-        with pytest.raises(ValueError, match="attachment too large"):
-            adapter.handle_webhook(ended("bot_1"))
-        bot1 = core.find_thread_by_key("meeting", "bot_1")
-        assert bot1 is not None and bot1.status == "open"
-
+        monkeypatch.setattr(router, "ingest_message", ingest_with_rejected_alice)
+        monkeypatch.setattr(router, "wake", fail_wake)
         adapter.handle_webhook(ended("bot_1"))
+        adapter.tick(now=time.monotonic() + 10.0)
+
         bot1 = core.find_thread_by_key("meeting", "bot_1")
         assert bot1 is not None and bot1.status == "done"
         assert sum("p_carol" in text for text in texts(core, "bot_1")) == 1
+        assert wake_calls == 2
+        assert sum("[voice]" in text for text in texts(core, "bot_2")) == 1
 
 
 def test_close_error_after_store_marks_done_prevents_reopening(
