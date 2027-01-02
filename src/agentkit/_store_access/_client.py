@@ -26,6 +26,7 @@ from agentkit._store_access._tokens import (
 from agentkit._store_access._types import (
     ENCODED_UPLOAD_PREFIX,
     ENCODED_UPLOADS_HEADER,
+    MAX_QUERY_ALIASES,
     Artifact,
     ClientConfig,
     StoreError,
@@ -35,6 +36,8 @@ from agentkit._store_access._types import (
 _CHUNK_SIZE = 64 * 1024
 _GZIP_LEVEL = 6
 _TIMEOUT = 60.0
+_MAX_QUERY_ALIASES = MAX_QUERY_ALIASES
+_MAX_ALIAS_QUERY_BYTES = 4096
 _EARLY_CLOSE_ERRORS = (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError)
 
 
@@ -84,15 +87,36 @@ class _ExactReader:
         return chunk
 
 
-def _pack(source: IO[bytes], packed: IO[bytes]) -> None:
+class _PrefixedReader:
+    def __init__(self, prefix: bytes, body: _ExactReader) -> None:
+        self._prefix = memoryview(prefix)
+        self._offset = 0
+        self._body = body
+
+    def read(self, size: int = -1) -> bytes:
+        if self._offset < len(self._prefix):
+            end = (
+                len(self._prefix)
+                if size < 0
+                else min(len(self._prefix), self._offset + size)
+            )
+            chunk = bytes(self._prefix[self._offset : end])
+            self._offset = end
+            return chunk
+        return self._body.read(size)
+
+
+def _pack(source: IO[bytes], packed: IO[bytes], *, prefix: bytes = b"") -> None:
     with gzip.open(packed, "wb", compresslevel=_GZIP_LEVEL) as packer:
+        if prefix:
+            packer.write(prefix)
         shutil.copyfileobj(source, packer, _CHUNK_SIZE)
     packed.seek(0)
 
 
 @contextmanager
 def _open_upload_source(
-    source: bytes | Path | BinaryIO,
+    source: bytes | Path | IO[bytes],
 ) -> Generator[IO[bytes]]:
     if isinstance(source, bytes):
         yield io.BytesIO(source)
@@ -134,6 +158,20 @@ def _alias_query(
     if if_content_type is not None:
         params.append(("if_content_type", if_content_type))
     return "?" + urllib.parse.urlencode(params)
+
+
+def _alias_metadata_line(
+    aliases: Sequence[str],
+    *,
+    move_aliases: Sequence[str] = (),
+    if_content_type: str | None = None,
+) -> bytes:
+    meta: dict[str, object] = {"aliases": list(aliases)}
+    if move_aliases:
+        meta["move_aliases"] = list(move_aliases)
+    if if_content_type is not None:
+        meta["if_content_type"] = if_content_type
+    return json.dumps(meta, separators=(",", ":")).encode("utf-8") + b"\n"
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -211,7 +249,7 @@ class StoreClient:
         method: str,
         path: str,
         *,
-        body: bytes | IO[bytes] | _ExactReader | None = None,
+        body: bytes | IO[bytes] | _ExactReader | _PrefixedReader | None = None,
         size: int | None = None,
         content_type: str | None = None,
         content_encoding: str | None = None,
@@ -274,16 +312,59 @@ class StoreClient:
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             raise StoreError(f"store request failed: {exc}") from exc
 
-    def _upload_delta(
-        self, path: str, source: IO[bytes], content_type: str
-    ) -> Artifact | None:
-        """Send only the changes, or return None if the server needs the whole content."""
-        encoded_path = _encoded_path(path)
+    def _fetch_signature(
+        self, encoded_path: str, *, signature_aliases: Sequence[str] | None = None
+    ) -> bytes | None:
+        if signature_aliases is not None:
+            body = json.dumps(
+                {"aliases": list(signature_aliases)}, separators=(",", ":")
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"{self.url}{encoded_path}/signature",
+                data=body,
+                headers=self._auth_headers(
+                    {
+                        "Content-Type": "application/json",
+                        "Content-Length": str(len(body)),
+                    }
+                ),
+                method="POST",
+            )
+            try:
+                with self._opener.open(req, timeout=_TIMEOUT) as resp:
+                    return bytes(resp.read())
+            except urllib.error.HTTPError:
+                return None
+            except (
+                urllib.error.URLError,
+                http.client.HTTPException,
+                OSError,
+                ValueError,
+            ) as exc:
+                raise StoreError(f"store download failed: {exc}") from exc
         parts = urllib.parse.urlsplit(encoded_path)
         signature_path = parts._replace(path=f"{parts.path}/signature").geturl()
         try:
-            signature = self._download_with_content_type(signature_path)[0]
+            return self._download_with_content_type(signature_path)[0]
         except StoreHttpError:
+            return None
+
+    def _upload_delta(
+        self,
+        method: str,
+        path: str,
+        source: IO[bytes],
+        content_type: str,
+        *,
+        prefix: bytes = b"",
+        signature_aliases: Sequence[str] | None = None,
+    ) -> Artifact | None:
+        """Send only the changes, or return None if the server needs the whole content."""
+        encoded_path = _encoded_path(path)
+        signature = self._fetch_signature(
+            encoded_path, signature_aliases=signature_aliases
+        )
+        if signature is None:
             return None
         with tempfile.TemporaryFile() as delta, tempfile.TemporaryFile() as packed:
             try:
@@ -291,10 +372,10 @@ class StoreClient:
             except (OSError, StoreError):
                 return None
             delta.seek(0)
-            _pack(delta, packed)
+            _pack(delta, packed, prefix=prefix)
             try:
                 payload = self._request(
-                    "PUT",
+                    method,
                     encoded_path,
                     body=packed,
                     size=os.fstat(packed.fileno()).st_size,
@@ -312,23 +393,34 @@ class StoreClient:
         self,
         method: str,
         path: str,
-        source: bytes | Path | BinaryIO,
+        source: bytes | Path | IO[bytes],
         content_type: str,
+        *,
+        prefix: bytes = b"",
+        signature_aliases: Sequence[str] | None = None,
     ) -> Artifact:
         with _open_upload_source(source) as body:
             start = body.tell()
-            if method == "PUT" and can_delta():
-                artifact = self._upload_delta(path, body, content_type)
+            if (method == "PUT" or signature_aliases is not None) and can_delta():
+                artifact = self._upload_delta(
+                    method,
+                    path,
+                    body,
+                    content_type,
+                    prefix=prefix,
+                    signature_aliases=signature_aliases,
+                )
                 if artifact is not None:
                     return artifact
                 body.seek(start)
             raw_size = body.seek(0, os.SEEK_END) - start
             body.seek(start)
+            total_size = len(prefix) + raw_size
             if self._accepts_encoded_uploads():
                 with tempfile.TemporaryFile() as packed:
-                    _pack(body, packed)
+                    _pack(body, packed, prefix=prefix)
                     packed_size = os.fstat(packed.fileno()).st_size
-                    if packed_size < raw_size:
+                    if packed_size < total_size:
                         try:
                             payload = self._request(
                                 method,
@@ -343,14 +435,53 @@ class StoreClient:
                             if exc.status != 404:
                                 raise
                 body.seek(start)
+            exact = _ExactReader(body, raw_size)
             payload = self._request(
                 method,
                 path,
-                body=_ExactReader(body, raw_size),
-                size=raw_size,
+                body=_PrefixedReader(prefix, exact) if prefix else exact,
+                size=total_size,
                 content_type=content_type,
             )
             return Artifact.from_dict(payload)
+
+    def _upsert_by_aliases(
+        self,
+        aliases: Sequence[str],
+        source: bytes | Path | BinaryIO,
+        *,
+        content_type: str,
+        if_content_type: str | None = None,
+        move_aliases: Sequence[str] = (),
+    ) -> Artifact:
+        query = _alias_query(
+            aliases, move_aliases=move_aliases, if_content_type=if_content_type
+        )
+        total_aliases = len(aliases) + len(move_aliases)
+        if aliases and (
+            total_aliases > _MAX_QUERY_ALIASES or len(query) > _MAX_ALIAS_QUERY_BYTES
+        ):
+            with _open_upload_source(source) as body:
+                start = body.tell()
+                try:
+                    return self._upload(
+                        "POST",
+                        "/v1/aliases",
+                        body,
+                        content_type,
+                        prefix=_alias_metadata_line(
+                            aliases,
+                            move_aliases=move_aliases,
+                            if_content_type=if_content_type,
+                        ),
+                        signature_aliases=aliases,
+                    )
+                except StoreHttpError as exc:
+                    if exc.status != 404 or total_aliases > _MAX_QUERY_ALIASES:
+                        raise
+                body.seek(start)
+                return self._upload("PUT", f"/v1/aliases{query}", body, content_type)
+        return self._upload("PUT", f"/v1/aliases{query}", source, content_type)
 
     def upload_file(
         self,
@@ -380,11 +511,11 @@ class StoreClient:
         move_aliases: Sequence[str] = (),
     ) -> Artifact:
         """Upsert by fixed aliases and transfer any requested owned aliases."""
-        return self._upload(
-            "PUT",
-            f"/v1/aliases{_alias_query(aliases, move_aliases=move_aliases)}",
+        return self._upsert_by_aliases(
+            aliases,
             data,
-            content_type,
+            content_type=content_type,
+            move_aliases=move_aliases,
         )
 
     def upsert_file_by_aliases(
@@ -397,14 +528,12 @@ class StoreClient:
         move_aliases: Sequence[str] = (),
     ) -> Artifact:
         """Stream to the fixed target and transfer owned aliases on success."""
-        query = _alias_query(
-            aliases, move_aliases=move_aliases, if_content_type=if_content_type
-        )
-        return self._upload(
-            "PUT",
-            f"/v1/aliases{query}",
+        return self._upsert_by_aliases(
+            aliases,
             path,
-            content_type,
+            content_type=content_type,
+            if_content_type=if_content_type,
+            move_aliases=move_aliases,
         )
 
     def bind_aliases(self, artifact_id: str, aliases: Sequence[str]) -> Artifact:

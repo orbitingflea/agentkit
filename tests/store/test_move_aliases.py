@@ -80,11 +80,13 @@ def test_failed_transfer_does_not_modify_any_record(
     other = bob.upsert_bytes_by_aliases(["doc:x", "label:other"], b"other")
     path = tmp_path / "update"
     path.write_bytes(b"changed")
+    from agentkit._store_access._types import _MAX_ALIASES_PER_CALL
+
     for aliases, moves, status in (
         ([], ["label:one"], 400),
         (["doc:b"], ["doc:b"], 400),
         (["doc:b"], ["invalid"], 400),
-        (["doc:b"], ["label:one"] * 1024, 400),
+        (["doc:b"], ["label:one"] * _MAX_ALIASES_PER_CALL, 400),
         (["doc:b", "doc:a"], ["label:one"], 409),
         (["doc:b"], ["label:one", "label:other"], 403),
         (["doc:x"], ["label:one"], 403),

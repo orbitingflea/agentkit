@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import gzip
+import io
+import json
 import os
 import re
 import shutil
@@ -18,6 +20,7 @@ from agentkit._store_access._http import TokenHTTPServer, TokenRequestHandler
 from agentkit._store_access._types import (
     ENCODED_UPLOAD_PREFIX,
     ENCODED_UPLOADS_HEADER,
+    MAX_QUERY_ALIASES,
     AliasConflictError,
     Artifact,
     ArtifactNotFoundError,
@@ -35,7 +38,7 @@ _ARTIFACTS_PREFIX = "/v1/artifacts/"
 _ALIASES_SUFFIX = "/aliases"
 _SIGNATURE_SUFFIX = "/signature"
 _CHUNK_SIZE = 64 * 1024
-_MAX_ALIAS_BODY_BYTES = 256 * 1024
+_MAX_ALIAS_BODY_BYTES = 4 * 1024 * 1024
 DEFAULT_MAX_BYTES = 100 * 1024 * 1024
 
 
@@ -66,9 +69,46 @@ def _parse_alias_query(
     raw_aliases = params.get("alias", [])
     if not raw_aliases:
         raise StoreHttpError(400, "alias query parameter is required")
+    raw_moves = params.get("move_alias", [])
+    if len(raw_aliases) + len(raw_moves) > MAX_QUERY_ALIASES:
+        raise StoreHttpError(400, f"too many aliases: maximum is {MAX_QUERY_ALIASES}")
     aliases = tuple(validate_alias(raw) for raw in raw_aliases)
-    moves = tuple(validate_alias(raw) for raw in params.get("move_alias", []))
+    moves = tuple(validate_alias(raw) for raw in raw_moves)
     return aliases, moves, _validate_content_type(expected[0]) if expected else None
+
+
+def _parse_alias_metadata(
+    raw: bytes,
+) -> tuple[tuple[str, ...], tuple[str, ...], str | None]:
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise StoreHttpError(400, "invalid JSON alias metadata") from exc
+    if not isinstance(payload, dict):
+        raise StoreHttpError(400, "JSON object alias metadata is required")
+    if set(payload) - {"aliases", "move_aliases", "if_content_type"}:
+        raise StoreHttpError(400, "unsupported alias metadata field")
+    raw_aliases = payload.get("aliases")
+    if (
+        not isinstance(raw_aliases, list)
+        or not raw_aliases
+        or not all(isinstance(item, str) for item in raw_aliases)
+    ):
+        raise StoreHttpError(400, "aliases must be a non-empty list of strings")
+    raw_moves = payload.get("move_aliases", [])
+    if not isinstance(raw_moves, list) or not all(
+        isinstance(item, str) for item in raw_moves
+    ):
+        raise StoreHttpError(400, "move_aliases must be a list of strings")
+    raw_expected = payload.get("if_content_type")
+    if raw_expected is not None and not isinstance(raw_expected, str):
+        raise StoreHttpError(400, "if_content_type must be a string")
+    aliases = tuple(validate_alias(raw) for raw in raw_aliases)
+    moves = tuple(validate_alias(raw) for raw in raw_moves)
+    expected = (
+        _validate_content_type(raw_expected) if raw_expected is not None else None
+    )
+    return aliases, moves, expected
 
 
 def _parse_single_alias_query(query: str) -> str:
@@ -144,7 +184,10 @@ class StoreRequestHandler(TokenRequestHandler):
         upload_path = _canonical_upload_path(path)
         accepts_gzip = (
             (self.command == "GET" and path == "/healthz")
-            or (self.command == "POST" and upload_path == "/v1/artifacts")
+            or (
+                self.command == "POST"
+                and upload_path in ("/v1/artifacts", "/v1/aliases")
+            )
             or (
                 self.command == "PUT"
                 and (
@@ -178,12 +221,18 @@ class StoreRequestHandler(TokenRequestHandler):
 
         return read_chunk
 
-    def _content_reader(self, *, is_gzip: bool) -> Callable[[int], bytes]:
-        body = self.request_body(self._store_server.max_bytes)
+    def _decoded_stream(
+        self, *, is_gzip: bool, max_body_bytes: int | None
+    ) -> io.BufferedReader | gzip.GzipFile:
+        body = self.request_body(max_body_bytes)
         if is_gzip and not body.peek(1):
             raise StoreHttpError(400, "invalid gzip request body")
-        content = gzip.GzipFile(fileobj=body) if is_gzip else body
-        read_limited = self._limited(content.read)
+        return gzip.GzipFile(fileobj=body) if is_gzip else body
+
+    def _limited_reader(
+        self, stream: io.BufferedReader | gzip.GzipFile
+    ) -> Callable[[int], bytes]:
+        read_limited = self._limited(stream.read)
 
         def read_chunk(limit: int) -> bytes:
             try:
@@ -192,6 +241,46 @@ class StoreRequestHandler(TokenRequestHandler):
                 raise StoreHttpError(400, "invalid gzip request body") from exc
 
         return read_chunk
+
+    def _content_reader(self, *, is_gzip: bool) -> Callable[[int], bytes]:
+        stream = self._decoded_stream(
+            is_gzip=is_gzip, max_body_bytes=self._store_server.max_bytes
+        )
+        return self._limited_reader(stream)
+
+    @contextlib.contextmanager
+    def _stage_framed_aliases_body(
+        self,
+    ) -> Generator[
+        tuple[str, tuple[str, ...], tuple[str, ...], str | None, StagedBlob]
+    ]:
+        content_type = _validate_content_type(self.headers.get("Content-Type"))
+        encoding = _content_encoding(self.headers.get_all("Content-Encoding"))
+        max_bytes = self._store_server.max_bytes
+        body_limit = (
+            None if max_bytes is None else max_bytes + _MAX_ALIAS_BODY_BYTES + 1
+        )
+        stream = self._decoded_stream(
+            is_gzip=encoding != "identity", max_body_bytes=body_limit
+        )
+        try:
+            meta_line = stream.readline(_MAX_ALIAS_BODY_BYTES + 1)
+        except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+            raise StoreHttpError(400, "invalid gzip request body") from exc
+        if not meta_line.endswith(b"\n"):
+            if len(meta_line) > _MAX_ALIAS_BODY_BYTES:
+                raise StoreHttpError(413, "alias metadata too large")
+            raise StoreHttpError(400, "missing newline after alias metadata")
+        aliases, moves, expected = _parse_alias_metadata(meta_line[:-1])
+        reader = self._limited_reader(stream)
+        with self._store_server.store.stage_upload(reader) as staged:
+            if encoding == DELTA_ENCODING:
+                with self._stage_patched(
+                    self._find_by_aliases(aliases), staged.path
+                ) as complete:
+                    yield content_type, aliases, moves, expected, complete
+            else:
+                yield content_type, aliases, moves, expected, staged
 
     @contextlib.contextmanager
     def _stage_request_body(
@@ -225,9 +314,7 @@ class StoreRequestHandler(TokenRequestHandler):
             yield staged
 
     def _find_by_aliases(self, aliases: Sequence[str]) -> Artifact | None:
-        store = self._store_server.store
-        matches = (store.get_artifact_by_alias(alias) for alias in aliases)
-        return next((match for match in matches if match is not None), None)
+        return self._store_server.store.find_artifact_by_aliases(aliases)
 
     def _send_signature(self, previous: Artifact | None) -> None:
         old = self._store_server.store.open_local(previous)
@@ -318,13 +405,46 @@ class StoreRequestHandler(TokenRequestHandler):
 
     def _handle_post(self) -> None:
         path = urlsplit(self.path).path
-        if _canonical_upload_path(path) == "/v1/artifacts":
+        upload_path = _canonical_upload_path(path)
+        if upload_path == "/v1/artifacts":
             owner = self.authenticate()
             with self._stage_request_body() as (content_type, staged):
                 artifact = self._store_server.store.create_artifact(
                     owner, content_type, staged
                 )
             self.send_json(201, artifact.to_dict())
+            return
+        if upload_path == "/v1/aliases":
+            owner = self.authenticate()
+            with self._stage_framed_aliases_body() as (
+                content_type,
+                aliases,
+                moves,
+                expected,
+                staged,
+            ):
+                artifact = self._store_server.store.upsert_by_aliases(
+                    owner,
+                    content_type,
+                    staged,
+                    aliases,
+                    if_content_type=expected,
+                    move_aliases=moves,
+                )
+            self.send_json(200, artifact.to_dict())
+            return
+        if upload_path == "/v1/aliases/signature":
+            self.authenticate()
+            payload = self.read_json(_MAX_ALIAS_BODY_BYTES)
+            raw_aliases = payload.get("aliases")
+            if (
+                not isinstance(raw_aliases, list)
+                or not raw_aliases
+                or not all(isinstance(item, str) for item in raw_aliases)
+            ):
+                raise StoreHttpError(400, "aliases must be a non-empty list of strings")
+            aliases = tuple(validate_alias(raw) for raw in raw_aliases)
+            self._send_signature(self._find_by_aliases(aliases))
             return
         if path.startswith(_ARTIFACTS_PREFIX) and path.endswith(_ALIASES_SUFFIX):
             owner = self.authenticate()

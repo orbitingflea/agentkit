@@ -69,8 +69,12 @@ def test_alias_crud_ownership_conflicts_and_rollback(
         store.bind_aliases("f" * 32, "alice", ("t3:missing",))
     with pytest.raises(StoreValidationError):
         store.bind_aliases(first.artifact_id, "alice", ())
+    from agentkit._store_access._types import _MAX_ALIASES_PER_CALL
+
     with pytest.raises(StoreValidationError, match="too many aliases"):
-        store.bind_aliases(first.artifact_id, "alice", ("t3:t1",) * 1025)
+        store.bind_aliases(
+            first.artifact_id, "alice", ("t3:t1",) * (_MAX_ALIASES_PER_CALL + 1)
+        )
 
     def fail_aliases(*_args: object, **_kwargs: object) -> None:
         raise sqlite3.OperationalError("simulated insert failure")
