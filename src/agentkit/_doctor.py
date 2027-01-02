@@ -249,13 +249,17 @@ def check_sync(
         return [DoctorCheck("sync", "global", "ok", "in sync", detail=_bounded(lines))]
     if not lines and proc.stderr.strip():
         lines.extend(line.strip() for line in proc.stderr.splitlines() if line.strip())
+    ordered = [
+        *(line for line in lines if not line.startswith(("note:", "recent failure:"))),
+        *(line for line in lines if line.startswith(("note:", "recent failure:"))),
+    ]
     return [
         DoctorCheck(
             "sync",
             "global",
             "error",
             "out of sync" if lines else f"check exited {proc.returncode}",
-            detail=_bounded(lines),
+            detail=_bounded(ordered),
             hint=_sync_hint(home, default_home),
         )
     ]
