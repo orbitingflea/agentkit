@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from agentkit.helper import _cli, _slots, _workers
 from agentkit.helper._root import Root
 
@@ -371,3 +373,145 @@ def test_sigkill_of_worker_frees_its_slot_and_sweep_recovers_its_root(
     )
     assert sweep_res.returncode == 0
     assert str(r_hold) in (tmp_path / "spawn.log").read_text("utf-8")
+
+
+def test_take_worker_prefers_claimed_slot_when_earlier_slot_frees(tree: Any) -> None:
+    state_root = tree.state_root
+    held0 = _workers.take_worker(state_root, 2)
+    assert held0 is not None and held0.slot == 0
+    assert _workers.claim_workers(state_root, 2, 1) == 1
+
+    held0.release()
+    lease = _workers.take_worker(state_root, 2)
+    try:
+        assert lease is not None and lease.slot == 1
+        assert _workers.claim_workers(state_root, 2, 1) == 1
+    finally:
+        if lease is not None:
+            lease.release()
+
+    workers_dir = state_root / "workers"
+    now = time.time()
+    os.utime(workers_dir / "slot-0.lock", (now - 20.0, now - 20.0))
+    os.utime(workers_dir / "slot-1.lock", (now, now))
+    newest = _workers.take_worker(state_root, 2)
+    try:
+        assert newest is not None and newest.slot == 1
+    finally:
+        if newest is not None:
+            newest.release()
+
+
+def test_claim_workers_skips_corrupt_slot_and_rejects_symlink_dir(tree: Any) -> None:
+    state_root = tree.state_root
+    workers_dir = state_root / "workers"
+    workers_dir.mkdir(parents=True)
+    bad_slot0 = workers_dir / "slot-0.lock"
+    bad_slot0.mkdir()
+    os.utime(bad_slot0, (0, 0))
+
+    assert _workers.claim_workers(state_root, 2, 1) == 1
+    assert (workers_dir / "slot-1.lock").is_file()
+
+    (workers_dir / "slot-1.lock").unlink()
+    (workers_dir / "slot-1.lock").mkdir()
+    with pytest.raises(OSError):
+        _workers.claim_workers(state_root, 2, 1)
+
+    outside = tree.tmp / "outside-workers"
+    outside.mkdir()
+    linked_state = tree.tmp / "linked-state"
+    linked_state.mkdir()
+    (linked_state / "workers").symlink_to(outside)
+    with pytest.raises(NotADirectoryError):
+        _workers.claim_workers(linked_state, 2, 1)
+    assert list(outside.iterdir()) == []
+
+
+def test_spawn_fallback_tries_next_root_log_and_releases_claim_on_total_failure(
+    tree: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_root = tree.state_root
+    r_bad = _queue_one(state_root, "a-bad")
+    r_good = _queue_one(state_root, "b-good")
+    secret = tree.tmp / "secret.txt"
+    secret.write_text("keep", encoding="utf-8")
+    (r_bad / "worker.log").symlink_to(secret)
+
+    popens: list[list[str]] = []
+
+    def fail_systemd(*_a: Any, **_kw: Any) -> Any:
+        raise FileNotFoundError("systemd-run")
+
+    monkeypatch.setattr(_cli.subprocess, "run", fail_systemd)
+    monkeypatch.setattr(
+        _cli.subprocess, "Popen", lambda cmd, **_kw: popens.append(list(cmd))
+    )
+
+    started = _cli.sweep(state_root, cap=1)
+    assert started == [r_bad, r_good]
+    assert len(popens) == 1
+    assert (r_good / "worker.log").is_file()
+    assert secret.read_text(encoding="utf-8") == "keep"
+
+    # Now only a root with a broken worker.log is queued: sweep must report failure and release the claim.
+    popens.clear()
+    solo_state = tree.tmp / "solo-state" / "agentkit-helper"
+    r_only_bad = _queue_one(solo_state, "only-bad")
+    (r_only_bad / "worker.log").symlink_to(secret)
+    assert _cli.sweep(solo_state, cap=1) == []
+    assert popens == []
+    assert _workers.claim_workers(solo_state, 1, 1) == 1
+    assert secret.read_text(encoding="utf-8") == "keep"
+
+
+def test_sweep_caps_worker_command_line_size(
+    tree: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_root = tree.state_root
+    roots = [_queue_one(state_root, f"cap-{i:02d}") for i in range(10)]
+    per_root_bytes = len(os.fsencode(roots[0])) + 1
+    monkeypatch.setattr(_cli, "_MAX_WORKER_ARG_BYTES", per_root_bytes * 2)
+
+    shares: list[tuple[Path, ...]] = []
+    monkeypatch.setattr(_cli, "spawn", lambda *r, **_kw: (shares.append(r), True)[1])
+
+    started = _cli.sweep(state_root, cap=2)
+    assert len(shares) == 2
+    assert all(len(share) == 2 for share in shares)
+    assert len(started) == 4
+    assert set(started) == {root for share in shares for root in share}
+    assert started == [root for root in roots if root in set(started)]
+
+    # Even a single root larger than the cap is still attempted.
+    monkeypatch.setattr(_cli, "_MAX_WORKER_ARG_BYTES", 1)
+    shares.clear()
+    single_state = tree.tmp / "single-cap" / "agentkit-helper"
+    r_big = _queue_one(single_state, "big")
+    assert _cli.sweep(single_state, cap=1) == [r_big]
+    assert shares == [(r_big,)]
+
+
+def test_work_acquires_slot_per_state_directory(
+    tree: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_a = tree.tmp / "state-a" / "agentkit-helper"
+    state_b = tree.tmp / "state-b" / "agentkit-helper"
+    root_a = _queue_one(state_a, "sess-a")
+    root_b = _queue_one(state_b, "sess-b")
+
+    ran: list[Path] = []
+    monkeypatch.setattr(_cli, "run", lambda root, _conf, _until: ran.append(root))
+
+    held_b = _workers.take_worker(state_b, 1)
+    assert held_b is not None
+    try:
+        assert _cli.work([root_a, root_b], {"max_concurrency": 1}) is True
+        assert ran == [root_a]
+    finally:
+        held_b.release()
+
+    ran.clear()
+    assert _cli.work([root_b], {"max_concurrency": 1}) is True
+    assert ran == [root_b]
+    assert _cli.work([], {"max_concurrency": 1}) is True
