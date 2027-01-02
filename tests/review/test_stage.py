@@ -852,7 +852,11 @@ def test_review_preserves_host_owned_paths_in_sentinel_stages(
     staging = _make_dir(tmp_path, "staging")
     stale = _make_stage(staging, f"{_P}stale", files={"old.txt": "old\n"})
     runs_db = _make_stage(staging, f"{_P}runsdb") / "runs.sqlite"
+    runs_marker = runs_db.parent / "keep.txt"
+    runs_marker.write_text("keep\n", encoding="utf-8")
     calls_db = _make_stage(staging, f"{_P}callsdb") / "calls.sqlite"
+    calls_marker = calls_db.parent / "keep.txt"
+    calls_marker.write_text("keep\n", encoding="utf-8")
     runner_py = _make_stage(staging, f"{_P}runner") / "custom_runner.py"
     runner_py.write_text(
         "from agentkit.review import SeatResult\n"
@@ -884,7 +888,9 @@ def test_review_preserves_host_owned_paths_in_sentinel_stages(
     assert res.archive_error is None
     assert not stale.exists()
     assert runs_db.is_file()
+    assert runs_marker.is_file()
     assert calls_db.is_file()
+    assert calls_marker.is_file()
     assert runner_py.is_file()
     assert auth_file.is_file()
 
@@ -897,7 +903,11 @@ def test_privacy_check_and_recheck_preserve_host_owned_paths(
     staging = _make_dir(tmp_path, "staging")
     stale = _make_stage(staging, f"{_P}stale", files={"old.txt": "old\n"})
     runs_db = _make_stage(staging, f"{_P}runsdb") / "runs.sqlite"
+    runs_marker = runs_db.parent / "keep.txt"
+    runs_marker.write_text("keep\n", encoding="utf-8")
     calls_db = _make_stage(staging, f"{_P}callsdb") / "calls.sqlite"
+    calls_marker = calls_db.parent / "keep.txt"
+    calls_marker.write_text("keep\n", encoding="utf-8")
     runner_py = _make_stage(staging, f"{_P}runner") / "privacy_runner.py"
     runner_py.write_text(
         "from agentkit.review import SeatResult\n"
@@ -940,7 +950,9 @@ def test_privacy_check_and_recheck_preserve_host_owned_paths(
     assert first.verdict_id is not None
     assert not stale.exists()
     assert runs_db.is_file()
+    assert runs_marker.is_file()
     assert calls_db.is_file()
+    assert calls_marker.is_file()
     assert runner_py.is_file()
     assert auth_file.is_file()
     assert rule_link.is_symlink()

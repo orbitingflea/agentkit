@@ -913,7 +913,11 @@ def test_push_gate_preserves_host_owned_paths(
     _dated_commit(work, "a.txt", "a\n", "a", 1700000000)
 
     runs_db = _holder("agentkit-review-push-gate-runsdb") / "runs.sqlite"
+    runs_marker = runs_db.parent / "keep.txt"
+    runs_marker.write_text("keep\n", encoding="utf-8")
     calls_db = _holder("agentkit-review-push-gate-callsdb") / "calls.sqlite"
+    calls_marker = calls_db.parent / "keep.txt"
+    calls_marker.write_text("keep\n", encoding="utf-8")
     runner_py = _holder("agentkit-review-push-gate-runner") / "custom_runner.py"
     runner_py.write_text(
         "from agentkit.review import SeatResult\n"
@@ -949,6 +953,8 @@ def test_push_gate_preserves_host_owned_paths(
     assert rc == 0, err.getvalue()
     assert not stale.exists()
     assert runs_db.is_file()
+    assert runs_marker.is_file()
     assert calls_db.is_file()
+    assert calls_marker.is_file()
     assert runner_py.is_file()
     assert auth_file.is_file()

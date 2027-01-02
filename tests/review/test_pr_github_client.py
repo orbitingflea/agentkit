@@ -531,9 +531,13 @@ def test_execute_pr_review_preserves_symlinked_repo_and_host_owned_paths(
 
     db_holder = _holder("agentkit-review-pr-repo-runsdb")
     runs_db = db_holder / "runs.sqlite"
+    runs_marker = db_holder / "keep.txt"
+    runs_marker.write_text("keep\n", encoding="utf-8")
 
     calls_holder = _holder("agentkit-review-pr-repo-callsdb")
     calls_db = calls_holder / "calls.sqlite"
+    calls_marker = calls_holder / "keep.txt"
+    calls_marker.write_text("keep\n", encoding="utf-8")
 
     runner_holder = _holder("agentkit-review-pr-repo-runner")
     runner_py = runner_holder / "custom_runner.py"
@@ -601,7 +605,9 @@ def test_execute_pr_review_preserves_symlinked_repo_and_host_owned_paths(
     assert repo_link.is_symlink()
     assert proj_rule.is_file()
     assert runs_db.is_file()
+    assert runs_marker.is_file()
     assert calls_db.is_file()
+    assert calls_marker.is_file()
     assert runner_py.is_file()
     assert auth_file.is_file()
     assert host_link.is_symlink()
