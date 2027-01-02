@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import re
@@ -12,6 +13,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT = REPO_ROOT / "pyproject.toml"
+REVIEW_ROOT = REPO_ROOT / "src" / "agentkit" / "review"
 _KEPT_RE = re.compile(r"Contracts: ([1-9]\d*) kept, 0 broken\.")
 
 
@@ -31,6 +33,16 @@ def _run_lint_imports(config_path: Path) -> tuple[bool, str]:
             )
         )
     return passed, buf.getvalue()
+
+
+def _resolve_import_from(module_parts: tuple[str, ...], node: ast.ImportFrom) -> str:
+    if node.level == 0:
+        return node.module or ""
+    keep = max(0, len(module_parts) - node.level)
+    base = module_parts[:keep]
+    if node.module:
+        return ".".join((*base, node.module))
+    return ".".join(base)
 
 
 def test_import_linter_contracts_declared_in_pyproject() -> None:
@@ -57,21 +69,78 @@ def test_import_linter_contracts_kept() -> None:
     assert int(match.group(1)) == expected_contracts, output
 
 
-def test_import_linter_detects_violation(tmp_path: Path) -> None:
+def test_import_linter_detects_violation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pkg = tmp_path / "synthetic_arch_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "upper.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (pkg / "lower.py").write_text(
+        "from synthetic_arch_pkg.upper import VALUE\n", encoding="utf-8"
+    )
     broken = tmp_path / "broken.toml"
     broken.write_text(
         """\
 [tool.importlinter]
-root_package = "agentkit"
+root_package = "synthetic_arch_pkg"
 
 [[tool.importlinter.contracts]]
-name = "Synthetic broken contract"
-type = "forbidden"
-source_modules = ["agentkit.task._store", "agentkit.review._config"]
-forbidden_modules = ["agentkit.task._types", "agentkit.review._git"]
+name = "Synthetic layer order"
+type = "layers"
+containers = ["synthetic_arch_pkg"]
+layers = ["upper", "lower"]
 """,
         encoding="utf-8",
     )
+    monkeypatch.syspath_prepend(str(tmp_path))
     passed, output = _run_lint_imports(broken)
     assert not passed, output
     assert "BROKEN" in output, output
+
+
+def test_review_internal_modules_do_not_import_facade_entrypoints() -> None:
+    init_tree = ast.parse((REVIEW_ROOT / "__init__.py").read_text(encoding="utf-8"))
+    entrypoints = {
+        node.name
+        for node in init_tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and not node.name.startswith("_")
+    }
+    assert entrypoints
+
+    violations: list[str] = []
+    for py in sorted(REVIEW_ROOT.rglob("*.py")):
+        if "__pycache__" in py.parts:
+            continue
+        rel = py.relative_to(REVIEW_ROOT).as_posix()
+        if rel in ("__init__.py", "_cli.py"):
+            continue
+        parts = (
+            "agentkit",
+            "review",
+            *py.relative_to(REVIEW_ROOT).with_suffix("").parts,
+        )
+        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "agentkit.review":
+                        violations.append(
+                            f"{rel}:{node.lineno}: import agentkit.review"
+                        )
+            elif isinstance(node, ast.ImportFrom):
+                target = _resolve_import_from(parts, node)
+                if target == "agentkit":
+                    for alias in node.names:
+                        if alias.name == "review":
+                            violations.append(
+                                f"{rel}:{node.lineno}: from agentkit import review"
+                            )
+                elif target == "agentkit.review":
+                    for alias in node.names:
+                        if alias.name == "*" or alias.name in entrypoints:
+                            violations.append(
+                                f"{rel}:{node.lineno}: from agentkit.review import {alias.name}"
+                            )
+    assert violations == [], violations
