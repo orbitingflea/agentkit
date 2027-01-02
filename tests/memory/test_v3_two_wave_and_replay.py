@@ -194,14 +194,18 @@ def test_pagination_partial_scan_retry_and_missing_check_round(
     assert any(r.get("status") == "partial_scan" for r in log_rows)
 
     # All permanent input_too_large drops cleanly instead of infinite retry.
-    reqs2 = requests(ctx)
+    ctx_perm = ctx._replace(events=({**events[0], "session_id": "sess-pag-perm"},))
+    reqs2 = requests(ctx_perm)
     perm_wave = tuple(
         BatchResult(r.key, _err("input_too_large", "too big")) for r in reqs2
     )
-    assert handle(ctx, perm_wave) == ()
+    assert handle(ctx_perm, perm_wave) == ()
 
     # Without a round for the check, nothing is delivered.
-    ctx_single = ctx._replace(final_round=True)
+    ctx_single = ctx._replace(
+        events=({**events[0], "session_id": "sess-pag-single"},),
+        final_round=True,
+    )
     reqs3 = requests(ctx_single)
     ok_wave = (
         BatchResult(

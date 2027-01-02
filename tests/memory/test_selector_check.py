@@ -104,8 +104,16 @@ def test_many_notes_are_checked_in_more_than_one_request(tmp_path: Path) -> None
     assert len(checks) > 1
     seen = [i for c in checks for i in ids if f"- {i} [" in c.prompt]
     assert sorted(seen) == ids
-    requests(ctx)
-    for post in handle_checked(ctx, results):
+    replies = [
+        BatchResult(
+            c.key,
+            ok_record(
+                json.dumps({i: ["edit", 8] for i in ids if f"- {i} [" in c.prompt})
+            ),
+        )
+        for c in checks
+    ]
+    for post in handle(ctx._replace(final_round=True), replies):
         post.on_delivered()
     assert sorted(load_session_context(SESSION, state_dir=state).injected) == ids
 
