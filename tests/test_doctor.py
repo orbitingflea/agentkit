@@ -437,7 +437,7 @@ def test_agents_windows_exe_requirement(
     assert safe_hint == 'agentkit sync project "C:\\Users\\Alice\\my project"'
     unsafe_hint = format_cli_hint(
         "sync",
-        ["project", "C:\\Users\\$(calc)\\proj"],
+        ["project", "C:\\Users\\project(1)\\proj"],
         home=Path("C:\\Users\\$env:USER"),
         default_home=Path("C:\\Users\\Alice"),
         is_windows=True,

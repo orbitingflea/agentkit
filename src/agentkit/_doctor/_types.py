@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import re
 import shlex
-import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,18 +12,16 @@ from typing import Any, Literal
 Status = Literal["ok", "warn", "error"]
 
 
-_WINDOWS_UNSAFE_SHELL_CHARS = frozenset("$`&|<>^%;\"'\r\n")
+_WINDOWS_SAFE_ARG_RE = re.compile(r"^[A-Za-z0-9_./:\\ -]+$")
 
 
 def quote_cli_arg(value: str, *, is_windows: bool, placeholder: str = "<path>") -> str:
     """Quote one shell argument for copy-pasteable hint commands."""
     if not is_windows:
         return shlex.quote(value)
-    if not value:
-        return '""'
-    if any(ch in _WINDOWS_UNSAFE_SHELL_CHARS for ch in value):
+    if not value or value.endswith("\\") or not _WINDOWS_SAFE_ARG_RE.fullmatch(value):
         return placeholder
-    return subprocess.list2cmdline([value])
+    return f'"{value}"' if " " in value else value
 
 
 def format_cli_hint(
