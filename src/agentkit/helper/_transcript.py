@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from agentkit.helper import Checkpoint, Config, Cursor, HookEvent, Mark
-from agentkit.helper._fs import is_int
+from agentkit.helper._fs import is_int, parse_timestamp
 
 if TYPE_CHECKING:
     from agentkit.agent import SessionStreamTail, SessionTarget
@@ -27,6 +27,13 @@ class StreamSnapshot(NamedTuple):
 
     def cursor(self, seen: int = 0, delta: str = "") -> Cursor:
         path = self.source.file_path
+        req_events = [
+            event
+            for event in self.source.events
+            if event.kind in ("user", "agent_message")
+            and event.line is not None
+            and event.line > seen
+        ]
         return Cursor(
             Path(path) if path else None,
             self.source.end_seq,
@@ -34,13 +41,8 @@ class StreamSnapshot(NamedTuple):
             seen,
             self.read_from,
             delta,
-            tuple(
-                event.text
-                for event in self.source.events
-                if event.kind in ("user", "agent_message")
-                and event.line is not None
-                and event.line > seen
-            ),
+            tuple(event.text for event in req_events),
+            tuple(parse_timestamp(event.ts) for event in req_events),
         )
 
     def checkpoint(self) -> Checkpoint:

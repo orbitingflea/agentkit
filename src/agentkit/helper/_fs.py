@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import datetime
 import errno
 import fcntl
 import json
 import os
 import stat
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from operator import methodcaller
 from pathlib import Path
@@ -15,6 +16,8 @@ from typing import Any, TypeGuard
 
 from agentkit._numbers import finite_number
 
+_MIN_EPOCH_S = 946_684_800.0
+_MAX_EPOCH_S = 4_102_444_800.0
 _OPEN_SAFE_FLAGS = os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
 _CREATE_EXCL_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _OPEN_SAFE_FLAGS
 
@@ -128,3 +131,39 @@ def clamp_deadline_ts(val: Any, now: float, max_horizon: float) -> float:
     if ts is None or ts > now + max_horizon:
         return 0.0
     return ts
+
+
+def parse_timestamp(raw: object) -> float | None:
+    """Parse an ISO-8601 date-time string or epoch number into UTC epoch seconds."""
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text or not any(ch in text for ch in ("T", "t", " ")):
+            return None
+        try:
+            dt = datetime.datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.UTC)
+        ts = dt.timestamp()
+        return ts if _MIN_EPOCH_S <= ts <= _MAX_EPOCH_S else None
+    ts = finite_number(raw)
+    if ts is None:
+        return None
+    for scale in (1.0, 1e3, 1e6, 1e9):
+        if _MIN_EPOCH_S * scale <= ts <= _MAX_EPOCH_S * scale:
+            return ts / scale
+    return None
+
+
+def queue_event_timestamp(path: Path, event: Mapping[str, Any]) -> float | None:
+    """Return the UTC epoch timestamp of a queued hook event from its payload or filename."""
+    for key in ("ts", "timestamp"):
+        if (ts := parse_timestamp(event.get(key))) is not None:
+            return ts
+    head = path.name.split(".", 1)[0]
+    if head.isdigit():
+        ns = int(head)
+        if 946_684_800_000_000_000 <= ns <= 4_102_444_800_000_000_000:
+            return ns / 1_000_000_000.0
+    return None

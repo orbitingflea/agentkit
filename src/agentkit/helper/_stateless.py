@@ -115,9 +115,9 @@ def _run_one_request(
     )
     try:
         rec, _ = b.timed_turn(
-            lambda rh=req_h, pt=prompt_text, st=sys_text: _agent.run_once(
-                rh, b.mcp, b.cwd, tools, pt, system_prompt=st
-            ).record,
+            lambda rh=req_h, pt=prompt_text, st=sys_text: (
+                _agent.run_once(rh, b.mcp, b.cwd, tools, pt, system_prompt=st).record
+            ),
             launch=chosen,
             slot_wait_ms=wait_ms,
             request_key=req.key,
@@ -230,18 +230,31 @@ def _run_batch_requests(
         b.max_input_tokens,
         b.delivered_receipts(name),
         request_prompt_budgets=request_budgets,
+        event_timestamps=b.event_timestamps,
     )
     posts: tuple[Any, ...] | None = None
+    retry_reason: str | None = None
     reqs: tuple[BatchRequest, ...] = ()
     try:
         asked: Any = req_fn(ctx)
-        if getattr(asked, "agentkit_helper_control", None) == "send_posts":
+        ctrl = getattr(asked, "agentkit_helper_control", None)
+        if ctrl == "send_posts":
             posts = tuple(asked.posts)
+        elif ctrl == "retry_batch":
+            raw_reason = getattr(asked, "reason", None)
+            retry_reason = (
+                raw_reason
+                if isinstance(raw_reason, str) and raw_reason
+                else f"plugin {name} requested retry"
+            )
         else:
             reqs = _unpack_requests(asked)
     except Exception:
         b.log.exception("plugin %s requests failed", name)
         return b.retain(f"plugin {name} requests failed", clear_crashes=False)
+
+    if retry_reason is not None:
+        return b.retain(retry_reason, clear_crashes=True)
 
     if posts is not None:
         return b.finish_turn(
@@ -356,9 +369,11 @@ def _run_single_stateless(
     )
     try:
         rec, done_at = b.timed_turn(
-            lambda: _agent.run_once(
-                run_h, b.mcp, b.cwd, tools, prompt_text, system_prompt=sys_text
-            ).record,
+            lambda: (
+                _agent.run_once(
+                    run_h, b.mcp, b.cwd, tools, prompt_text, system_prompt=sys_text
+                ).record
+            ),
             launch=chosen,
         )
     except Exception as exc:
@@ -395,7 +410,12 @@ def run_stateless(b: Batch) -> bool:
             try:
                 pre_text = plugin.preamble(
                     _reply.make_ctx(
-                        b.events, base, r, b.max_input_tokens, b.delivered_receipts(n)
+                        b.events,
+                        base,
+                        r,
+                        b.max_input_tokens,
+                        b.delivered_receipts(n),
+                        event_timestamps=b.event_timestamps,
                     )
                 )
             except Exception:

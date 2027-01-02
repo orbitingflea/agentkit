@@ -375,6 +375,33 @@ def parse_wave_batch(
     )
 
 
+def save_session_task(
+    state_dir: Path,
+    session_id: str,
+    batch_token: str,
+    asked: Sequence[str],
+    activity: str,
+    *,
+    target: SessionTarget | None = None,
+) -> SessionDelivery | None:
+    """Persist the updated session task when a batch has no items to scan."""
+    _validate_session_id(session_id)
+    with _locked_session(state_dir, session_id) as state:
+        if state.delivery is not None and state.delivery.batch == batch_token:
+            return state.delivery
+        if target is not None:
+            state.target = target.to_dict()
+        state.task = state.task.extended(asked, activity)
+        if state.delivery is not None and state.delivery.posts:
+            state.delivery = SessionDelivery(
+                batch=batch_token,
+                round=state.delivery.round,
+                log=state.delivery.log,
+                posts=state.delivery.posts,
+            )
+        return state.delivery
+
+
 def plan_batch(
     run: SelectorRunState,
     *,

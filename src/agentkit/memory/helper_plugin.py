@@ -30,8 +30,8 @@ from agentkit.memory._selector_check import (
 )
 from agentkit.memory._selector_format import (
     PageSpec,
-    event_prompts,
     format_turn_context,
+    merge_session_requests,
 )
 from agentkit.memory._selector_parse import merge_channel_nominations
 from agentkit.memory._selector_runtime import (
@@ -49,6 +49,7 @@ from agentkit.memory._selector_runtime import (
     plan_batch,
     resolve_repo_name,
     safe_log_selector,
+    save_session_task,
     target_from_ctx,
 )
 from agentkit.memory._selector_snapshot import (
@@ -245,9 +246,11 @@ def requests(ctx: Any) -> Sequence[Any]:
     except (ValidationError, OSError):
         return unsent
 
-    asked = (*getattr(cursor, "requests", ()), *event_prompts(events))
-    task = state_with_unsent(host_paths.state_dir, session_id).task.extended(
-        asked, delta_text
+    asked = merge_session_requests(
+        getattr(cursor, "requests", ()),
+        events,
+        transcript_timestamps=getattr(cursor, "request_timestamps", ()),
+        event_timestamps=getattr(ctx, "event_timestamps", ()),
     )
     turn_ctx = format_turn_context(cwd, repo, prompts_text, delta_text)
     max_in, prompt_budget = _budget_from_ctx(ctx)
@@ -258,7 +261,25 @@ def requests(ctx: Any) -> Sequence[Any]:
         prompt_budget=prompt_budget,
     )
     if not specs:
-        return unsent
+        try:
+            saved_delivery = save_session_task(
+                host_paths.state_dir,
+                session_id,
+                batch_token,
+                asked,
+                delta_text,
+                target=target_from_ctx(events, cursor),
+            )
+        except (AgentKitMemoryError, OSError) as exc:
+            return _RetryBatch(reason=f"cannot save the session task: {exc}")
+        if saved_delivery is not None and saved_delivery.posts:
+            return _SendPosts(
+                _pending_posts(host_paths.state_dir, session_id, saved_delivery)
+            )
+        return ()
+    task = state_with_unsent(host_paths.state_dir, session_id).task.extended(
+        asked, delta_text
+    )
 
     cache_key = (str(host_paths.state_dir), session_id, batch_token)
     cache_put(

@@ -16,10 +16,14 @@ from agentkit.helper._root import Root
 from agentkit.helper._stateless import _prepare_stateless_prompts
 from agentkit.memory import Pool, StoreLayout, init_v3_pool, load_session_context
 from agentkit.memory._selector_check import build_check_specs, read_rules
+from agentkit.memory._selector_format import merge_session_requests
 from agentkit.memory._selector_snapshot import load_selector_snapshot
 from agentkit.memory._session_state import (
+    PendingPost,
+    SessionDelivery,
     SessionTask,
     _load_session_state,
+    _locked_session,
     _session_path,
 )
 from agentkit.memory.helper_plugin import handle, requests
@@ -529,3 +533,73 @@ def test_empty_pool_saves_session_task_and_retries_on_write_failure(
     (check,) = handle(ctx2, _scan(ctx2, [first])).requests
     assert "First request of the session:\nBuild the billing engine" in check.prompt
     assert "Latest request:\nNow run tests" in check.prompt
+
+
+def test_merge_session_requests_handles_repeated_omitted_and_interleaved_prompts() -> (
+    None
+):
+    # I02: fresh repeated prompt after an identical earlier transcript entry stays latest.
+    assert merge_session_requests(
+        ("Run tests", "Fix failures"),
+        ({"event": "PromptSubmit", "prompt": "Run tests"},),
+        transcript_timestamps=(1700000000.1, 1700000060.1),
+        event_timestamps=(1700000120.05,),
+    ) == ("Run tests", "Fix failures", "Run tests")
+
+    # I04: unmatched hook between first and third preserves first as session goal.
+    assert merge_session_requests(
+        ("First", "Third"),
+        (
+            {"event": "PromptSubmit", "prompt": "Second"},
+            {"event": "PromptSubmit", "prompt": "Third"},
+        ),
+        transcript_timestamps=(1700000000.1, 1700000120.1),
+        event_timestamps=(1700000060.05, 1700000120.05),
+    ) == ("First", "Second", "Third", "Third")
+
+    # I01: older queued hook omitted from transcript stays before newer transcript entry.
+    assert merge_session_requests(
+        ("Newer prompt",),
+        ({"event": "PromptSubmit", "prompt": "Older prompt"},),
+        transcript_timestamps=(1700000300.1,),
+        event_timestamps=(1700000000.05,),
+    ) == ("Older prompt", "Newer prompt")
+
+    # Untimed fallback appends hooks without misordering repeated or interleaved prompts.
+    assert merge_session_requests(
+        ("Run tests", "Fix failures"),
+        ({"event": "PromptSubmit", "prompt": "Run tests"},),
+    ) == ("Run tests", "Fix failures", "Run tests")
+    assert merge_session_requests(
+        ("First", "Third"),
+        (
+            {"event": "PromptSubmit", "prompt": "Second"},
+            {"event": "PromptSubmit", "prompt": "Third"},
+        ),
+    ) == ("First", "Third", "Second", "Third")
+
+
+def test_empty_pool_retry_with_unsent_posts_does_not_duplicate_activity(
+    tmp_path: Path,
+) -> None:
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    init_v3_pool(synced, Pool.SYNCED)
+    with _locked_session(state, SESSION) as st:
+        st.delivery = SessionDelivery(
+            batch="prior",
+            round=1,
+            log={},
+            posts=[PendingPost("k1", "unsent text", [], {})],
+        )
+    ctx = _ctx(
+        tmp_path,
+        cfg,
+        prompt="Follow-up",
+        cursor=_Cursor(delta="Tool: Read a.py"),
+    )
+    first = requests(ctx)
+    second = requests(ctx)
+    assert getattr(first, "agentkit_helper_control", None) == "send_posts"
+    assert getattr(second, "agentkit_helper_control", None) == "send_posts"
+    saved = _load_session_state(_session_path(state, SESSION)).task
+    assert saved.activity == "Tool: Read a.py"
