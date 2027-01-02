@@ -1036,24 +1036,27 @@ def test_push_gate_preserves_linked_worktree_in_sentinel_stage(
     _dated_commit(ext_wt, "ext.txt", "ext\n", "ext commit", 1700000030)
     sym_stage = _holder("agentkit-review-run-sym")
     wt_link = sym_stage / "wt-link"
-    os.symlink(ext_wt, wt_link)
-    stale3 = _holder("agentkit-review-push-gate-stale3")
-
-    err3 = io.StringIO()
-    rc3 = run_git_push_gate(
-        ["-C", str(wt_link), "push", "origin", "ext-branch"],
-        host_config=host_toml,
-        cwd=tmp_path,
-        runner_override={"fake": leak_runner()},
-        stderr=err3,
-        execute=True,
-    )
-    assert rc3 == 0, err3.getvalue()
-    assert not stale3.exists()
-    assert wt_link.is_symlink()
-    assert git(bare, "rev-parse", "refs/heads/ext-branch") == git(
-        ext_wt, "rev-parse", "HEAD"
-    )
+    try:
+        os.symlink(ext_wt, wt_link)
+    except OSError:
+        wt_link = None
+    if wt_link is not None:
+        stale3 = _holder("agentkit-review-push-gate-stale3")
+        err3 = io.StringIO()
+        rc3 = run_git_push_gate(
+            ["-C", str(wt_link), "push", "origin", "ext-branch"],
+            host_config=host_toml,
+            cwd=tmp_path,
+            runner_override={"fake": leak_runner()},
+            stderr=err3,
+            execute=True,
+        )
+        assert rc3 == 0, err3.getvalue()
+        assert not stale3.exists()
+        assert wt_link.is_symlink()
+        assert git(bare, "rev-parse", "refs/heads/ext-branch") == git(
+            ext_wt, "rev-parse", "HEAD"
+        )
 
     # Detached --git-dir outside staging with --work-tree inside a sentinel-marked stage.
     det_git = tmp_path / "outside" / "detached.git"
@@ -1296,6 +1299,7 @@ def test_push_gate_preserves_local_destination_in_sentinel_stage(
     tilde_stale.mkdir(parents=True)
     (tilde_stale / _SENTINEL).write_text("", encoding="ascii")
     tilde_host = host_config_writer.privacy(
+        "tilde_host.toml",
         limits={"staging_dir": tilde_staging},
         runs_database=tmp_path / "runs-tilde.sqlite",
         extra_toml=GATE_ALL_REMOTES,
@@ -1322,3 +1326,99 @@ def test_push_gate_preserves_local_destination_in_sentinel_stage(
     assert not tilde_stale.exists()
     assert tilde_bare.is_dir()
     assert git(tilde_bare, "rev-parse", "refs/heads/main") == head_sha
+
+    # 10. Path ending in .git that resolves to <name>.git.git inside a sentinel-marked stage.
+    dbl_stage = _holder("agentkit-review-run-dblgit")
+    dbl_bare = init_bare(dbl_stage / "repo.git.git")
+    stale6 = _holder("agentkit-review-push-gate-stale6")
+    err_dbl = io.StringIO()
+    rc_dbl = run_git_push_gate(
+        ["-C", str(work), "push", str(dbl_stage / "repo.git"), "main"],
+        host_config=host_toml,
+        runner_override={"fake": leak_runner()},
+        stderr=err_dbl,
+        execute=True,
+    )
+    assert rc_dbl == 0, err_dbl.getvalue()
+    assert not stale6.exists()
+    assert dbl_bare.is_dir()
+    assert git(dbl_bare, "rev-parse", "refs/heads/main") == head_sha
+
+    # 11. Destination outside staging borrowing alternate objects from a sentinel-marked stage.
+    alt_stage = _holder("agentkit-review-run-alt")
+    alt_bare = init_bare(alt_stage / "shared.git")
+    git(work, "push", str(alt_bare), "main")
+    borrowed = tmp_path / "outside-borrowed.git"
+    subprocess.run(
+        ["git", "clone", "--bare", "--shared", str(alt_bare), str(borrowed)],
+        check=True,
+        capture_output=True,
+    )
+    head_sha2 = _dated_commit(work, "b.txt", "clean 2\n", "second", 1700000010)
+    stale7 = _holder("agentkit-review-push-gate-stale7")
+    err_alt = io.StringIO()
+    rc_alt = run_git_push_gate(
+        ["-C", str(work), "push", str(borrowed), "main"],
+        host_config=host_toml,
+        runner_override={"fake": leak_runner()},
+        stderr=err_alt,
+        execute=True,
+    )
+    assert rc_alt == 0, err_alt.getvalue()
+    assert not stale7.exists()
+    assert (alt_bare / "objects").is_dir()
+    assert git(borrowed, "rev-parse", "refs/heads/main") == head_sha2
+
+    # 12. Destination outside staging with a symlinked objects directory inside a stage.
+    symobj_stage = _holder("agentkit-review-run-symobj")
+    symobj_dest = init_bare(tmp_path / "outside-symobj.git")
+    symobj_target = symobj_stage / "objects"
+    (symobj_dest / "objects").rename(symobj_target)
+    try:
+        os.symlink(symobj_target, symobj_dest / "objects")
+    except OSError:
+        symobj_target = None
+    if symobj_target is not None:
+        stale8 = _holder("agentkit-review-push-gate-stale8")
+        err_symobj = io.StringIO()
+        rc_symobj = run_git_push_gate(
+            ["-C", str(work), "push", str(symobj_dest), "main"],
+            host_config=host_toml,
+            runner_override={"fake": leak_runner()},
+            stderr=err_symobj,
+            execute=True,
+        )
+        assert rc_symobj == 0, err_symobj.getvalue()
+        assert not stale8.exists()
+        assert symobj_target.is_dir()
+        assert git(symobj_dest, "rev-parse", "refs/heads/main") == head_sha2
+
+    # 13. Destination main repo outside staging with a linked worktree inside a stage.
+    dest_wt_main = tmp_path / "outside-wt-dest"
+    subprocess.run(
+        ["git", "init", "-b", "other", str(dest_wt_main)],
+        check=True,
+        capture_output=True,
+    )
+    git(dest_wt_main, "config", "user.name", "Test")
+    git(dest_wt_main, "config", "user.email", "test@example.com")
+    _dated_commit(dest_wt_main, "init.txt", "init\n", "dest init", 1700000000)
+    dest_wt_stage = _holder("agentkit-review-run-destwt")
+    dest_linked_wt = dest_wt_stage / "wt"
+    git(dest_wt_main, "worktree", "add", "-b", "side", str(dest_linked_wt))
+    dest_wip = dest_linked_wt / "wip.txt"
+    dest_wip.write_text("keep dest wt\n", encoding="utf-8")
+    stale9 = _holder("agentkit-review-push-gate-stale9")
+
+    err_destwt = io.StringIO()
+    rc_destwt = run_git_push_gate(
+        ["-C", str(work), "push", str(dest_wt_main), "main"],
+        host_config=host_toml,
+        runner_override={"fake": leak_runner()},
+        stderr=err_destwt,
+        execute=True,
+    )
+    assert rc_destwt == 0, err_destwt.getvalue()
+    assert not stale9.exists()
+    assert dest_wip.read_text(encoding="utf-8") == "keep dest wt\n"
+    assert git(dest_wt_main, "rev-parse", "refs/heads/main") == head_sha2

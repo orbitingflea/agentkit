@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import shlex
@@ -265,8 +266,58 @@ def _push_remote_urls(
     return urls
 
 
+def _repo_protected_paths(real_git: str, git_dir: Path, common_dir: Path) -> list[Path]:
+    """Return metadata, object storage, alternates, and worktrees for one Git repository."""
+    paths: list[Path] = [git_dir, common_dir, common_dir / "objects"]
+    env = clean_env()
+    base_cmd = [real_git, "--git-dir", str(git_dir), "-c", "core.fsmonitor=false"]
+    if (common_dir / "objects" / "info" / "alternates").is_file():
+        count = subprocess.run(
+            [*base_cmd, "-c", "core.quotePath=false", "count-objects", "-v"],
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        if count.returncode == 0:
+            for raw_line in count.stdout.splitlines():
+                if not raw_line.startswith(b"alternate: "):
+                    continue
+                raw = os.fsdecode(raw_line.removeprefix(b"alternate: ").rstrip(b"\r"))
+                if raw.startswith('"'):
+                    try:
+                        parsed = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(parsed, str):
+                        continue
+                    raw = parsed
+                if raw:
+                    paths.append(Path(raw))
+    wt_list = subprocess.run(
+        [*base_cmd, "worktree", "list", "--porcelain", "-z"],
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    if wt_list.returncode == 0:
+        for entry in wt_list.stdout.split(b"\0"):
+            if entry.startswith(b"worktree "):
+                wt_raw = os.fsdecode(entry.removeprefix(b"worktree "))
+                if wt_raw:
+                    paths.append(Path(wt_raw))
+    top = subprocess.run(
+        [*base_cmd, "rev-parse", "--path-format=absolute", "--show-toplevel"],
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    if top.returncode == 0 and (top_raw := os.fsdecode(top.stdout.rstrip(b"\r\n"))):
+        paths.append(Path(top_raw))
+    return paths
+
+
 def _destination_repo_paths(real_git: str, probe: Path) -> list[Path]:
-    """Return git-dir and common-dir of a local destination directory or gitdir file."""
+    """Return metadata, object storage, and worktrees of a local destination."""
     args = (
         [real_git, "--git-dir", str(probe)]
         if probe.is_file()
@@ -288,11 +339,14 @@ def _destination_repo_paths(real_git: str, probe: Path) -> list[Path]:
     )
     if proc.returncode != 0:
         return []
-    return [
+    lines = [
         Path(os.fsdecode(line.rstrip(b"\r")))
         for line in proc.stdout.splitlines()
         if line.rstrip(b"\r")
     ]
+    if len(lines) < 2:
+        return lines
+    return _repo_protected_paths(real_git, lines[0], lines[1])
 
 
 def _local_destination_paths(
@@ -312,7 +366,7 @@ def _local_destination_paths(
         )
         for cand in candidates:
             probes = [cand]
-            if cand.name not in ("", ".", "..") and not cand.name.endswith(".git"):
+            if cand.name not in ("", ".", ".."):
                 probes.append(cand.with_name(f"{cand.name}.git"))
             for probe in probes:
                 if probe in seen_candidates:
@@ -444,9 +498,13 @@ def _check_invocation(
             check for check in host.push_gate.checks if not check.should_skip(repo_slug)
         ]
         checks: list[BranchCheck] = []
+        source_repo = discover_repo(repo_path)
         protected_paths = [
             *host.stage_protected_paths(),
-            *repo_roots(discover_repo(repo_path)),
+            *repo_roots(source_repo),
+            *_repo_protected_paths(
+                real_git, source_repo.git_dir, source_repo.common_dir
+            ),
             *opt_paths,
             *_local_destination_paths(real_git, remote_urls, dest_base_dirs),
         ]
