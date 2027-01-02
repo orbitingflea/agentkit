@@ -69,7 +69,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             from agentkit.agent._cli import use_utf8_streams
 
             use_utf8_streams()
-        from agentkit._doctor._cli import main as run_doctor
+        from agentkit._doctor import main as run_doctor
 
         return run_doctor(args[1:])
     try:
