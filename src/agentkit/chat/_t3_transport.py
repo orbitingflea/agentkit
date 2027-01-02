@@ -6,7 +6,7 @@ import contextlib
 import errno
 import http.client
 import os
-import select
+import selectors
 import socket
 import threading
 import time
@@ -123,23 +123,25 @@ class CloseTracker:
             sock.setblocking(False)
             err = sock.connect_ex(sa)
             if err in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY):
-                while True:
-                    remaining = (
-                        None
-                        if deadline is None
-                        else max(0.0, deadline - time.monotonic())
-                    )
-                    if remaining is not None and remaining <= 0.0:
-                        raise TimeoutError("timed out")
-                    readable, writable, _ = select.select(
-                        [wake_r], [sock], [], remaining
-                    )
-                    if readable or self._closed.is_set():
-                        raise RuntimeError(self._closed_error)
-                    if writable:
-                        break
-                    if deadline is not None and time.monotonic() >= deadline:
-                        raise TimeoutError("timed out")
+                with selectors.DefaultSelector() as sel:
+                    sel.register(wake_r, selectors.EVENT_READ, "wake")
+                    sel.register(sock, selectors.EVENT_WRITE, "sock")
+                    while True:
+                        remaining = (
+                            None
+                            if deadline is None
+                            else max(0.0, deadline - time.monotonic())
+                        )
+                        if remaining is not None and remaining <= 0.0:
+                            raise TimeoutError("timed out")
+                        events = sel.select(remaining)
+                        ready = {key.data for key, _ in events}
+                        if "wake" in ready or self._closed.is_set():
+                            raise RuntimeError(self._closed_error)
+                        if "sock" in ready:
+                            break
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise TimeoutError("timed out")
                 err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
             if err != 0:
                 raise OSError(err, os.strerror(err))
