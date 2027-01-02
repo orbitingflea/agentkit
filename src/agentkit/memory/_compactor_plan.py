@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from agentkit.memory import (
     CONFLICTS_FILENAME,
@@ -24,6 +25,7 @@ from agentkit.memory._conflicts import (
     canonical_conflict_pair,
     format_conflicts_json,
     format_redirects,
+    partner_snapshot_from_item,
     resolve_redirect,
 )
 from agentkit.memory._ids import item_sort_key, pool_for_item_id, validate_item_id
@@ -62,12 +64,34 @@ class CompiledCompactorPlan:
     conflicts_resolved: int = 0
 
 
-def sha256_raw(raw: bytes) -> str:
-    return hashlib.sha256(raw).hexdigest()
+def req_str(obj: Mapping[str, Any], key: str, op: str) -> str:
+    val = obj.get(key)
+    if not isinstance(val, str) or not val.strip():
+        raise ValidationError(f"{op}: {key!r} must be a non-empty string")
+    return val.strip()
 
 
-def _pair_key(pair: tuple[str, str]) -> tuple[tuple[int, str], tuple[int, str]]:
-    return (item_sort_key(pair[0]), item_sort_key(pair[1]))
+def opt_str_list(obj: Mapping[str, Any], key: str, op: str) -> list[str]:
+    raw = obj.get(key)
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(
+        isinstance(x, str) and x.strip() for x in raw
+    ):
+        raise ValidationError(f"{op}: {key!r} must be a list of non-empty strings")
+    return [x.strip() for x in raw]
+
+
+def merge_sources(groups: Sequence[Sequence[str]]) -> tuple[str, ...]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for grp in groups:
+        for src in grp:
+            clean = src.strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                out.append(clean)
+    return tuple(out)
 
 
 class OpState:
@@ -115,12 +139,7 @@ class OpState:
         self.conflicts: dict[tuple[str, str], ConflictRecord] = {
             (c.id_a, c.id_b): c for c in routing.conflicts
         }
-        self._conflict_origins: dict[tuple[str, str], set[tuple[str, str]]] = {
-            pair: {pair} for pair in self.conflicts
-        }
-        self._migrated_aliases: dict[tuple[str, str], set[tuple[str, str]]] = {}
         self.redirects: list[RedirectEntry] = list(routing.redirects)
-        self._batch_redirects: dict[str, RedirectEntry] = {}
         self.existing_redir_olds: set[str] = {r.old_id for r in self.redirects}
         self.initial_buffer: set[str] = set(routing.buffer_ids)
         self.all_seen_ids: set[str] = set(self.live_items) | self.existing_redir_olds
@@ -140,7 +159,9 @@ class OpState:
     def track_read(self, rel: str) -> None:
         if rel not in self.read_deps:
             raw = self.before_files.get(rel)
-            self.read_deps[rel] = sha256_raw(raw) if raw is not None else None
+            self.read_deps[rel] = (
+                hashlib.sha256(raw).hexdigest() if raw is not None else None
+            )
 
     def owned(self, iid: str) -> Item:
         validate_item_id(iid)
@@ -186,25 +207,6 @@ class OpState:
             elif self.pool is Pool.LOCAL:
                 self._track_synced_partner(pid)
 
-    def _batch_targets(self, iid: str) -> tuple[str, ...]:
-        return resolve_redirect(iid, self._batch_redirects) or (iid,)
-
-    def _pair_exists_pre_op(self, pair: tuple[str, str]) -> bool:
-        return item_rel_path(pair[0]) in self.before_files and (
-            item_rel_path(pair[1]) in self.before_files
-            if pool_for_item_id(pair[1]) is self.pool
-            else pair[1] in self.synced_items
-        )
-
-    def _count_resolved_origins(self, origins: set[tuple[str, str]]) -> None:
-        remaining = {
-            orig
-            for cur, origs in self._conflict_origins.items()
-            if cur in self.conflicts
-            for orig in origs
-        }
-        self.conflicts_resolved += sum(1 for orig in origins if orig not in remaining)
-
     def add_resolved(self, id_x: str, id_y: str) -> None:
         pair = canonical_conflict_pair(id_x, id_y)
         if pair not in self._seen_resolved:
@@ -230,7 +232,7 @@ class OpState:
             iid, kw, summ, srcs, body, as_of=as_of, recorded_at=self.now_iso
         ).encode("utf-8")
         self.item_bytes[iid] = raw
-        rev = RevisionMarker(sha256=sha256_raw(raw))
+        rev = RevisionMarker(sha256=hashlib.sha256(raw).hexdigest())
         self.live_items[iid] = Item(
             id=iid,
             pool=self.pool,
@@ -261,146 +263,65 @@ class OpState:
             self.deleted_ids.append(iid)
             self.deleted_reasons.append((iid, reason))
 
-    def set_conflict(self, pair: tuple[str, str], record: ConflictRecord) -> None:
-        is_new = pair not in self.conflicts
-        self.conflicts[pair] = record
-        if is_new:
-            self._conflict_origins[pair] = {pair}
-
-    def redirect_item(self, old_id: str, new_ids: tuple[str, ...]) -> None:
-        if old_id not in self.existing_redir_olds:
-            entry = RedirectEntry(old_id=old_id, new_ids=new_ids, date=self.today)
-            self.redirects.append(entry)
-            self._batch_redirects[old_id] = entry
-            self.existing_redir_olds.add(old_id)
-        for pair in sorted((p for p in self.conflicts if old_id in p), key=_pair_key):
-            rec = self.conflicts[pair]
-            other = rec.id_b if rec.id_a == old_id else rec.id_a
-            is_cross_pool = pool_for_item_id(other) is not self.pool
-            del self.conflicts[pair]
-            origins = self._conflict_origins.pop(pair, set())
-            if is_cross_pool:
-                self._track_synced_partner(other)
-            else:
-                self.track_read(item_rel_path(other))
-            if all(nid == other for nid in new_ids):
-                for orig in sorted(origins, key=_pair_key):
-                    self.add_resolved(orig[0], orig[1])
-                if self._pair_exists_pre_op(pair):
-                    self.add_resolved(pair[0], pair[1])
-                self._count_resolved_origins(origins)
-                continue
-            self._migrated_aliases.setdefault(pair, set()).update(origins)
-            other_raw = None if is_cross_pool else self.item_bytes.get(other)
-            other_rev = (
-                sha256_raw(other_raw)
-                if other_raw is not None
-                else (rec.rev_b if rec.id_b == other else rec.rev_a)
+    def apply_record_conflict(self, raw_op: Mapping[str, Any]) -> None:
+        id_a, id_b = canonical_conflict_pair(
+            validate_item_id(req_str(raw_op, "id_a", "record_conflict")),
+            validate_item_id(req_str(raw_op, "id_b", "record_conflict")),
+        )
+        pool_a, pool_b = pool_for_item_id(id_a), pool_for_item_id(id_b)
+        if self.pool is Pool.SYNCED and (
+            pool_a is not Pool.SYNCED or pool_b is not Pool.SYNCED
+        ):
+            raise ValidationError(
+                f"H5 synced conflict cannot include local item ({id_a}, {id_b})"
             )
-            for nid in new_ids:
-                if nid == other:
-                    continue
-                new_pair = canonical_conflict_pair(nid, other)
-                existing = self.conflicts.get(new_pair)
-                if existing is not None:
-                    self._conflict_origins.setdefault(new_pair, set()).update(origins)
-                    live_s = (
-                        self.synced_items.get(new_pair[1]) if is_cross_pool else None
-                    )
-                    if (
-                        live_s is not None
-                        and rec.rev_b == live_s.revision.sha256
-                        and existing.rev_b != live_s.revision.sha256
-                    ):
-                        self.conflicts[new_pair] = replace(
-                            existing,
-                            rev_b=rec.rev_b,
-                            status=rec.status,
-                            partner_snapshot=rec.partner_snapshot,
-                        )
-                    continue
-                nid_rev = sha256_raw(self.item_bytes[nid])
-                rev_a, rev_b = (
-                    (nid_rev, other_rev) if new_pair[0] == nid else (other_rev, nid_rev)
+        if self.pool is Pool.LOCAL and pool_a is not Pool.LOCAL:
+            raise ValidationError(
+                f"local conflict must include a local item ({id_a}, {id_b})"
+            )
+        self.owned(id_a)
+        if pool_b is self.pool:
+            self.owned(id_b)
+            rev_b = hashlib.sha256(self.item_bytes[id_b]).hexdigest()
+            snap = None
+        else:
+            s_item = self.synced_items.get(id_b)
+            if s_item is None:
+                raise ValidationError(
+                    f"record_conflict: synced partner {id_b} not found"
                 )
-                self.conflicts[new_pair] = ConflictRecord(
-                    id_a=new_pair[0],
-                    id_b=new_pair[1],
-                    rev_a=rev_a,
-                    rev_b=rev_b,
-                    noted_at=rec.noted_at,
-                    recheck_after=rec.recheck_after,
-                    status=rec.status,
-                    partner_snapshot=rec.partner_snapshot if is_cross_pool else None,
-                )
-                self._conflict_origins[new_pair] = set(origins)
+            self.synced_read_deps[item_rel_path(id_b)] = s_item.revision.sha256
+            rev_b = s_item.revision.sha256
+            snap = partner_snapshot_from_item(s_item)
+        existing = self.conflicts.get((id_a, id_b))
+        self.conflicts[(id_a, id_b)] = ConflictRecord(
+            id_a=id_a,
+            id_b=id_b,
+            rev_a=hashlib.sha256(self.item_bytes[id_a]).hexdigest(),
+            rev_b=rev_b,
+            noted_at=existing.noted_at if existing is not None else self.now_iso,
+            recheck_after=existing.recheck_after if existing is not None else None,
+            status="open",
+            partner_snapshot=snap,
+        )
 
-    def resolve_conflict(self, raw_a: str, raw_b: str, action: str) -> None:
-        id_x = validate_item_id(raw_a)
-        id_y = validate_item_id(raw_b)
+    def apply_resolve_conflict(self, raw_op: Mapping[str, Any]) -> None:
+        id_x = validate_item_id(req_str(raw_op, "id_a", "resolve_conflict"))
+        id_y = validate_item_id(req_str(raw_op, "id_b", "resolve_conflict"))
+        action = req_str(raw_op, "action", "resolve_conflict")
         if action not in {"keep_a", "keep_b", "dismiss"}:
             raise ValidationError(f"resolve_conflict: invalid action {action!r}")
         pair = canonical_conflict_pair(id_x, id_y)
+        self.add_resolved(pair[0], pair[1])
         if pair in self.conflicts:
             del self.conflicts[pair]
-            origins = self._conflict_origins.pop(pair, set())
-            self._count_resolved_origins(origins)
-            self._track_pair_reads(pair)
-            if origins:
-                for orig in sorted(origins, key=_pair_key):
-                    self.add_resolved(orig[0], orig[1])
-                if self._pair_exists_pre_op(pair):
-                    self.add_resolved(pair[0], pair[1])
-            else:
-                self.add_resolved(pair[0], pair[1])
-        else:
-            target_origins = self._migrated_aliases.get(pair) or {pair}
-            for orig in sorted(target_origins, key=_pair_key):
-                self.add_resolved(orig[0], orig[1])
-            target_pairs = {
-                canonical_conflict_pair(tx, ty)
-                for tx in self._batch_targets(pair[0])
-                for ty in self._batch_targets(pair[1])
-                if tx != ty
-            }
-            migrated = [
-                cur
-                for cur in sorted(target_pairs, key=_pair_key)
-                if cur in self.conflicts
-                and (self._conflict_origins.get(cur, set()) & target_origins)
-            ]
-            if migrated:
-                removed: set[tuple[str, str]] = set()
-                for cur in migrated:
-                    hit = self._conflict_origins[cur] & target_origins
-                    removed.update(hit)
-                    self._conflict_origins[cur] -= hit
-                    if not self._conflict_origins[cur]:
-                        del self.conflicts[cur]
-                        del self._conflict_origins[cur]
-                    if self._pair_exists_pre_op(cur):
-                        self.add_resolved(cur[0], cur[1])
-                self._count_resolved_origins(removed)
+            self.conflicts_resolved += 1
         winner = id_x if action == "keep_a" else (id_y if action == "keep_b" else "")
         loser = id_y if action == "keep_a" else (id_x if action == "keep_b" else "")
         if loser:
-            if not self._is_live_winner(winner) and winner in self._batch_redirects:
-                targets = self._batch_targets(winner)
-                if len(targets) == 1 and targets[0] != loser:
-                    winner = targets[0]
-                    remapped = canonical_conflict_pair(winner, loser)
-                    if self._pair_exists_pre_op(remapped):
-                        self.add_resolved(remapped[0], remapped[1])
             if pool_for_item_id(loser) is not self.pool:
                 raise ValidationError(
                     f"H5 {self.pool.value} compactor cannot delete {loser}"
-                )
-            if loser in self._batch_redirects and self._batch_targets(loser) != (
-                winner,
-            ):
-                raise ValidationError(
-                    f"resolve_conflict: loser {loser} was redirected; "
-                    "resolve the migrated conflict or use dismiss"
                 )
             if not self._is_live_winner(winner):
                 raise ValidationError(f"resolve_conflict: winner {winner} is missing")

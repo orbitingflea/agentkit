@@ -112,10 +112,12 @@ def verify_requested_sources(
     receipt_log: Path,
     state_dir: Path,
     verified_synced_revs: dict[str, str] | None = None,
+    max_items: int = 30,
 ) -> tuple[str, int]:
     """Resolve requested item sources via `show_source()`, issuing receipts for verified hits."""
     lines: list[str] = []
     unverified_count = 0
+    processed_count = 0
     resolved_synced_targets: set[str] = set()
 
     def _show(local_root: Path | None, item_id: str) -> tuple[ResolvedSource, ...]:
@@ -176,6 +178,16 @@ def verify_requested_sources(
     for tid in dict.fromkeys(target.strip() for target in targets):
         if tid in resolved_synced_targets:
             continue
+        if processed_count >= max_items:
+            lines.append(
+                render(
+                    "memory/wake#unverified",
+                    id=tid,
+                    error=f"verification limit ({max_items}) reached; verify in a follow-up call",
+                )
+            )
+            unverified_count += 1
+            continue
         is_live_synced = False
         try:
             item_pool = pool_for_item_id(validate_item_id(tid))
@@ -198,10 +210,13 @@ def verify_requested_sources(
                                 targets=", ".join(live_targets),
                             )
                         )
-                        for target_id in live_targets:
-                            if target_id in resolved_synced_targets:
-                                continue
+                        unseen = [
+                            t for t in live_targets if t not in resolved_synced_targets
+                        ]
+                        budget = max(0, max_items - processed_count)
+                        for target_id in unseen[:budget]:
                             resolved_synced_targets.add(target_id)
+                            processed_count += 1
                             try:
                                 target_results = _show(None, target_id)
                             except AgentKitMemoryError as exc:
@@ -217,6 +232,19 @@ def verify_requested_sources(
                             _record_results(
                                 target_id, target_results, is_live_synced=True
                             )
+                        overflow = unseen[budget:]
+                        if overflow:
+                            lines.append(
+                                render(
+                                    "memory/wake#unverified",
+                                    id=tid,
+                                    error=(
+                                        f"redirect expanded past {max_items} IDs; "
+                                        f"verify directly: {', '.join(overflow)}"
+                                    ),
+                                )
+                            )
+                            unverified_count += 1
                         continue
                     results = _show(local, tid)
             else:
@@ -224,9 +252,11 @@ def verify_requested_sources(
         except AgentKitMemoryError as exc:
             lines.append(render("memory/wake#unverified", id=tid, error=exc))
             unverified_count += 1
+            processed_count += 1
             continue
         if is_live_synced:
             resolved_synced_targets.add(tid)
+        processed_count += 1
         _record_results(
             tid, results, is_live_synced=is_live_synced, is_blocked=is_blocked
         )

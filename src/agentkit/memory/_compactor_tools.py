@@ -313,6 +313,7 @@ class CompactorToolSession:
             receipt_log=self.receipt_log,
             state_dir=self.state_dir,
             verified_synced_revs=self.seen_synced_revs,
+            max_items=_MAX_VERIFY_IDS,
         )
         if unv > 0:
             _log_event_safe(
