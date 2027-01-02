@@ -46,14 +46,14 @@ _MAX_SAFE_NEXT_ID = 10**18 - 1
 def _highest_seen_id(pinned: PinnedDir) -> int:
     highest = 0
     for name in pinned.list_entries():
-        if name.endswith(".md") and TASK_ID_RE.fullmatch(name[:-3]) is not None:
-            highest = max(highest, task_number(name[:-3]))
-        elif (
-            name.startswith(".")
-            and name.endswith(".lock")
-            and TASK_ID_RE.fullmatch(name[1:-5]) is not None
-        ):
-            highest = max(highest, task_number(name[1:-5]))
+        if name.endswith(".md"):
+            stem = name[:-3]
+        elif name.startswith(".") and name.endswith(".lock"):
+            stem = name[1:-5]
+        else:
+            continue
+        if (match := TASK_ID_RE.fullmatch(stem)) is not None:
+            highest = max(highest, int(match.group(1)))
     return highest
 
 
@@ -152,7 +152,7 @@ class TaskStore:
         with open_root_dir(self._root, create=False) as pinned:
             if pinned is None:
                 return []
-            for name in pinned.scan_task_names():
+            for name in pinned.list_task_names():
                 stem = name[:-3]
                 try:
                     text = pinned.read_regular_text(name)

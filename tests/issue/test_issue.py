@@ -30,6 +30,8 @@ from agentkit._issue_tracker import (
 from agentkit._issue_tracker._client import RemoteTracker
 from agentkit._store_access._tokens import issue_token, write_client_config
 
+_SRC = Path(__file__).resolve().parents[2] / "src"
+
 
 @pytest.fixture(autouse=True)
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -63,11 +65,13 @@ def owner_folder(tmp_path: Path) -> Iterator[Path]:
     server = IssueServer(("127.0.0.1", 0), root=root, tokens_path=tokens)
     thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
-    _use_owner(f"http://127.0.0.1:{server.server_address[1]}")
-    yield root
-    server.shutdown()
-    server.server_close()
-    thread.join()
+    try:
+        _use_owner(f"http://127.0.0.1:{server.server_address[1]}")
+        yield root
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 @pytest.fixture(params=["owner", "client"])
@@ -121,6 +125,7 @@ def test_bad_requests_change_nothing(tracker: IssueTracker) -> None:
         {"repo": "app", "title": "Bad"},
         {"repo": "acme/app", "title": " \n"},
         {"repo": "acme/app", "title": "Bad", "labels": [""]},
+        {"repo": "acme/app", "title": "Bad", "labels": "nit"},
         {"repo": "acme/app", "title": "Bad", "body": "\ud800"},
     ):
         with pytest.raises(ValidationError):
@@ -129,6 +134,9 @@ def test_bad_requests_change_nothing(tracker: IssueTracker) -> None:
     state: Any = "done"
     with pytest.raises(ValidationError):
         tracker.update("i-1", state=state)
+    bad_labels: Any = "nit"
+    with pytest.raises(ValidationError):
+        tracker.update("i-1", labels=bad_labels)
     for bad in ("1", "i-01", "../i-1", ""):
         with pytest.raises(IssueError):
             tracker.get(bad)
@@ -136,6 +144,17 @@ def test_bad_requests_change_nothing(tracker: IssueTracker) -> None:
         with pytest.raises(IssueNotFoundError, match="no issue i-9"):
             call("i-9")
     assert tracker.find(state=None) == [issue]
+
+
+def test_bad_local_mutations_do_not_create_root() -> None:
+    tracker = open_tracker()
+    with pytest.raises(ValidationError):
+        tracker.create(repo="bad", title="Nope")
+    with pytest.raises(ValidationError):
+        tracker.update("../bad", title="Nope")
+    with pytest.raises(IssueNotFoundError, match="no issue i-9"):
+        tracker.update("i-9", title="Nope")
+    assert not default_root().exists()
 
 
 def test_one_document_per_issue() -> None:
@@ -289,7 +308,15 @@ def test_windows_can_load_the_tracker() -> None:
         "for name in tracker.__all__:\n"
         "    getattr(tracker, name)\n"
     )
-    subprocess.run([sys.executable, "-c", script], check=True)
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            filter(None, [str(_SRC), os.environ.get("PYTHONPATH")])
+        ),
+    }
+    env.pop("AGENT_LAUNCH_HOOK", None)
+    env.pop("AGENTKIT_LAUNCH_HOOK", None)
+    subprocess.run([sys.executable, "-c", script], env=env, check=True)
 
 
 def test_command_line(

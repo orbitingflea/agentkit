@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Literal, Protocol, get_args
 
 IssueState = Literal["open", "closed"]
+_STATES: tuple[str, ...] = get_args(IssueState)
 ISSUE_ID_RE = re.compile(r"i-([1-9][0-9]{0,8})", re.ASCII)
 _REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
@@ -59,7 +60,7 @@ class Issue:
             raise ValidationError(f"invalid issue ID: {self.id!r}")
         if not _REPO_RE.fullmatch(_text(self.repo, "repo")):
             raise ValidationError(f"expected a repo as 'owner/name': {self.repo!r}")
-        if self.state not in get_args(IssueState):
+        if self.state not in _STATES:
             raise ValidationError(f"invalid state: {self.state!r}")
         if not isinstance(self.labels, (list, tuple)):
             raise ValidationError("labels must be a list")
@@ -85,7 +86,7 @@ class Issue:
             raise ValidationError(f"malformed issue: {exc}") from exc
 
     def fields(self) -> dict[str, object]:
-        return {**asdict(self)}
+        return asdict(self)
 
 
 class IssueTracker(Protocol):

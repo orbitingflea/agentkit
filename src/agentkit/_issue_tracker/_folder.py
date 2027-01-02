@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 from collections.abc import Generator, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from agentkit._issue_tracker._types import (
@@ -49,6 +50,11 @@ def parse_issue(text: str) -> Issue:
         except ValueError as exc:
             raise ValidationError(f"{name}: expected a JSON value") from exc
     return Issue.from_fields({**fields, "body": body})
+
+
+def _check_id(issue_id: str) -> None:
+    if not ISSUE_ID_RE.fullmatch(issue_id):
+        raise ValidationError(f"invalid issue ID: {issue_id!r}")
 
 
 def _now() -> str:
@@ -112,30 +118,29 @@ class IssueFolder:
         self, *, repo: str, title: str, body: str = "", labels: Sequence[str] = ()
     ) -> Issue:
         now = _now()
+        template = Issue(
+            id="i-1",
+            repo=repo,
+            title=title,
+            state="open",
+            labels=labels,
+            created_at=now,
+            updated_at=now,
+            body=body,
+        )
         with self._locked():
             numbers = self._numbers()
-            issue = Issue(
-                id=f"i-{max(numbers, default=0) + 1}",
-                repo=repo,
-                title=title,
-                state="open",
-                labels=labels,
-                created_at=now,
-                updated_at=now,
-                body=body,
-            )
             for known in (self.get(f"i-{n}") for n in numbers):
                 if (known.repo, known.title, known.body) == (
-                    issue.repo,
-                    issue.title,
-                    issue.body,
+                    template.repo,
+                    template.title,
+                    template.body,
                 ):
                     return known
-            return self._write(issue)
+            return self._write(replace(template, id=f"i-{max(numbers, default=0) + 1}"))
 
     def get(self, issue_id: str) -> Issue:
-        if not ISSUE_ID_RE.fullmatch(issue_id):
-            raise ValidationError(f"invalid issue ID: {issue_id!r}")
+        _check_id(issue_id)
         path = self._root / f"{issue_id}.md"
         try:
             issue = parse_issue(path.read_text(encoding="utf-8"))
@@ -171,9 +176,10 @@ class IssueFolder:
         labels: Sequence[str] | None = None,
         state: IssueState | None = None,
     ) -> Issue:
+        _check_id(issue_id)
+        if not self._root.exists() and not self._root.is_symlink():
+            raise IssueNotFoundError(f"no issue {issue_id}")
         with self._locked():
-            from dataclasses import replace
-
             issue = self.get(issue_id)
             return self._write(
                 replace(
