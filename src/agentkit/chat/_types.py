@@ -6,13 +6,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol, TypedDict
 
+from agentkit.chat._constants import ENV_SOCKET, ENV_TOKEN  # noqa: F401
 from agentkit.chat._voice_part import VoicePart
 
 ThreadStatus = Literal["open", "done"]
 MessageRole = Literal["user", "agent"]
-
-ENV_SOCKET = "AGENTKIT_CHAT_SOCKET"
-ENV_TOKEN = "AGENTKIT_CHAT_TOKEN"
 
 
 class SessionInvalidError(RuntimeError):

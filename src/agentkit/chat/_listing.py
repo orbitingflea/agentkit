@@ -13,12 +13,11 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast
 
 from agentkit._markdown import render
+from agentkit.chat._constants import DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT
 from agentkit.chat._types import Channel, ListedThread, Message
 from agentkit.chat._validate import opt_bool, opt_str
 
 ListStatus = Literal["open", "done", "all"]
-DEFAULT_LIST_LIMIT = 30
-MAX_LIST_LIMIT = 200
 _MAX_TITLE_CHARS = 100
 _LINE_BREAK_RE = re.compile(r"\r\n|[\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 _REL_RE = re.compile(r"^([1-9]\d*)([smhdw])$", re.IGNORECASE)

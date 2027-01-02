@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import argparse
 import importlib
-import json
 import os
 import sys
 from collections.abc import Sequence
 from typing import Any
 
-from agentkit._markdown import render
-from agentkit.chat._attachments import close_fds, open_regular_file_fd
-from agentkit.chat._listing import DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, parse_list_query
-from agentkit.chat._rpc import IPCError, send_command
-from agentkit.chat._types import ENV_SOCKET, ENV_TOKEN
+from agentkit.chat._constants import (
+    DEFAULT_LIST_LIMIT,
+    ENV_SOCKET,
+    ENV_TOKEN,
+    MAX_LIST_LIMIT,
+)
 
 _FRONTENDS = {
     "t3": "t3code",
@@ -26,8 +26,8 @@ _FRONTENDS = {
     "meeting": "meeting",
     "zoom-web": "zoom_web",
 }
-_QUOTE = render("chat/cli#quote")
-_STDIN = render("chat/cli#stdin")
+_QUOTE_TAG = "__AGENTKIT_CHAT_QUOTE__"
+_STDIN_TAG = "__AGENTKIT_CHAT_STDIN__"
 _CH_TH = "Channel ID that holds the thread, when the ID or key is in several channels."
 _CH_OPT = "Channel ID that holds --thread, when the ID or key is in several channels."
 _LIST_F = ("channel", "all", "status", "limit", "search", "since", "until")
@@ -73,7 +73,7 @@ _KW: dict[str, dict[str, Any]] = {
 }
 _ARGS: dict[str, dict[str, str]] = {
     "post": {
-        "text": f"Message text, or '-' to read stdin {_STDIN}",
+        "text": f"Message text, or '-' to read stdin {_STDIN_TAG}",
         "--after": "Latest message ID read in this thread (e.g. m-1-a1b2c3), or 'none' if no other messages exist.",
         "--reply-to": "Reply to an existing message ID (e.g. m-1-a1b2c3).",
         "--force-no-edit": "Bypass the duplicate-repost guard when a separate message is needed.",
@@ -81,7 +81,7 @@ _ARGS: dict[str, dict[str, str]] = {
     "edit": {
         "--last": "Edit your latest message in this thread without passing a message ID.",
         "msg_id": "Thread message ID (e.g. m-1-a1b2c3), omitted when using --last.",
-        "text": f"Replacement text, or '-' to read stdin {_STDIN}",
+        "text": f"Replacement text, or '-' to read stdin {_STDIN_TAG}",
     },
     "delete": {"msg_id": "Thread message ID (e.g. m-1-a1b2c3)."},
     "list": {
@@ -109,7 +109,7 @@ _ARGS: dict[str, dict[str, str]] = {
         "--channel": _CH_TH,
     },
     "open-thread": {
-        "text": f"Opening message text, or '-' to read stdin {_STDIN}",
+        "text": f"Opening message text, or '-' to read stdin {_STDIN_TAG}",
         "--title": "Title for the new thread.",
         "--prompt": "Initial instruction to start the new session immediately, or '-' to read stdin.",
         "--channel": "Channel ID for the new thread (defaults to the current channel).",
@@ -118,7 +118,28 @@ _ARGS: dict[str, dict[str, str]] = {
 }
 
 
-class _SubParser(argparse.ArgumentParser):
+class _HelpParser(argparse.ArgumentParser):
+    """Defer Markdown help rendering until help text is actually formatted."""
+
+    def format_help(self) -> str:
+        need_quote = bool(self.epilog and _QUOTE_TAG in self.epilog)
+        need_stdin = any(
+            isinstance(a.help, str) and _STDIN_TAG in a.help for a in self._actions
+        )
+        if need_quote or need_stdin:
+            from agentkit._markdown import render
+
+            if need_quote and self.epilog is not None:
+                self.epilog = self.epilog.replace(_QUOTE_TAG, render("chat/cli#quote"))
+            if need_stdin:
+                stdin_note = render("chat/cli#stdin")
+                for action in self._actions:
+                    if isinstance(action.help, str) and _STDIN_TAG in action.help:
+                        action.help = action.help.replace(_STDIN_TAG, stdin_note)
+        return super().format_help()
+
+
+class _SubParser(_HelpParser):
     """Allow options between `msg_id` and `text` on `edit` across Python versions."""
 
     def parse_known_args(
@@ -139,12 +160,12 @@ class _SubParser(argparse.ArgumentParser):
 
 def build_parser(prog: str = "agentkit chat") -> argparse.ArgumentParser:
     def ep(u: str) -> str:
-        return f"Default example: {prog} {u}. {_QUOTE}"
+        return f"Default example: {prog} {u}. {_QUOTE_TAG}"
 
     description = "Platform-neutral agent CLI for agentkit chat threads."
     if prog == "agentkit chat":
         description += f" Bridges: {', '.join(_FRONTENDS)}. Run {prog} <bridge> --help."
-    parser = argparse.ArgumentParser(
+    parser = _HelpParser(
         prog=prog,
         description=description,
         epilog=ep(_EPILOGS["post"]),
@@ -181,6 +202,8 @@ def _check_args(a: argparse.Namespace) -> str:
     if getattr(a, "limit", None) is not None and a.limit < 1:
         return "--limit must be >= 1"
     if a.cmd == "list":
+        from agentkit.chat._listing import parse_list_query
+
         try:
             parse_list_query(_fields(a, *_LIST_F))
         except ValueError as exc:
@@ -281,10 +304,14 @@ def run_cli(
     if err := _check_args(args):
         print(f"{prog} {args.cmd}: {err}", file=sys.stderr)
         return 2
+    from agentkit.chat._rpc import IPCError, send_command
+
     fds: list[int] = []
     try:
         pay = _build_payload(args)
         if getattr(args, "files", None):
+            from agentkit.chat._attachments import open_regular_file_fd
+
             names: list[str] = []
             for path in args.files:
                 name, fd = open_regular_file_fd(path)
@@ -296,9 +323,14 @@ def run_cli(
         print(f"{prog}: {exc}", file=sys.stderr)
         return 1
     finally:
-        close_fds(fds)
+        if fds:
+            from agentkit.chat._attachments import close_fds
+
+            close_fds(fds)
     c = args.cmd
     if c == "feed":
+        import json
+
         print(json.dumps(res, ensure_ascii=False))
     elif c in ("list", "read"):
         if res["text"]:

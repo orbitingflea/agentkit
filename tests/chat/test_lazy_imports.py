@@ -24,11 +24,15 @@ from agentkit.chat.t3code import ENV_T3_SOCKET, ENV_T3_THREAD_ID, T3Bridge
 SRC = Path(__file__).resolve().parents[2] / "src"
 
 _FORBIDDEN_CHAT_CLI_MODULES = (
+    "agentkit._slots",
+    "agentkit.chat._attachments",
     "agentkit.chat._core",
     "agentkit.chat._core_outbox",
     "agentkit.chat._external",
+    "agentkit.chat._fsio",
     "agentkit.chat._ipc",
     "agentkit.chat._leak_guard",
+    "agentkit.chat._listing",
     "agentkit.chat._prompts",
     "agentkit.chat._repost_guard",
     "agentkit.chat._router",
@@ -40,8 +44,20 @@ _FORBIDDEN_CHAT_CLI_MODULES = (
     "agentkit.chat._store_cache",
     "agentkit.chat._store_meta",
     "agentkit.chat._subprocess",
+    "agentkit.chat._types",
     "agentkit.chat.testing",
     "asyncio",
+    "dataclasses",
+    "difflib",
+    "logging",
+    "socketserver",
+    "tempfile",
+)
+
+_FORBIDDEN_CHAT_HELP_MODULES = (
+    *_FORBIDDEN_CHAT_CLI_MODULES,
+    "agentkit.chat._rpc",
+    "socket",
 )
 
 _FORBIDDEN_T3_CLI_MODULES = (
@@ -55,6 +71,12 @@ _FORBIDDEN_T3_CLI_MODULES = (
     "agentkit.chat._t3_watcher",
     "http.client",
     "urllib.request",
+)
+
+_FORBIDDEN_T3_HELP_MODULES = (
+    *_FORBIDDEN_T3_CLI_MODULES,
+    "agentkit.chat._rpc",
+    "socket",
 )
 
 
@@ -204,8 +226,8 @@ def test_chat_lazy_exports_reject_unknown_attribute_statically(
 @pytest.mark.parametrize(
     ("argv", "forbidden"),
     [
-        (["chat", "--help"], _FORBIDDEN_CHAT_CLI_MODULES),
-        (["chat", "t3", "--help"], _FORBIDDEN_T3_CLI_MODULES),
+        (["chat", "--help"], _FORBIDDEN_CHAT_HELP_MODULES),
+        (["chat", "t3", "--help"], _FORBIDDEN_T3_HELP_MODULES),
     ],
 )
 def test_chat_help_skips_heavy_imports(
@@ -229,9 +251,65 @@ assert rc == 0
 print(json.dumps({{"stdout": buf.getvalue(), "modules": sorted(sys.modules)}}))
 """
     data = _run_probe(probe, home=home)
-    assert "usage: agentkit " in str(data["stdout"])
+    stdout = str(data["stdout"])
+    flat = " ".join(stdout.split())
+    assert "usage: agentkit " in stdout
+    assert "shell arguments containing backticks" in flat
+    assert "__AGENTKIT_CHAT_" not in stdout
     loaded = set(data["modules"])
     unexpected = sorted(mod for mod in forbidden if mod in loaded)
+    assert not unexpected, unexpected
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected_snippets"),
+    [
+        (
+            ["chat", "post", "--help"],
+            ("shell arguments containing backticks", "prefer `- <<'MSG'`"),
+        ),
+        (
+            ["chat", "edit", "--help"],
+            ("shell arguments containing backticks", "prefer `- <<'MSG'`"),
+        ),
+        (
+            ["chat", "open-thread", "--help"],
+            ("shell arguments containing backticks", "prefer `- <<'MSG'`"),
+        ),
+        (
+            ["chat", "list", "--help"],
+            ("default: 30, max: 200",),
+        ),
+    ],
+)
+def test_chat_subcommand_help_renders_lazy_markdown_and_skips_heavy_imports(
+    tmp_path: Path,
+    argv: list[str],
+    expected_snippets: tuple[str, ...],
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    probe = f"""
+import contextlib, io, json, sys
+from agentkit.cli import main
+
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    try:
+        rc = main({argv!r})
+    except SystemExit as exc:
+        rc = exc.code
+assert rc == 0
+print(json.dumps({{"stdout": buf.getvalue(), "modules": sorted(sys.modules)}}))
+"""
+    data = _run_probe(probe, home=home)
+    stdout = str(data["stdout"])
+    flat = " ".join(stdout.split())
+    for snippet in expected_snippets:
+        assert snippet in flat
+    assert "__AGENTKIT_CHAT_" not in stdout
+    loaded = set(data["modules"])
+    unexpected = sorted(mod for mod in _FORBIDDEN_CHAT_HELP_MODULES if mod in loaded)
     assert not unexpected, unexpected
 
 
@@ -297,3 +375,68 @@ print(json.dumps({"stdout": buf.getvalue(), "modules": sorted(sys.modules)}))
     loaded = set(data["modules"])
     unexpected = sorted(mod for mod in _FORBIDDEN_CHAT_CLI_MODULES if mod in loaded)
     assert not unexpected, unexpected
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected_cmd", "response", "expected_out"),
+    [
+        (["chat", "thread-id"], "thread-id", {"thread_id": "t-123"}, "t-123"),
+        (
+            ["chat", "post", "hello"],
+            "post",
+            {"msg_id": "m-1-aaa"},
+            "m-1-aaa",
+        ),
+    ],
+)
+def test_chat_hot_commands_skip_markdown_and_heavy_imports(
+    tmp_path: Path,
+    argv: list[str],
+    expected_cmd: str,
+    response: dict[str, object],
+    expected_out: str,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+
+    def handler(
+        _session_id: str, cmd: str, _args: dict[str, object]
+    ) -> dict[str, object]:
+        assert cmd == expected_cmd
+        return dict(response)
+
+    srv = IPCServer(handler)
+    try:
+        tok = srv.issue_token("sess-1")
+        probe = f"""
+import contextlib, io, json, sys
+from agentkit.cli import main
+
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = main({argv!r})
+assert rc == 0
+print(json.dumps({{"stdout": buf.getvalue(), "modules": sorted(sys.modules)}}))
+"""
+        data = _run_probe(
+            probe,
+            home=home,
+            env_extra={ENV_SOCKET: srv.socket_path, ENV_TOKEN: tok},
+        )
+    finally:
+        srv.close()
+
+    assert expected_out in str(data["stdout"])
+    loaded = set(data["modules"])
+    forbidden = (*_FORBIDDEN_CHAT_CLI_MODULES, "agentkit._markdown")
+    unexpected = sorted(mod for mod in forbidden if mod in loaded)
+    assert not unexpected, unexpected
+
+
+def test_chat_constants_reexported_by_types_and_listing() -> None:
+    from agentkit.chat import _constants, _listing, _types
+
+    assert _types.ENV_SOCKET is _constants.ENV_SOCKET
+    assert _types.ENV_TOKEN is _constants.ENV_TOKEN
+    assert _listing.DEFAULT_LIST_LIMIT == _constants.DEFAULT_LIST_LIMIT
+    assert _listing.MAX_LIST_LIMIT == _constants.MAX_LIST_LIMIT

@@ -2,34 +2,24 @@
 
 from __future__ import annotations
 
-import array
-import contextlib
 import json
-import logging
-import os
 import socket
-import socketserver
-import stat
-import threading
-from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
-from pathlib import Path
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
-from agentkit.chat._attachments import close_fds, open_ipc_attachments
-from agentkit.chat._validate import seconds
+if TYPE_CHECKING:
+    import socketserver
+    from collections.abc import Callable, Sequence
+    from contextlib import AbstractContextManager
+    from pathlib import Path
 
-logger = logging.getLogger(__name__)
+    RpcHandler = Callable[[str, str, dict[str, Any]], dict[str, Any]]
+    RequestGate = Callable[[str, str, dict[str, Any]], AbstractContextManager[str]]
 
 MAX_LINE_BYTES = 16 * 1024 * 1024
 MAX_IPC_FDS = 16
 DEFAULT_IO_TIMEOUT = 30.0
 _FILE_COMMANDS = frozenset({"post", "open-thread"})
-
-RpcHandler = Callable[[str, str, dict[str, Any]], dict[str, Any]]
-RequestGate = Callable[[str, str, dict[str, Any]], AbstractContextManager[str]]
-
-_FD_ITEMSIZE = array.array("i").itemsize
+_TRACKED_SERVER_CLS: type[Any] | None = None
 
 
 class IPCError(RuntimeError):
@@ -38,9 +28,12 @@ class IPCError(RuntimeError):
 
 def recv_request(sock: socket.socket) -> tuple[bytes, list[int]]:
     """Read one newline-terminated JSON request and any `SCM_RIGHTS` fds."""
+    import array
+
+    fd_itemsize = array.array("i").itemsize
     buf = bytearray()
     fds: list[int] = []
-    cmsg_space = socket.CMSG_SPACE(MAX_IPC_FDS * _FD_ITEMSIZE)
+    cmsg_space = socket.CMSG_SPACE(MAX_IPC_FDS * fd_itemsize)
     try:
         while True:
             chunk, ancdata, flags, _ = sock.recvmsg(
@@ -49,7 +42,7 @@ def recv_request(sock: socket.socket) -> tuple[bytes, list[int]]:
             for cmsg_level, cmsg_type, cmsg_data in ancdata:
                 if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:
                     received = array.array("i")
-                    usable = len(cmsg_data) - (len(cmsg_data) % _FD_ITEMSIZE)
+                    usable = len(cmsg_data) - (len(cmsg_data) % fd_itemsize)
                     received.frombytes(cmsg_data[:usable])
                     fds.extend(received)
             if flags & socket.MSG_CTRUNC or len(fds) > MAX_IPC_FDS:
@@ -60,7 +53,10 @@ def recv_request(sock: socket.socket) -> tuple[bytes, list[int]]:
             if b"\n" in chunk or len(buf) > MAX_LINE_BYTES:
                 break
     except BaseException:
-        close_fds(fds)
+        if fds:
+            from agentkit.chat._attachments import close_fds
+
+            close_fds(fds)
         raise
     nl = buf.find(b"\n")
     return bytes(buf[: nl + 1] if nl >= 0 else buf), fds
@@ -68,6 +64,9 @@ def recv_request(sock: socket.socket) -> tuple[bytes, list[int]]:
 
 def prepare_socket_path(socket_path: str | Path) -> Path:
     """Validate and clean a stale fixed Unix socket path before binding."""
+    import stat
+    from pathlib import Path
+
     path = Path(socket_path).absolute()
     if path.is_symlink():
         raise ValueError(f"Bridge socket path is a symlink: {path}")
@@ -90,34 +89,44 @@ def prepare_socket_path(socket_path: str | Path) -> Path:
     raise RuntimeError("Bridge socket is already in use")
 
 
-class _TrackedUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+def _tracked_unix_server_cls() -> type[Any]:
+    global _TRACKED_SERVER_CLS
+    if _TRACKED_SERVER_CLS is None:
+        import socketserver
 
-    def __init__(
-        self,
-        server_address: str,
-        handler_cls: type[socketserver.BaseRequestHandler],
-        owner: UnixRpcServer,
-    ) -> None:
-        self._owner = owner
-        super().__init__(server_address, handler_cls)
+        class _TrackedUnixServer(
+            socketserver.ThreadingMixIn, socketserver.UnixStreamServer
+        ):
+            daemon_threads = True
 
-    def process_request(self, request: Any, client_address: Any) -> None:
-        if not self._owner._begin_conn():
-            self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, client_address)
-        except BaseException:
-            self.shutdown_request(request)
-            self._owner._finish_conn()
-            raise
+            def __init__(
+                self,
+                server_address: str,
+                handler_cls: type[socketserver.BaseRequestHandler],
+                owner: UnixRpcServer,
+            ) -> None:
+                self._owner = owner
+                super().__init__(server_address, handler_cls)
 
-    def process_request_thread(self, request: Any, client_address: Any) -> None:
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self._owner._finish_conn()
+            def process_request(self, request: Any, client_address: Any) -> None:
+                if not self._owner._begin_conn():
+                    self.shutdown_request(request)
+                    return
+                try:
+                    super().process_request(request, client_address)
+                except BaseException:
+                    self.shutdown_request(request)
+                    self._owner._finish_conn()
+                    raise
+
+            def process_request_thread(self, request: Any, client_address: Any) -> None:
+                try:
+                    super().process_request_thread(request, client_address)
+                finally:
+                    self._owner._finish_conn()
+
+        _TRACKED_SERVER_CLS = _TrackedUnixServer
+    return _TRACKED_SERVER_CLS
 
 
 class UnixRpcServer:
@@ -140,6 +149,12 @@ class UnixRpcServer:
         thread_name: str = "agentkit-chat-rpc",
         closed_error: str = "RPC server is closed",
     ) -> None:
+        import os
+        import threading
+        from pathlib import Path
+
+        from agentkit.chat._validate import seconds
+
         self._io_timeout = seconds(io_timeout, "io_timeout")
         self._handler = handler
         self._enter_request = enter_request
@@ -157,9 +172,10 @@ class UnixRpcServer:
         )
         self._socket_path = str(path)
         self._sock_id: tuple[int, int] | None = None
-        server: _TrackedUnixServer | None = None
+        server_cls = _tracked_unix_server_cls()
+        server: Any = None
         try:
-            server = _TrackedUnixServer(self._socket_path, self._handler_class(), self)
+            server = server_cls(self._socket_path, self._handler_class(), self)
             st = path.lstat()
             self._sock_id = (st.st_dev, st.st_ino)
             os.chmod(self._socket_path, 0o600)
@@ -209,6 +225,8 @@ class UnixRpcServer:
 
     def close(self) -> None:
         """Stop accepting connections, optionally unlink socket, and drain in-flight."""
+        import contextlib
+
         with self._cond:
             if self._closed:
                 while not self._close_done:
@@ -233,6 +251,8 @@ class UnixRpcServer:
         # so a replacement socket at this path can never share `_sock_id`.
         if self._sock_id is None:
             return
+        from pathlib import Path
+
         path = Path(self._socket_path)
         try:
             st = path.lstat()
@@ -242,6 +262,11 @@ class UnixRpcServer:
             pass
 
     def _handler_class(self) -> type[socketserver.BaseRequestHandler]:
+        import contextlib
+        import socketserver
+
+        from agentkit.chat._attachments import close_fds
+
         owner = self
 
         class RequestHandler(socketserver.BaseRequestHandler):
@@ -290,6 +315,8 @@ class UnixRpcServer:
         with self._cond:
             if self._closed:
                 return {"ok": False, "error": self._closed_error}
+        import contextlib
+
         try:
             with contextlib.ExitStack() as stack:
                 principal = (
@@ -298,6 +325,8 @@ class UnixRpcServer:
                     else token
                 )
                 if cmd in _FILE_COMMANDS and ("files" in args or fds):
+                    from agentkit.chat._attachments import open_ipc_attachments
+
                     args = {
                         **args,
                         "files": open_ipc_attachments(
@@ -308,7 +337,9 @@ class UnixRpcServer:
                     raise ValueError("unexpected file descriptors")
                 result = self._handler(principal, cmd, args)
         except Exception as exc:
-            logger.debug("Unix RPC command failed", exc_info=True)
+            import logging
+
+            logging.getLogger(__name__).debug("Unix RPC command failed", exc_info=True)
             return {"ok": False, "error": str(exc)}
         return {"ok": True, "result": result}
 
@@ -337,6 +368,8 @@ def send_command(
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.connect(str(socket_path))
             if fds:
+                import array
+
                 ancdata = [
                     (socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))
                 ]
