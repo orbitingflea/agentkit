@@ -13,7 +13,9 @@ import pytest
 
 from agentkit.memory import (
     Pool,
+    StoreLayout,
     ValidationError,
+    WriteLintConfig,
     encode_base32,
     format_item,
     init_v3_pool,
@@ -29,8 +31,14 @@ from agentkit.memory._session_state import (
     _locked_session,
     _session_path,
 )
+from agentkit.memory._write import NewItem, write_item
 from agentkit.memory.helper_plugin import PLUGIN, handle, requests
-from tests.memory._support import BatchResult, handle_checked, write_paths_config
+from tests.memory._support import (
+    BatchResult,
+    handle_checked,
+    host_config,
+    write_paths_config,
+)
 
 S1 = "s-03k9ma10001"
 S999 = "s-03k9ma1zzzz"
@@ -520,3 +528,105 @@ def test_replay_overflow_replaces_stale_completed_delivery_round_and_log(
     assert delivered_rows
     assert all(row.get("event") == "PostCompact" for row in delivered_rows)
     assert all("cwd" not in row for row in delivered_rows)
+
+
+def test_replay_overflow_keeps_unsent_cards_out_of_delivered_and_revises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, reply, ids, state_dir = _large_batch(tmp_path, 40)
+    synced = tmp_path / "synced"
+    transcript = tmp_path / "sess-large.jsonl"
+    quote = "Switch to port 9090 instead of the old rule."
+    transcript.write_text(
+        json.dumps({"type": "user", "message": {"role": "user", "content": quote}})
+        + "\n",
+        encoding="utf-8",
+    )
+    ctx_with_transcript = ctx._replace(
+        events=(
+            {
+                **ctx.events[0],
+                "launch": "interactive-cli",
+                "transcript_path": str(transcript),
+            },
+        ),
+        cursor=_Cursor(transcript, 1, 100, 0, delta=f"User: {quote}"),
+    )
+    posts = _handle_root(ctx_with_transcript, reply)
+    assert len(posts) >= 2
+
+    limit = 4_000
+    monkeypatch.setattr("agentkit.memory._replay._MAX_HOOK_REPLY_BYTES", limit)
+    replayed = replay_session(synced, None, session="sess-large", state_dir=state_dir)
+    shown_ids = {m.id for m in replayed.replayed_items}
+    overflow_ids = {m.id for chunk in replayed.overflow for m in chunk.delivered_items}
+    assert shown_ids and overflow_ids and shown_ids.isdisjoint(overflow_ids)
+    assert shown_ids | overflow_ids == set(ids)
+
+    sess_ctx = load_session_context("sess-large", state_dir=state_dir)
+    assert set(sess_ctx.delivered) == shown_ids
+    assert overflow_ids.isdisjoint(sess_ctx.delivered)
+    assert set(_delivered_ids(state_dir)) == shown_ids
+
+    cfg = host_config(
+        state_dir,
+        synced=synced,
+        write_lint=WriteLintConfig(enabled=False),
+    )
+    unseen_id = next(iter(sorted(overflow_ids)))
+    seen_id = next(iter(sorted(shown_ids)))
+    with pytest.raises(ValidationError, match="not injected or read"):
+        write_item(
+            StoreLayout(synced=synced),
+            NewItem(
+                pool=Pool.SYNCED,
+                keywords="port",
+                summary="Use port 9090.",
+                body=quote,
+                quotes=(quote,),
+                revises=(unseen_id,),
+            ),
+            session="sess-large",
+            config=cfg,
+            state_dir=state_dir,
+        )
+
+    revised_seen, _ = write_item(
+        StoreLayout(synced=synced),
+        NewItem(
+            pool=Pool.SYNCED,
+            keywords="port",
+            summary="Use port 9090.",
+            body=quote,
+            quotes=(quote,),
+            revises=(seen_id,),
+        ),
+        session="sess-large",
+        config=cfg,
+        state_dir=state_dir,
+    )
+    assert revised_seen
+
+    remaining_posts = _resumed_posts(ctx_with_transcript)
+    for post in remaining_posts:
+        post.on_delivered()
+
+    sess_after = load_session_context("sess-large", state_dir=state_dir)
+    assert set(sess_after.delivered) == set(ids)
+    assert sorted(_delivered_ids(state_dir)) == sorted(ids)
+
+    revised_unseen, _ = write_item(
+        StoreLayout(synced=synced),
+        NewItem(
+            pool=Pool.SYNCED,
+            keywords="port",
+            summary="Use port 9090 now.",
+            body=quote,
+            quotes=(quote,),
+            revises=(unseen_id,),
+        ),
+        session="sess-large",
+        config=cfg,
+        state_dir=state_dir,
+    )
+    assert revised_unseen

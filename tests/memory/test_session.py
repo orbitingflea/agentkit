@@ -24,6 +24,11 @@ from agentkit.memory import (
     replay_session,
 )
 from agentkit.memory._cli import main as cli_main
+from agentkit.memory._conflicts import (
+    ConflictRecord,
+    PartnerSnapshot,
+    format_conflicts_json,
+)
 from agentkit.memory._session_state import _load_session_state, _session_path
 from tests.memory._support import write_item
 from tests.memory.conftest import record_injected
@@ -424,3 +429,98 @@ def test_format_read_cmd_and_notices_include_quoted_host_config(tmp_path: Path) 
         f"agentkit memory read <id> --session sess-h --host '{spaced_cfg}'"
         in replay_plan.text
     )
+
+
+def test_replay_session_rejects_unavailable_pool_referenced_in_earlier_history(
+    tmp_path: Path,
+) -> None:
+    synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
+    _, rev_s1 = write_item(
+        synced, S1, keywords="tag", summary="Synced rule.", body="Body S1.", source=SRC
+    )
+    _, rev_l1 = write_item(
+        local, L1, keywords="tag", summary="Local rule.", body="Body L1.", source=SRC
+    )
+    (local / "v3" / "conflicts.json").write_text(
+        format_conflicts_json(
+            [
+                ConflictRecord(
+                    id_a=L1,
+                    id_b=S1,
+                    rev_a=rev_l1,
+                    rev_b=rev_s1,
+                    noted_at=TS,
+                    partner_snapshot=PartnerSnapshot(
+                        id=S1,
+                        rev=rev_s1,
+                        keywords="tag",
+                        summary="Synced rule.",
+                        as_of="2026-12-13",
+                        sources=(SRC,),
+                    ),
+                )
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    session = "s-earlier-pool"
+    record_injected(state, session, [S1, L1])
+    first = replay_session(synced, local, session=session, state_dir=state)
+    assert first.replayed_items == ()
+    assert load_session_context(session, state_dir=state).injected == ()
+    assert load_session_context(session, state_dir=state).delivered == (S1, L1)
+
+    local.rename(tmp_path / "local-away")
+    read_item(synced, local, S1, session=session, state_dir=state)
+
+    with pytest.raises(ValidationError, match="local pool is unavailable"):
+        replay_session(synced, local, session=session, state_dir=state)
+
+    preserved = _load_session_state(_session_path(state, session))
+    assert set(preserved.read) == {S1}
+    assert preserved.earlier == [S1, L1]
+
+    (tmp_path / "local-away").rename(local)
+    restored = replay_session(synced, local, session=session, state_dir=state)
+    assert "[CONFLICT" in restored.text
+    assert {m.id for m in restored.replayed_items} == {S1, L1}
+
+
+def test_freshness_preserves_deleted_and_redirected_reads_in_delivery_history(
+    tmp_path: Path,
+) -> None:
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    p_s1 = _write(synced, S1, "Deleted rule.", "Body 1.")
+    p_s2 = _write(synced, S2, "Redirected rule.", "Body 2.")
+    p_s3 = _write(synced, S3, "Surviving rule.", "Body 3.")
+    _write(synced, S4, "Redirect target.", "Body 4.")
+
+    session = "s-fresh-history"
+    record_injected(state, session, [S1, S2])
+    for item_id in (S1, S2, S3):
+        read_item(synced, None, item_id, session=session, state_dir=state)
+
+    p_s1.unlink()
+    p_s2.unlink()
+    (synced / "v3" / "redirects.tsv").write_text(
+        f"{S2}\t{S4}\t2026-12-13\n", encoding="utf-8"
+    )
+
+    freshness = check_read_freshness(synced, None, session=session, state_dir=state)
+    assert freshness.deleted_read == (S1,)
+    assert freshness.redirected_read == ((S2, (S4,)),)
+
+    ctx = load_session_context(session, state_dir=state)
+    assert ctx.read == (S3,)
+    assert ctx.injected == ()
+    assert ctx.delivered == (S1, S2, S3)
+
+    replay_session(synced, None, session=session, state_dir=state)
+    read_item(synced, None, S3, session=session, state_dir=state)
+    p_s3.unlink()
+    freshness2 = check_read_freshness(synced, None, session=session, state_dir=state)
+    assert freshness2.deleted_read == (S3,)
+    after = _load_session_state(_session_path(state, session))
+    assert after.earlier == [S1, S2, S3]
+    assert load_session_context(session, state_dir=state).delivered == (S1, S2, S3)
