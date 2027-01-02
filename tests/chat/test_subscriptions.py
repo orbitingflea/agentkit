@@ -306,3 +306,93 @@ def test_restart_skips_load_log_reads_for_saved_rows_and_preserves_recovery(
         # Hidden thread's saved row is preserved across restart.
         saved_rows, _ = RouterStore(tmp_path).load_v2()
         assert any(row.thread_id == "t_hidden" for row in saved_rows)
+
+
+def test_restart_recovery_handles_cross_project_ambiguity_and_avoids_duplicate_lookups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tstore = ThreadStore(tmp_path)
+    for idx in range(3):
+        tstore.save("p1", Thread(f"t_ok_{idx}", f"k_ok_{idx}", f"OK {idx}"))
+        tstore.append_message("p1", f"t_ok_{idx}", "user", f"msg ok {idx}")
+    for idx in range(2):
+        tstore.save("p_hidden", Thread(f"t_hid_{idx}", f"k_hid_{idx}", f"Hid {idx}"))
+        tstore.append_message("p_hidden", f"t_hid_{idx}", "user", f"msg hid {idx}")
+    tstore.save("p1", Thread("t_dup", "k_dup_a", "Dup A"))
+    tstore.append_message("p1", "t_dup", "user", "dup a")
+    tstore.save("p_hidden", Thread("t_dup", "k_dup_b", "Dup B"))
+    tstore.append_message("p_hidden", "t_dup", "user", "dup b")
+
+    adapter = RecordingAdapter(hidden_projects={"p_hidden"})
+    with chat(tmp_path, adapter, MockRuntime()):
+        pass
+
+    m_new = tstore.append_message("p1", "t_ok_0", "user", "after restart")
+    tstore.append_message("p_hidden", "t_hid_0", "user", "hidden after restart")
+
+    find_calls: list[tuple[str, bool]] = []
+    log_reads: list[str] = []
+    orig_find = Core.find_thread_by_id
+    orig_log = Core.thread_log
+
+    def spy_find(self: Core, thread_id: str, *, check_allowed: bool = True) -> object:
+        find_calls.append((thread_id, check_allowed))
+        return orig_find(self, thread_id, check_allowed=check_allowed)
+
+    def spy_log(self: Core, project: str, thread_id: str) -> object:
+        log_reads.append(thread_id)
+        return orig_log(self, project, thread_id)
+
+    monkeypatch.setattr(Core, "find_thread_by_id", spy_find)
+    monkeypatch.setattr(Core, "thread_log", spy_log)
+
+    runtime = MockRuntime()
+    with chat(tmp_path, adapter, runtime):
+        wait_until(lambda: len(runtime.calls) == 1)
+        assert f"[{m_new.id}] after restart" in runtime.calls[0][1]
+        assert "t_hid_0" not in log_reads and "t_hid_1" not in log_reads
+        assert "t_dup" not in log_reads
+        assert sum(1 for tid, chk in find_calls if tid == "t_ok_1" and not chk) == 1
+        assert sum(1 for tid, chk in find_calls if tid == "t_ok_2" and not chk) == 1
+        assert sum(1 for tid, chk in find_calls if tid.startswith("t_ok_") and chk) == 1
+
+
+def test_restart_recovery_does_not_cache_hidden_project_when_thread_moves_mid_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tstore = ThreadStore(tmp_path)
+    tstore.save("p_hidden", Thread("t_move", "k_move", "Move"))
+    tstore.append_message("p_hidden", "t_move", "user", "move msg")
+    tstore.save("p_hidden", Thread("t_stay", "k_stay", "Stay"))
+    tstore.append_message("p_hidden", "t_stay", "user", "stay msg")
+
+    adapter = RecordingAdapter(hidden_projects={"p_hidden"})
+    with chat(tmp_path, adapter, MockRuntime()):
+        pass
+
+    tstore.append_message("p_hidden", "t_stay", "user", "must not wake")
+
+    orig_find = Core.find_thread_by_id
+    log_reads: list[str] = []
+    orig_log = Core.thread_log
+    moved = {"done": False}
+
+    def racing_find(
+        self: Core, thread_id: str, *, check_allowed: bool = True
+    ) -> object:
+        res = orig_find(self, thread_id, check_allowed=check_allowed)
+        if not check_allowed and thread_id == "t_move" and not moved["done"]:
+            moved["done"] = True
+            tstore.save("p_ok", Thread("t_move", "k_move", "Move"))
+            (tmp_path / "p_hidden" / "threads" / "t_move.json").unlink()
+        return res
+
+    def spy_log(self: Core, project: str, thread_id: str) -> object:
+        log_reads.append(thread_id)
+        return orig_log(self, project, thread_id)
+
+    monkeypatch.setattr(Core, "find_thread_by_id", racing_find)
+    monkeypatch.setattr(Core, "thread_log", spy_log)
+
+    with chat(tmp_path, adapter, MockRuntime()):
+        assert "t_stay" not in log_reads

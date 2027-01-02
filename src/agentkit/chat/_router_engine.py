@@ -61,6 +61,7 @@ class DeliveryEngine:
         self._core, self.runtime = core, RuntimePort(runtime)
         self._sys_prompt, self._max_open = system_prompt, max_open_threads
         self._store = RouterStore(data_dir)
+        self._wake_hint = threading.local()
         self._desk = DeliveryCore(self._find_log, self._save)
         self.ask = self._desk.ask
         try:
@@ -119,6 +120,10 @@ class DeliveryEngine:
         self._store.save(_rows(fields[1:]), int(fields[0]))
 
     def _find_log(self, tid: str) -> tuple[str, T.ThreadLog] | None:
+        hint = getattr(self._wake_hint, "pair", None)
+        if hint is not None and hint[0] == tid:
+            self._wake_hint.pair = None
+            return hint[1], self._core.thread_log(hint[1], tid)
         if found := self._core.find_thread_by_id(tid, check_allowed=False):
             return found[0], self._core.thread_log(found[0], tid)
         return None
@@ -132,18 +137,22 @@ class DeliveryEngine:
 
     def _load(self) -> list[str]:
         statuses: dict[str, T.ThreadStatus] = {}
+        projects: dict[str, str | None] = {}
         readable: set[str] = set()
         is_complete = True
         for project, tid, item in self._core.scan_threads():
             if not tid:
                 is_complete = False
                 logger.warning("Skipping unreadable project %s: %s", project, item)
-            elif isinstance(item, Exception):
-                logger.warning("Skipping unreadable thread %s: %s", tid, item)
-                statuses.setdefault(tid, "done")
             else:
-                statuses[tid] = item.status
-                readable.add(tid)
+                prev = projects.get(tid, project)
+                projects[tid] = project if prev == project else None
+                if isinstance(item, Exception):
+                    logger.warning("Skipping unreadable thread %s: %s", tid, item)
+                    statuses.setdefault(tid, "done")
+                else:
+                    statuses[tid] = item.status
+                    readable.add(tid)
         rows, number, is_saved = self._store.load(is_complete)
         saved_tids = {row.thread_id for row in rows}
         limit = self.runtime.max_turn_files or sys.maxsize
@@ -152,8 +161,15 @@ class DeliveryEngine:
         found_threads: list[str | int | None] = []
         for tid, status in sorted(statuses.items()):
             if tid in readable and tid not in saved_tids:
-                found = self.read_log(tid)
-                length = len(found[1].entries) if found else 0
+                if is_complete and (proj := projects.get(tid)) is not None:
+                    try:
+                        length = len(self._core.thread_log(proj, tid).entries)
+                    except DISK_ERRS as exc:
+                        logger.warning("Skipping unreadable log %s: %s", tid, exc)
+                        length = 0
+                else:
+                    found = self.read_log(tid)
+                    length = len(found[1].entries) if found else 0
             else:
                 length = 0
             found_threads.extend((tid, status == "done", length))
@@ -164,14 +180,33 @@ class DeliveryEngine:
         return list(statuses)
 
     def start_recovery(self) -> None:
+        allowed: set[str] = set()
         for tid in self._threads:
             try:
-                is_allowed = self._core.find_thread_by_id(tid) is not None
+                found = self._core.find_thread_by_id(tid, check_allowed=False)
             except DISK_ERRS as exc:
                 logger.warning("Skipping unreadable thread %s: %s", tid, exc)
                 continue
-            if is_allowed:
+            if found is None:
+                continue
+            proj = found[0]
+            if proj not in allowed:
+                try:
+                    allowed_hit = self._core.find_thread_by_id(tid)
+                except DISK_ERRS as exc:
+                    logger.warning("Skipping unreadable thread %s: %s", tid, exc)
+                    continue
+                if allowed_hit is None:
+                    continue
+                if allowed_hit[0] != proj:
+                    self.wake(tid, strict=False)
+                    continue
+                allowed.add(proj)
+            self._wake_hint.pair = (tid, proj)
+            try:
                 self.wake(tid, strict=False)
+            finally:
+                self._wake_hint.pair = None
 
     def _is_idle(self) -> bool:
         try:

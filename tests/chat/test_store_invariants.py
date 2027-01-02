@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -203,3 +204,123 @@ def test_i11_core_io_locks_stay_empty_after_many_threads_and_serialize_same_thre
         t2.join(timeout=3.0)
         assert order == ["enter-first", "send-other", "exit-first", "send-second"]
         assert core.io_lock_count == 0
+
+
+def test_find_by_id_caches_settled_dirs_clones_and_detects_external_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = ThreadStore(tmp_path)
+    for proj in ("p1", "p2", "p3"):
+        for idx in range(3):
+            writer.save(
+                proj, Thread(f"{proj}-t{idx}", f"k-{idx}", f"Title {proj}-{idx}")
+            )
+    time.sleep(0.025)
+
+    reader = ThreadStore(tmp_path)
+    assert [p for p, _ in reader.find_by_id("p1-t0")] == ["p1"]
+
+    listdir_calls = 0
+    scandir_calls = 0
+    opened: list[str] = []
+    real_listdir = os.listdir
+    real_scandir = os.scandir
+    real_open = Path.open
+
+    def spy_listdir(path: Any = ".") -> list[str]:
+        nonlocal listdir_calls
+        listdir_calls += 1
+        return real_listdir(path)
+
+    def spy_scandir(path: Any = ".") -> Any:
+        nonlocal scandir_calls
+        scandir_calls += 1
+        return real_scandir(path)
+
+    def spy_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path.suffix == ".json":
+            opened.append(path.name)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "listdir", spy_listdir)
+    monkeypatch.setattr(os, "scandir", spy_scandir)
+    monkeypatch.setattr(Path, "open", spy_open)
+
+    hit = reader.find_by_id("p1-t0")
+    assert len(hit) == 1 and hit[0][1].title == "Title p1-0"
+    assert (listdir_calls, scandir_calls, opened) == (0, 0, [])
+
+    hit[0][1].title = "Mutated"
+    again = reader.find_by_id("p1-t0")
+    assert again[0][1].title == "Title p1-0"
+    assert reader.find_by_id("P1-T0") == []
+    assert reader.find_by_id("missing") == []
+    assert (listdir_calls, scandir_calls, opened) == (0, 0, [])
+
+    hit2 = reader.find_by_id("p2-t2")
+    assert len(hit2) == 1 and hit2[0][1].title == "Title p2-2"
+    assert (listdir_calls, scandir_calls, opened) == (0, 0, ["p2-t2.json"])
+
+    writer.save("p2", Thread("p1-t0", "k-dup", "Duplicate"))
+    assert [p for p, _ in reader.find_by_id("p1-t0")] == ["p1", "p2"]
+
+    writer.save("p4", Thread("p4-t0", "k-new", "New Project"))
+    assert [p for p, _ in reader.find_by_id("p4-t0")] == ["p4"]
+
+    shutil.rmtree(tmp_path / "p3")
+    assert reader.find_by_id("p3-t0") == []
+    (tmp_path / "p4" / "threads" / "p4-t0.json").unlink()
+    assert reader.find_by_id("p4-t0") == []
+
+
+def test_find_by_id_defers_same_tick_root_and_project_dir_sigs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ThreadStore(tmp_path)
+    store.save("p1", Thread("t1", "k1", "Base"))
+    p1_dir = tmp_path / "p1" / "threads"
+    real_stat = os.stat
+    tick_ns = 1_700_000_000_000_000_000
+    frozen_dirs = {tmp_path, p1_dir}
+
+    def same_tick_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        st = real_stat(path, *args, **kwargs)
+        if not args and not kwargs and Path(path) in frozen_dirs:
+            return SimpleNamespace(
+                st_mode=st.st_mode,
+                st_dev=st.st_dev,
+                st_ino=st.st_ino,
+                st_size=st.st_size,
+                st_mtime_ns=tick_ns,
+                st_ctime_ns=tick_ns,
+            )
+        return st
+
+    monkeypatch.setattr(os, "stat", same_tick_stat)
+    if hasattr(time, "clock_gettime_ns"):
+        monkeypatch.setattr(time, "clock_gettime_ns", lambda _cid: tick_ns)
+    monkeypatch.setattr(time, "time_ns", lambda: tick_ns)
+
+    assert [p for p, _ in store.find_by_id("t1")] == ["p1"]
+    peer = p1_dir / "t2.json"
+    peer.write_text(
+        json.dumps(
+            {
+                "id": "t2",
+                "key": "k2",
+                "title": "Peer",
+                "session_id": "",
+                "status": "open",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert [p for p, _ in store.find_by_id("t2")] == ["p1"]
+    peer.unlink()
+    assert store.find_by_id("t2") == []
+
+    other = ThreadStore(tmp_path)
+    other.save("p2", Thread("t3", "k3", "Other"))
+    assert [p for p, _ in store.find_by_id("t3")] == ["p2"]
+    shutil.rmtree(tmp_path / "p2")
+    assert store.find_by_id("t3") == []
