@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agentkit.chat import _log
-from agentkit.chat._store_cache import StatSig, stat_sig, stat_sig_or_none
+from agentkit.chat._store_dir_watch import StatSig, stat_sig, stat_sig_or_none
 from agentkit.chat._types import LogEntry, Message, ThreadLog
 
 LOG_CACHE_MAX_THREADS = 128

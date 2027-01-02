@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from agentkit.chat import Core, MockAdapter, Thread
+from agentkit.chat import _store_cache as store_cache
 from agentkit.chat._fsio import fsync_dir
 from agentkit.chat._router_store import RouterStore, Row
 from agentkit.chat._store import ThreadStore
@@ -107,7 +110,9 @@ def test_i11_autotitle_prunes_bad_files_after_removal(tmp_path: Path) -> None:
         watcher.close()
 
 
-def test_i11_store_detects_same_tick_external_dir_mutations(tmp_path: Path) -> None:
+def test_i11_store_detects_same_tick_external_dir_mutations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     store = ThreadStore(tmp_path)
     store.save("p1", Thread("t1", "k1", "Seed"))
     threads_dir = tmp_path / "p1" / "threads"
@@ -117,26 +122,73 @@ def test_i11_store_detects_same_tick_external_dir_mutations(tmp_path: Path) -> N
         '{"id":"ext","key":"k-ext","title":"Ext","session_id":"","status":"open"}\n'
     )
 
-    for _ in range(25):
+    frozen_dir_stat = os.stat(threads_dir)
+    real_stat = os.stat
+
+    def stat_frozen_dir(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if (
+            not args
+            and not kwargs
+            and isinstance(path, (str, os.PathLike))
+            and Path(path) == threads_dir
+        ):
+            return frozen_dir_stat
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_frozen_dir)
+
+    for _ in range(5):
         bad_path.write_text("{", encoding="utf-8")
-        scanned = dict(store.scan("p1"))
-        assert isinstance(scanned.get("corrupt"), Exception)
+        assert isinstance(dict(store.scan("p1")).get("corrupt"), Exception)
 
         bad_path.unlink()
         assert "corrupt" not in dict(store.scan("p1"))
 
         bad_path.write_text("{", encoding="utf-8")
-        scanned = dict(store.scan("p1"))
-        assert isinstance(scanned.get("corrupt"), Exception)
+        assert isinstance(dict(store.scan("p1")).get("corrupt"), Exception)
         bad_path.unlink()
 
         ext_path.write_text(ext_body, encoding="utf-8")
         assert store.find_by_key("p1", "k-ext") is not None
         assert store.load_exact("p1", "ext") is not None
         assert "ext" in {t.id for t in store.list_all("p1")}
+
+        store.save("p1", Thread("t2", "k2", "Own Save"))
+        assert store.load_exact("p1", "t2") is not None
+
         ext_path.unlink()
         assert store.find_by_key("p1", "k-ext") is None
         assert store.load_exact("p1", "ext") is None
+
+    scandir_calls = 0
+    real_scandir = os.scandir
+
+    def spy_scandir(*args: Any, **kwargs: Any) -> Any:
+        nonlocal scandir_calls
+        scandir_calls += 1
+        return real_scandir(*args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", spy_scandir)
+    monkeypatch.setattr("agentkit._slots.fsync_dir", lambda _p: None)
+    store.save("p1", Thread("t3", "k3", "Fast Save"))
+    assert store.find_by_key("p1", "k3") is not None
+    assert store.load_exact("p1", "t3") is not None
+    assert scandir_calls == 0
+
+    frozen_dir_stat = real_stat(threads_dir)
+    monkeypatch.setattr(
+        store_cache,
+        "DIR_MONITOR",
+        type(
+            "_NoWatch", (), {"watch": lambda *_a: None, "release_all": lambda *_a: None}
+        )(),
+    )
+    fallback_store = ThreadStore(tmp_path)
+    assert fallback_store.scan("p1")
+    ext_path.write_text(ext_body, encoding="utf-8")
+    assert fallback_store.find_by_key("p1", "k-ext") is not None
+    ext_path.unlink()
+    assert fallback_store.find_by_key("p1", "k-ext") is None
 
 
 def test_i11_core_io_locks_stay_empty_after_many_threads_and_serialize_same_thread(

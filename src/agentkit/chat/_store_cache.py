@@ -6,54 +6,26 @@ import bisect
 import errno
 import os
 import stat
-import sys
 import time
+import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from agentkit.chat._store_dir_watch import (
+    DIR_MONITOR,
+    StatSig,
+    WatchToken,
+    settled_dir_sig,
+    sig_settled,
+    stat_sig,
+    stat_sig_or_none,
+)
 from agentkit.chat._types import Thread
 
-StatSig = tuple[int, int, int, int, int]
 _SCAN_ERRS = (OSError, UnicodeDecodeError, ValueError, TypeError, RecursionError)
 _MISSING_DIR_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
 _ReadThreadFn = Callable[[Path], tuple[StatSig, Thread]]
-_NS_PER_SECOND = 1_000_000_000
-_FALLBACK_SETTLE_NS = 20_000_000
-_LINUX_CLOCK_REALTIME_COARSE = 5
-
-
-def stat_sig(st: os.stat_result) -> StatSig:
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-
-
-def stat_sig_or_none(path: Path) -> StatSig | None:
-    try:
-        return stat_sig(os.stat(path))
-    except OSError:
-        return None
-
-
-def _fs_clock_ns() -> int:
-    if sys.platform == "linux" and hasattr(time, "clock_gettime_ns"):
-        try:
-            return time.clock_gettime_ns(_LINUX_CLOCK_REALTIME_COARSE)
-        except OSError:
-            pass
-    return time.time_ns() - _FALLBACK_SETTLE_NS
-
-
-def _sig_settled(sig: StatSig, clock_ns: int) -> bool:
-    mod_ns = max(sig[3], sig[4])
-    if sig[3] % _NS_PER_SECOND == 0 and sig[4] % _NS_PER_SECOND == 0:
-        return clock_ns - mod_ns >= _NS_PER_SECOND
-    return mod_ns < clock_ns
-
-
-def _settled_dir_sig(d: Path) -> StatSig | None:
-    now_ns = _fs_clock_ns()
-    sig = stat_sig_or_none(d)
-    return sig if sig is not None and _sig_settled(sig, now_ns) else None
 
 
 def clone_thread(t: Thread) -> Thread:
@@ -83,6 +55,8 @@ class ProjectMetaCache:
     """Per-project stat-validated thread metadata and key/exact-name indexes."""
 
     dir_sig: StatSig | None = None
+    dir_watch: WatchToken | None = None
+    dir_gen: int = 0
     tids: list[str] = field(default_factory=list)
     tid_set: set[str] = field(default_factory=set)
     entries: dict[str, MetaEntry] = field(default_factory=dict)
@@ -152,25 +126,46 @@ class MetaCache:
     def __init__(self, read_thread: _ReadThreadFn) -> None:
         self._read = read_thread
         self._projects: dict[str, ProjectMetaCache] = {}
+        self._watches: dict[str, WatchToken] = {}
+        weakref.finalize(self, DIR_MONITOR.release_all, self._watches)
+
+    def _drop_project(self, p: str) -> None:
+        self._projects.pop(p, None)
+        if (token := self._watches.pop(p, None)) is not None:
+            DIR_MONITOR.release(token)
+
+    def _dir_fresh(self, proj: ProjectMetaCache, dsig: StatSig) -> bool:
+        if proj.dir_sig != dsig:
+            return False
+        if proj.dir_watch is None:
+            return True
+        return DIR_MONITOR.gen(proj.dir_watch) == proj.dir_gen
 
     def sync_dir(
         self, p: str, d: Path
     ) -> tuple[ProjectMetaCache | None, bool, dict[str, Exception]]:
-        scan_start_ns = _fs_clock_ns()
+        scan_start_ns = time.time_ns()
         try:
             st = os.stat(d)
         except OSError as exc:
-            self._projects.pop(p, None)
+            self._drop_project(p)
             if exc.errno in _MISSING_DIR_ERRNOS:
                 return None, False, {}
             raise
         if not stat.S_ISDIR(st.st_mode):
-            self._projects.pop(p, None)
+            self._drop_project(p)
             return None, False, {}
         dsig = stat_sig(st)
         old = self._projects.get(p)
-        if old is not None and old.dir_sig == dsig:
+        if old is not None and self._dir_fresh(old, dsig):
             return old, False, {}
+        watched = DIR_MONITOR.watch(d, (dsig[0], dsig[1]), self._watches.get(p))
+        if watched is not None:
+            watch_tok, watch_gen = watched
+            self._watches[p] = watch_tok
+        else:
+            self._watches.pop(p, None)
+            watch_tok, watch_gen = None, 0
         old_entries = old.entries if old is not None else {}
         tid_set: set[str] = set()
         entries: dict[str, MetaEntry] = {}
@@ -198,7 +193,7 @@ class MetaCache:
                         errors[tid] = exc
                     tid_set.add(tid)
         except OSError as exc:
-            self._projects.pop(p, None)
+            self._drop_project(p)
             if exc.errno in _MISSING_DIR_ERRNOS:
                 return None, False, {}
             raise
@@ -208,8 +203,12 @@ class MetaCache:
             entry = entries.get(tid)
             if entry is not None:
                 by_key.setdefault(entry.thread.key, []).append(tid)
-        cached_dsig = dsig if _sig_settled(dsig, scan_start_ns) else None
-        proj = ProjectMetaCache(cached_dsig, tids, tid_set, entries, corrupt, by_key)
+        cached_dsig = (
+            dsig if watch_tok is not None or sig_settled(dsig, scan_start_ns) else None
+        )
+        proj = ProjectMetaCache(
+            cached_dsig, watch_tok, watch_gen, tids, tid_set, entries, corrupt, by_key
+        )
         self._projects[p] = proj
         return proj, True, errors
 
@@ -284,32 +283,46 @@ class MetaCache:
         try:
             sig = stat_sig(os.stat(d))
             proj = self._projects.get(p)
-            if proj is not None and proj.dir_sig == sig:
+            if proj is not None and self._dir_fresh(proj, sig):
                 return tid in proj.tid_set
             names = set(os.listdir(d))
             if proj is not None:
                 proj.dir_sig = None
                 proj.prune_missing(names)
                 if not proj.tids:
-                    self._projects.pop(p, None)
+                    self._drop_project(p)
             return f"{tid}.json" in names
         except OSError as exc:
-            self._projects.pop(p, None)
+            self._drop_project(p)
             if exc.errno in _MISSING_DIR_ERRNOS:
                 return False
             raise
 
     def is_dir_synced(self, p: str, d: Path) -> bool:
         pr = self._projects.get(p)
-        return (
-            pr is not None
-            and pr.dir_sig is not None
-            and stat_sig_or_none(d) == pr.dir_sig
-        )
+        if pr is None or (dsig := stat_sig_or_none(d)) is None:
+            return False
+        return self._dir_fresh(pr, dsig)
+
+    def _sync_own_write(self, pr: ProjectMetaCache, d: Path) -> None:
+        if pr.dir_watch is not None:
+            gen = DIR_MONITOR.gen(pr.dir_watch)
+            dsig = stat_sig_or_none(d)
+            if (
+                dsig is not None
+                and gen is not None
+                and (dsig[0], dsig[1]) == pr.dir_watch[2]
+            ):
+                pr.dir_sig = dsig
+                pr.dir_gen = gen
+                return
+            pr.dir_sig = None
+            return
+        pr.dir_sig = settled_dir_sig(d)
 
     def refresh_dir_sig(self, p: str, d: Path) -> None:
         if (pr := self._projects.get(p)) is not None:
-            pr.dir_sig = _settled_dir_sig(d)
+            self._sync_own_write(pr, d)
 
     def record_save(
         self, p: str, tid: str, path: Path, snap: Thread | None, *, pre_synced: bool
@@ -320,7 +333,10 @@ class MetaCache:
             if pr is None:
                 pr = self._projects[p] = ProjectMetaCache()
             pr.put_valid(tid, MetaEntry(sig, snap, str(path)))
-            pr.dir_sig = _settled_dir_sig(path.parent) if pre_synced else None
+            if pre_synced:
+                self._sync_own_write(pr, path.parent)
+            else:
+                pr.dir_sig = None
         elif pr is not None:
             pr.remove(tid)
             pr.dir_sig = None
