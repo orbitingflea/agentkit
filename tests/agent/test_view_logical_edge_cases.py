@@ -497,3 +497,112 @@ def test_runner_merge_native_isolates_selected_runner_from_main(
         view="messages",
     )
     assert [e.text for e in direct_phys.events] == ["WORKER ONLY", "WORKER REPLY"]
+
+
+def test_remote_native_session_rejected_worker_only_prefers_logical_and_untimestamped_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(agentkit.agent.ConfigError, match="environment_id"):
+        read_session_view(
+            thread_id=LOGICAL, environment_id="env-vps", native_session=NAT_1
+        )
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(ARCHIVE_DIR_ENV, str(tmp_path / "archive"))
+    monkeypatch.setenv(ARCHIVE_INDEX_ENV, str(tmp_path / "index.tsv"))
+    write_config(
+        tmp_path,
+        {
+            "transcriptArchive": {
+                "dir": str(tmp_path / "archive"),
+                "index": str(tmp_path / "index.tsv"),
+                "packDir": str(tmp_path),
+            }
+        },
+    )
+    p_worker = tmp_path / "archive" / "codex" / f"{NAT_2}.jsonl"
+    _write_codex_jsonl(
+        p_worker,
+        [("WORKER SECRET", "W REPLY", "2026-01-01T00:00:01Z", "2026-01-01T00:00:02Z")],
+    )
+    (tmp_path / "index.tsv").write_text(
+        f"store:codex\tcodex\t{NAT_2}\towner\tverified\t{NAT_2}.jsonl\n",
+        encoding="utf-8",
+    )
+    t3_write(tmp_path, t3_fixture(LOGICAL))
+
+    def serve(cmd: list[str], **kwargs: object) -> ProcOutcome:
+        tid = cmd[-1]
+        if tid == WORKER_PHYS:
+            body = {
+                "thread": {"threadId": WORKER_PHYS},
+                "items": [],
+                "sessionViewV1": {
+                    "nativeSessions": [{"provider": "codex", "sessionId": NAT_2}]
+                },
+            }
+        else:
+            body = {
+                "thread": {"threadId": LOGICAL},
+                "items": [],
+                "sessionViewV1": {
+                    "runners": [
+                        {
+                            "runnerId": "primary",
+                            "name": "main",
+                            "role": "primary",
+                            "physicalThreadId": LOGICAL,
+                            "status": "active",
+                        },
+                        {
+                            "runnerId": "wrk-1",
+                            "name": "worker-a",
+                            "role": "worker",
+                            "physicalThreadId": WORKER_PHYS,
+                            "status": "active",
+                        },
+                    ]
+                },
+            }
+        return ProcOutcome(0, json.dumps(body).encode(), b"", False, False)
+
+    serve_t3(monkeypatch, serve)
+    logical = read_session_view(thread_id=LOGICAL, view="messages")
+    assert logical.thread is not None and logical.thread.get("format") == "t3thread1"
+
+    worker = read_session_view(thread_id=LOGICAL, runner="worker-a", view="messages")
+    assert [e.text for e in worker.events] == ["WORKER SECRET", "W REPLY"]
+
+    from agentkit.agent._view_logical_sources import merge_native_views
+    from agentkit.agent._view_types import SessionEvent, SessionView
+
+    part_a = SessionView(
+        source="archive",
+        view="messages",
+        provider="claude",
+        events=(
+            SessionEvent(kind="user", text="leading untimestamped", ts=None),
+            SessionEvent(
+                kind="assistant", text="reply at t1", ts="2026-01-01T00:00:01Z"
+            ),
+        ),
+    )
+    part_b = SessionView(
+        source="archive",
+        view="messages",
+        provider="codex",
+        events=(
+            SessionEvent(kind="user", text="later at t2", ts="2026-01-01T00:00:02Z"),
+        ),
+    )
+    merged = merge_native_views(
+        LOGICAL,
+        [("claude", NAT_1, part_a), ("codex", NAT_2, part_b)],
+        view="messages",
+        limit=None,
+    )
+    assert [e.text for e in merged.events] == [
+        "leading untimestamped",
+        "reply at t1",
+        "later at t2",
+    ]

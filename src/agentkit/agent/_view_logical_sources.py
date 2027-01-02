@@ -528,7 +528,11 @@ def merge_native_views(
     """Merge multiple decoded physical native session views chronologically."""
     keyed: list[tuple[tuple[int, datetime, str, int, int], SessionEvent]] = []
     for part_idx, (_, _, part_view) in enumerate(parts):
-        last_key = (2, _EPOCH_UTC, "")
+        first_key = next(
+            (_ts_sort_key(ev.ts) for ev in part_view.events if ev.ts),
+            (2, _EPOCH_UTC, ""),
+        )
+        last_key = first_key
         for ev_idx, ev in enumerate(part_view.events):
             if ev.ts:
                 last_key = _ts_sort_key(ev.ts)

@@ -68,13 +68,17 @@ from agentkit.agent._view_types import (
 DEFAULT_T3_TIMEOUT_SECONDS = 60.0
 
 
-def _mapped_keys(refs: Any) -> _ArchiveKeys:
+def _mapped_keys(refs: Any, *, prefer_logical: bool = False) -> _ArchiveKeys:
     return _ArchiveKeys(
-        "mapped", tuple(sorted((ref.provider, ref.session_id) for ref in refs))
+        "mapped",
+        tuple(sorted((ref.provider, ref.session_id) for ref in refs)),
+        prefer_logical,
     )
 
 
-def _archive_keys(metadata: Mapping[str, Any]) -> _ArchiveKeys | None:
+def _archive_keys(
+    metadata: Mapping[str, Any], *, include_workers: bool = False
+) -> _ArchiveKeys | None:
     has_native = "nativeSessions" in metadata
     has_runners = "runners" in metadata
     if not has_native and not has_runners:
@@ -85,10 +89,18 @@ def _archive_keys(metadata: Mapping[str, Any]) -> _ArchiveKeys | None:
         else ()
     )
     runners = parse_session_view_runners("", metadata) if has_runners else ()
-    refs = union_native_sessions(runners, native)
+    has_workers = any(r.role != "primary" for r in runners)
+    scoped_runners = (
+        runners if include_workers else tuple(r for r in runners if r.role == "primary")
+    )
+    refs = union_native_sessions(scoped_runners, native)
     if not refs and not has_native:
-        return _ArchiveKeys("primary") if metadata.get("empty") is True else None
-    return _mapped_keys(refs)
+        return (
+            _ArchiveKeys("primary", (), has_workers)
+            if metadata.get("empty") is True or has_workers
+            else None
+        )
+    return _mapped_keys(refs, prefer_logical=has_workers)
 
 
 def make_t3_request(
@@ -156,6 +168,7 @@ def _read_t3_session_view(
     limit: int | None,
     all_items: bool,
     timeout_seconds: float,
+    include_workers: bool = False,
 ) -> tuple[SessionView, _ArchiveKeys | None]:
     clean_env = (
         _check_clean_str(environment_id, "environment_id")
@@ -176,7 +189,7 @@ def _read_t3_session_view(
         )
     )
     keys = (
-        _archive_keys(answer["metadata"])
+        _archive_keys(answer["metadata"], include_workers=include_workers)
         if clean_env is None and answer["is_empty"] and answer["error"] is None
         else None
     )
@@ -202,7 +215,7 @@ def _read_thread_archive(
         if config.archive_index is not None
         else None
     )
-    if keys.mode != "direct" and len(sessions) > 1:
+    if keys.mode != "direct" and (len(sessions) > 1 or keys.prefer_logical):
         archived = read_t3_archive(
             config,
             thread_id,
@@ -366,6 +379,7 @@ def _read_thread_view(
             limit=limit,
             all_items=all_items or limit is not None,
             timeout_seconds=timeout_seconds,
+            include_workers=merge_native and runner_sessions is None,
         )
         if keys is None:
             return result
@@ -376,10 +390,12 @@ def _read_thread_view(
         keys = None
     if environment_id is None:
         if runner_sessions is not None:
-            if keys is not None and keys.mode == "mapped":
+            if runner_sessions and keys is not None and keys.mode == "mapped":
                 allowed = {(r.provider, r.session_id) for r in runner_sessions}
                 keys = _ArchiveKeys(
-                    "mapped", tuple(s for s in keys.sessions if s in allowed)
+                    "mapped",
+                    tuple(s for s in keys.sessions if s in allowed),
+                    keys.prefer_logical,
                 )
             elif (
                 merge_native and runner_sessions and (keys is None or not keys.sessions)
@@ -472,6 +488,8 @@ def read_session_view(
     validate_line_range(start_line, end_line)
     if native_session is not None and merge_native:
         raise ConfigError("native_session and merge_native cannot be combined")
+    if native_session is not None and environment_id is not None:
+        raise ConfigError("native_session is not supported with environment_id")
 
     if thread_id is not None:
         if (start_line != 1 or end_line is not None) and native_session is None:

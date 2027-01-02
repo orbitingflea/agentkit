@@ -113,6 +113,7 @@ def read_match_session_view(
 class ArchiveKeys(NamedTuple):
     mode: Literal["direct", "mapped", "primary"]
     sessions: tuple[tuple[str | None, str], ...] = ()
+    prefer_logical: bool = False
 
 
 def read_stored_thread(

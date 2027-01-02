@@ -75,6 +75,15 @@ def iter_stored_aliases(aliases: Sequence[str]) -> Iterator[tuple[str, bytes, st
 _iter_stored = iter_stored_aliases
 
 
+def _runner_richness(runners: list[object]) -> tuple[int, int]:
+    native_count = sum(
+        len(r.get("nativeSessions", ()))
+        for r in runners
+        if isinstance(r, Mapping) and isinstance(r.get("nativeSessions"), list)
+    )
+    return (len(runners), native_count)
+
+
 def _enrich_t3_trace(raw: bytes, extra_meta: Mapping[str, object]) -> bytes:
     import json
 
@@ -92,7 +101,12 @@ def _enrich_t3_trace(raw: bytes, extra_meta: Mapping[str, object]) -> bytes:
         if not isinstance(incoming, list) or not incoming:
             continue
         current = meta.get(key)
-        if not isinstance(current, list) or len(current) < len(incoming):
+        is_richer = (
+            _runner_richness(current) < _runner_richness(incoming)
+            if key == "runners" and isinstance(current, list)
+            else not isinstance(current, list) or len(current) < len(incoming)
+        )
+        if is_richer:
             meta[key] = incoming
             changed = True
     if not changed:

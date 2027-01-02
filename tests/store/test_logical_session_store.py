@@ -359,6 +359,51 @@ def test_upload_session_with_include_runners_backs_up_logical_and_physical(
     worker_after = read_session_view(thread_id=LOGICAL, runner="worker-a")
     assert [e.text for e in worker_after.events] == [f"body:{WORKER_PHYS}"]
 
+    def serve_runners_without_native(cmd: list[str], **kwargs: Any) -> ProcOutcome:
+        tid = cmd[-1]
+        payload: dict[str, Any] = {
+            "thread": {"threadId": tid},
+            "items": [
+                {
+                    "position": 0,
+                    "itemId": f"item:{tid}",
+                    "kind": "assistant",
+                    "text": f"body:{tid}",
+                    "finalized": True,
+                }
+            ],
+        }
+        if tid == LOGICAL:
+            payload["sessionViewV1"] = {
+                "runners": [
+                    {
+                        "runnerId": "primary",
+                        "name": "main",
+                        "role": "primary",
+                        "physicalThreadId": LOGICAL,
+                        "status": "active",
+                    },
+                    {
+                        "runnerId": "wrk-1",
+                        "name": "worker-a",
+                        "role": "worker",
+                        "physicalThreadId": WORKER_PHYS,
+                        "status": "active",
+                    },
+                ]
+            }
+        return ProcOutcome(0, json.dumps(payload).encode(), b"", False, False)
+
+    serve_t3(monkeypatch, serve_runners_without_native)
+    upload_session(T3SessionTarget(LOGICAL, base_dir=str(base)))
+    serve_t3(
+        monkeypatch,
+        lambda *a, **kw: ProcOutcome(1, b"", b"offline", False, False),
+    )
+    enriched_again = list_session_runners(LOGICAL)
+    worker_entry = next(r for r in enriched_again.runners if r.name == "worker-a")
+    assert [ref.session_id for ref in worker_entry.native_sessions] == [NAT_WORKER]
+
 
 def test_store_discovery_handles_plain_trace_rejects_unowned_and_enriches_workers(
     put: Put, monkeypatch: pytest.MonkeyPatch
