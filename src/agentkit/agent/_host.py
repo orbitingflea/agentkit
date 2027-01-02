@@ -5,8 +5,6 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
-import subprocess
-import sys
 import tempfile
 from collections.abc import Generator
 from pathlib import Path
@@ -21,6 +19,7 @@ from agentkit.agent._argv import _build_argv
 from agentkit.agent._builtin import (
     BwrapWrap,
     SpawnPlan,
+    bwrap_usable,
     prepare_runner_options,
     run_builtin,
 )
@@ -86,23 +85,6 @@ def _host_env(config: LaunchConfig, *, runner: str | None = None) -> dict[str, s
     return env
 
 
-def _bwrap_usable(bwrap_path: str) -> bool:
-    true_bin = shutil.which("true")
-    probe_cmd = [true_bin] if true_bin is not None else [sys.executable, "-c", ""]
-    try:
-        proc = subprocess.run(
-            [bwrap_path, "--dev-bind", "/", "/", "--", *probe_cmd],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=5.0,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return proc.returncode == 0
-
-
 def _single_writable_gemini_mount(
     active: PreparedLaunch | None,
     orig_home: Path,
@@ -144,7 +126,7 @@ def _plan_host(
             else None
         )
         if agy_gemini_mount is not None:
-            if found is not None and _bwrap_usable(os.path.abspath(found)):
+            if found is not None and bwrap_usable(os.path.abspath(found), env):
                 bwrap = os.path.abspath(found)
             else:
                 direct_allowlist_gemini = Path(agy_gemini_mount.src)
