@@ -202,6 +202,11 @@ class UnixRpcServer:
             if self._in_flight == 0:
                 self._cond.notify_all()
 
+    def _drain_in_flight(self) -> None:
+        with self._cond:
+            while self._in_flight > 0:
+                self._cond.wait()
+
     def close(self) -> None:
         """Stop accepting connections, optionally unlink socket, and drain in-flight."""
         with self._cond:
@@ -211,14 +216,13 @@ class UnixRpcServer:
                 return
             self._closed = True
         try:
-            self._server.shutdown()
-            if self._fixed_path:
-                self._unlink_own_socket()
-            self._server.server_close()
-            self._thread.join(timeout=2.0)
-            with self._cond:
-                while self._in_flight > 0:
-                    self._cond.wait()
+            with contextlib.ExitStack() as stack:
+                stack.callback(self._drain_in_flight)
+                stack.callback(self._thread.join, timeout=2.0)
+                stack.callback(self._server.server_close)
+                if self._fixed_path:
+                    stack.callback(self._unlink_own_socket)
+                self._server.shutdown()
         finally:
             with self._cond:
                 self._close_done = True

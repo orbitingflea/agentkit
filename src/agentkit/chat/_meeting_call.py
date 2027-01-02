@@ -7,6 +7,7 @@ import threading
 from collections import deque
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
@@ -21,6 +22,14 @@ _MAX_PENDING_CLIPS = 32
 _MAX_TICK_CLIPS = 4
 _MAX_CLIP_RETRIES = 2
 StoreFn = Callable[..., Any]
+WakeFn = Callable[[str], object]
+
+
+@dataclass
+class _PendingClip:
+    clip: AudioClip
+    failures: int = 0
+    saved_thread_id: str | None = None
 
 
 class MeetingCall:
@@ -37,7 +46,7 @@ class MeetingCall:
         self.chat = chat
         self._cond = threading.Condition(threading.Lock())
         self._store_lock = threading.Lock()
-        self._pending_clips: deque[tuple[AudioClip, int]] = deque()
+        self._pending_clips: deque[_PendingClip] = deque()
         self._open_utterances: set[str] = set()
         self._closing = False
         self._closed = False
@@ -60,12 +69,13 @@ class MeetingCall:
         return clip.kind == "final" and clip.utterance_id in self._open_utterances
 
     def _evict_for_locked(self, incoming: AudioClip) -> bool:
-        for idx, (queued, _) in enumerate(self._pending_clips):
-            if not self._closes_open_utterance(queued):
+        for idx, queued in enumerate(self._pending_clips):
+            if not self._closes_open_utterance(queued.clip):
                 del self._pending_clips[idx]
                 return True
         if self._closes_open_utterance(incoming):
-            self._pending_clips.popleft()
+            evicted = self._pending_clips.popleft()
+            self._open_utterances.discard(evicted.clip.utterance_id)
             return True
         return False
 
@@ -77,7 +87,7 @@ class MeetingCall:
                 if not self._evict_for_locked(clip):
                     break
             else:
-                self._pending_clips.append((clip, 0))
+                self._pending_clips.append(_PendingClip(clip))
         if dropped:
             logger.warning(
                 "Dropped %d queued audio clip(s) for meeting %s: encoding fell behind",
@@ -86,16 +96,27 @@ class MeetingCall:
             )
 
     def drain(
-        self, store: StoreFn, *, max_clips: int | None = None, blocking: bool = True
+        self,
+        store: StoreFn,
+        *,
+        wake: WakeFn | None = None,
+        max_clips: int | None = None,
+        blocking: bool = True,
     ) -> int:
         if not self._store_lock.acquire(blocking=blocking):
             return 0
         try:
-            return self._drain_locked(store, max_clips=max_clips)[0]
+            return self._drain_locked(store, wake=wake, max_clips=max_clips)[0]
         finally:
             self._store_lock.release()
 
-    def tick(self, store: StoreFn, now: float | None = None) -> None:
+    def tick(
+        self,
+        store: StoreFn,
+        now: float | None = None,
+        *,
+        wake: WakeFn | None = None,
+    ) -> None:
         segmenter: MultiSpeakerSegmenter | None = None
         should_drain = False
         with self.live() as call:
@@ -106,7 +127,9 @@ class MeetingCall:
                     segmenter = call.segmenter
         remaining = _MAX_TICK_CLIPS
         if should_drain:
-            remaining -= self.drain(store, max_clips=remaining, blocking=False)
+            remaining -= self.drain(
+                store, wake=wake, max_clips=remaining, blocking=False
+            )
         if segmenter is not None:
             segmenter.check_turn_endpoints(now=now)
             should_drain = False
@@ -115,9 +138,9 @@ class MeetingCall:
                     call.enqueue(call.segmenter.tick(now=now))
                     should_drain = True
             if should_drain and remaining > 0:
-                self.drain(store, max_clips=remaining, blocking=False)
+                self.drain(store, wake=wake, max_clips=remaining, blocking=False)
 
-    def flush(self, store: StoreFn) -> None:
+    def flush(self, store: StoreFn, *, wake: WakeFn | None = None) -> None:
         dropped_error: Exception | None = None
         while True:
             with self._cond:
@@ -127,7 +150,7 @@ class MeetingCall:
                 self.enqueue(self.segmenter.flush_all())
             try:
                 with self._store_lock:
-                    _, err = self._drain_locked(store, retry_inline=True)
+                    _, err = self._drain_locked(store, wake=wake, retry_inline=True)
                     if dropped_error is None:
                         dropped_error = err
             except BaseException:
@@ -149,6 +172,7 @@ class MeetingCall:
         *,
         failed: bool,
         detail: str,
+        wake: WakeFn | None = None,
     ) -> bool:
         with self._cond:
             self._wait_closing()
@@ -161,22 +185,26 @@ class MeetingCall:
         close_attempted = False
         try:
             with self._store_lock:
-                self._drain_locked(store, allow_closing=True)
+                self._drain_locked(store, wake=wake, allow_closing=True)
                 if failed:
-                    store(
+                    ingested = store(
                         f"[meeting] Bot failed to join or left with error ({detail}).",
                         ext_id=f"meeting-failed:{self.bot_id}",
                     )
+                    if wake is not None:
+                        wake(ingested.thread.id)
                 close_attempted = True
                 on_close()
                 with self._cond:
                     self._close_succeeded = True
                     self._closed = True
+                    self._open_utterances.clear()
             return True
         finally:
             with self._cond:
                 if close_attempted:
                     self._closed = True
+                    self._open_utterances.clear()
                 elif not self._closed:
                     self._closing = False
                 self._cond.notify_all()
@@ -189,6 +217,7 @@ class MeetingCall:
         self,
         store: StoreFn,
         *,
+        wake: WakeFn | None = None,
         allow_closing: bool = False,
         max_clips: int | None = None,
         retry_inline: bool = False,
@@ -210,17 +239,25 @@ class MeetingCall:
                     if budget <= 0:
                         return drained, dropped_error
                     budget -= 1
-                clip, failures = self._pending_clips.popleft()
-                if clip.kind == "preliminary":
+                item = self._pending_clips.popleft()
+                clip = item.clip
+                if clip.kind == "preliminary" and item.saved_thread_id is None:
                     self._open_utterances.add(clip.utterance_id)
             try:
-                ingest_clip(
-                    partial(
-                        store,
-                        ext_id=f"voice:{clip.utterance_id}:{clip.chunk_index}",
-                    ),
-                    clip,
-                )
+                thread_id = item.saved_thread_id
+                if thread_id is None:
+                    ingested = ingest_clip(
+                        partial(
+                            store,
+                            ext_id=f"voice:{clip.utterance_id}:{clip.chunk_index}",
+                        ),
+                        clip,
+                    )
+                    if wake is not None:
+                        thread_id = ingested.thread.id
+                        item.saved_thread_id = thread_id
+                if wake is not None and thread_id is not None:
+                    wake(thread_id)
             except AttachmentRejected:
                 if clip.kind == "final" or clip.chunk_index == 1:
                     with self._cond:
@@ -231,14 +268,18 @@ class MeetingCall:
                     exc_info=True,
                 )
             except Exception as exc:
-                if failures < _MAX_CLIP_RETRIES:
+                if item.failures < _MAX_CLIP_RETRIES:
                     requeued = False
                     with self._cond:
                         if len(self._pending_clips) < _MAX_PENDING_CLIPS or (
                             self._closes_open_utterance(clip)
                             and self._evict_for_locked(clip)
                         ):
-                            self._pending_clips.appendleft((clip, failures + 1))
+                            self._pending_clips.appendleft(
+                                _PendingClip(
+                                    clip, item.failures + 1, item.saved_thread_id
+                                )
+                            )
                             requeued = True
                     if requeued and retry_inline:
                         continue
@@ -256,7 +297,7 @@ class MeetingCall:
                     logger.warning(
                         "Dropped audio clip for meeting %s after %d failed attempts",
                         self.bot_id,
-                        failures + 1,
+                        item.failures + 1,
                         exc_info=True,
                     )
                     if dropped_error is None:

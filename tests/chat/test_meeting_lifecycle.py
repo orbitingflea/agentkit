@@ -441,3 +441,123 @@ def test_flush_error_before_close_does_not_leave_meeting_stuck_closing(
         adapter.handle_webhook(ended())
         closed = core.find_thread_by_key("meeting", "bot_1")
         assert closed is not None and closed.status == "done"
+
+
+def test_wake_retry_does_not_reencode_or_reingest_saved_clip(
+    tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    encode_calls = 0
+
+    def encode_once_then_fail(
+        cmd: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        nonlocal encode_calls
+        encode_calls += 1
+        if encode_calls == 1:
+            return fake_ffmpeg_m4a(cmd, **kwargs)
+        return subprocess.CompletedProcess(cmd, 1, b"", b"ffmpeg broke")
+
+    monkeypatch.setattr(subprocess, "run", encode_once_then_fail)
+    with meeting(tmp_path / "data", attendee, HearingRuntime()) as (
+        adapter,
+        core,
+        router,
+    ):
+        adapter.join_meeting(URL)
+        adapter.handle_audio_frame(speech("p_alice", "bot_1"))
+        real_ingest = router.ingest_message
+        real_wake = router.wake
+        ingest_calls = 0
+        wake_calls = 0
+
+        def reject_wav_on_retry(*args: Any, **kwargs: Any) -> Any:
+            nonlocal ingest_calls
+            ingest_calls += 1
+            if ingest_calls > 1:
+                raise AttachmentRejected("WAV attachment exceeds runtime limit")
+            return real_ingest(*args, **kwargs)
+
+        def fail_first_wake(thread_id: str, **kwargs: Any) -> None:
+            nonlocal wake_calls
+            wake_calls += 1
+            if wake_calls == 1:
+                raise OSError("temporary wake failure")
+            real_wake(thread_id, **kwargs)
+
+        monkeypatch.setattr(router, "ingest_message", reject_wav_on_retry)
+        monkeypatch.setattr(router, "wake", fail_first_wake)
+
+        adapter.tick(now=time.monotonic() + 10.0)
+        adapter.tick(now=time.monotonic() + 20.0)
+
+        assert encode_calls == 1
+        assert ingest_calls == 1
+        assert wake_calls == 2
+        assert sum("[voice]" in text for text in texts(core, "bot_1")) == 1
+
+
+def test_receiver_close_waits_for_active_control_rpc_even_if_unlink_fails(
+    sock_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentkit.chat._rpc import UnixRpcServer, send_command
+
+    entered, release, unlink_called, closed = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+    control_results: list[dict[str, Any]] = []
+    close_errors: list[Exception] = []
+
+    def slow_control(session_id: str, cmd: str, args: dict[str, Any]) -> dict[str, Any]:
+        entered.set()
+        assert release.wait(5)
+        return {"ok": True, "session_id": session_id, "cmd": cmd, "args": args}
+
+    sock_path = sock_dir / "control.sock"
+    server = receiver(sock_path, on_control=slow_control)
+    real_unlink = UnixRpcServer._unlink_own_socket
+
+    def failing_unlink(self: UnixRpcServer) -> None:
+        real_unlink(self)
+        unlink_called.set()
+        raise OSError("unlink permission denied")
+
+    monkeypatch.setattr(UnixRpcServer, "_unlink_own_socket", failing_unlink)
+
+    def call_control() -> None:
+        control_results.append(send_command(sock_path, "sess-1", "join", {}))
+
+    caller = threading.Thread(target=call_control, daemon=True)
+    caller.start()
+    try:
+        assert entered.wait(2)
+
+        def run_close() -> None:
+            try:
+                server.close()
+            except OSError as exc:
+                close_errors.append(exc)
+            finally:
+                closed.set()
+
+        closer = threading.Thread(target=run_close, daemon=True)
+        closer.start()
+        assert unlink_called.wait(2)
+        assert not closed.wait(0.25)
+        release.set()
+        assert closed.wait(2)
+        closer.join(2)
+    finally:
+        release.set()
+        caller.join(2)
+        if not closed.is_set():
+            monkeypatch.undo()
+            server.close()
+
+    assert control_results == [
+        {"ok": True, "session_id": "sess-1", "cmd": "join", "args": {}}
+    ]
+    assert len(close_errors) == 1
+    assert "unlink permission denied" in str(close_errors[0])

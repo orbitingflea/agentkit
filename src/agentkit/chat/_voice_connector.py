@@ -55,31 +55,250 @@ def prepare_turn_endpoint(runtime: T3Runtime) -> TurnEndpointFn | None:
     return runtime.client.detect_voice_turn_endpoint
 
 
-def _is_valid_m4a(data: bytes) -> bool:
-    if len(data) < 12 or data[4:8] != b"ftyp":
-        return False
-    pos = 0
-    has_moov = False
-    has_mdat = False
-    while pos + 8 <= len(data):
+def _iter_mp4_boxes(
+    data: bytes, start: int, end: int
+) -> list[tuple[bytes, int, int]] | None:
+    boxes: list[tuple[bytes, int, int]] = []
+    pos = start
+    while pos + 8 <= end:
         size = int.from_bytes(data[pos : pos + 4], "big")
         box_type = data[pos + 4 : pos + 8]
         header = 8
         if size == 1:
-            if pos + 16 > len(data):
-                return False
+            if pos + 16 > end:
+                return None
             size = int.from_bytes(data[pos + 8 : pos + 16], "big")
             header = 16
         elif size == 0:
-            size = len(data) - pos
-        if size < header or pos + size > len(data):
-            return False
-        if box_type == b"moov" and size > header:
-            has_moov = True
-        elif box_type == b"mdat" and size > header:
-            has_mdat = True
+            size = end - pos
+        if size < header or pos + size > end:
+            return None
+        boxes.append((box_type, pos + header, pos + size))
         pos += size
-    return pos == len(data) and has_moov and has_mdat
+    return boxes if pos == end else None
+
+
+def _read_esds_tag_len(data: bytes, pos: int, end: int) -> tuple[int, int, int] | None:
+    if pos >= end:
+        return None
+    tag = data[pos]
+    pos += 1
+    length = 0
+    for _ in range(4):
+        if pos >= end:
+            return None
+        byte = data[pos]
+        pos += 1
+        length = (length << 7) | (byte & 0x7F)
+        if not (byte & 0x80):
+            break
+    else:
+        return None
+    if pos + length > end:
+        return None
+    return tag, pos, pos + length
+
+
+def _is_valid_aac_esds(data: bytes, start: int, end: int) -> bool:
+    if end - start <= 4 or data[start : start + 4] != b"\x00\x00\x00\x00":
+        return False
+    es = _read_esds_tag_len(data, start + 4, end)
+    if es is None or es[0] != 0x03:
+        return False
+    _, pos, es_end = es
+    if pos + 3 > es_end:
+        return False
+    flags = data[pos + 2]
+    pos += 3
+    if flags & 0x80:
+        pos += 2
+    if flags & 0x40:
+        if pos >= es_end:
+            return False
+        pos += 1 + data[pos]
+    if flags & 0x20:
+        pos += 2
+    if pos > es_end:
+        return False
+    dc = _read_esds_tag_len(data, pos, es_end)
+    if dc is None or dc[0] != 0x04:
+        return False
+    _, dc_pos, dc_end = dc
+    if dc_pos + 13 > dc_end or data[dc_pos] != 0x40:
+        return False
+    dsi = _read_esds_tag_len(data, dc_pos + 13, dc_end)
+    return dsi is not None and dsi[0] == 0x05 and dsi[2] > dsi[1]
+
+
+def _has_valid_mp4a_entry(data: bytes, stsd_start: int, stsd_end: int) -> bool:
+    if stsd_end - stsd_start < 8:
+        return False
+    entry_count = int.from_bytes(data[stsd_start + 4 : stsd_start + 8], "big")
+    if entry_count < 1:
+        return False
+    entries = _iter_mp4_boxes(data, stsd_start + 8, stsd_end)
+    if entries is None or len(entries) != entry_count:
+        return False
+    for box_type, start, end in entries:
+        if box_type != b"mp4a" or end - start < 28:
+            continue
+        version = int.from_bytes(data[start + 8 : start + 10], "big")
+        header_len = {0: 28, 1: 44, 2: 64}.get(version)
+        if header_len is None or end - start < header_len:
+            continue
+        channels = int.from_bytes(data[start + 16 : start + 18], "big")
+        sample_rate = int.from_bytes(data[start + 24 : start + 28], "big") >> 16
+        if channels < 1 or sample_rate < 1:
+            continue
+        children = _iter_mp4_boxes(data, start + header_len, end)
+        if children is None:
+            continue
+        if any(
+            child_type == b"esds" and _is_valid_aac_esds(data, child_start, child_end)
+            for child_type, child_start, child_end in children
+        ):
+            return True
+    return False
+
+
+def _stsz_sample_sizes(data: bytes, start: int, end: int) -> tuple[int, int]:
+    if end - start < 12:
+        return 0, 0
+    sample_size = int.from_bytes(data[start + 4 : start + 8], "big")
+    sample_count = int.from_bytes(data[start + 8 : start + 12], "big")
+    if sample_count < 1:
+        return 0, 0
+    if sample_size > 0:
+        return (
+            (sample_size * sample_count, sample_size) if end - start == 12 else (0, 0)
+        )
+    if end - start != 12 + 4 * sample_count:
+        return 0, 0
+    sizes = [
+        int.from_bytes(data[pos : pos + 4], "big") for pos in range(start + 12, end, 4)
+    ]
+    return sum(sizes), sizes[-1]
+
+
+def _chunk_offsets_fit_mdat(
+    data: bytes,
+    box_type: bytes,
+    start: int,
+    end: int,
+    mdats: list[tuple[int, int]],
+    sample_bytes: int,
+    last_sample_bytes: int,
+) -> bool:
+    width = 4 if box_type == b"stco" else 8
+    if end - start < 8:
+        return False
+    entry_count = int.from_bytes(data[start + 4 : start + 8], "big")
+    if entry_count < 1 or end - start != 8 + width * entry_count:
+        return False
+    earliest_by_mdat: dict[tuple[int, int], int] = {}
+    last_offset = 0
+    last_mdat: tuple[int, int] | None = None
+    for pos in range(start + 8, end, width):
+        offset = int.from_bytes(data[pos : pos + width], "big")
+        containing = next((mdat for mdat in mdats if mdat[0] <= offset < mdat[1]), None)
+        if containing is None:
+            return False
+        prev = earliest_by_mdat.get(containing)
+        if prev is None or offset < prev:
+            earliest_by_mdat[containing] = offset
+        last_offset = offset
+        last_mdat = containing
+    if last_mdat is None or last_offset + last_sample_bytes > last_mdat[1]:
+        return False
+    available = sum(
+        mdat_end - first for (_, mdat_end), first in earliest_by_mdat.items()
+    )
+    return sample_bytes <= available
+
+
+def _is_valid_aac_track(
+    data: bytes,
+    trak_start: int,
+    trak_end: int,
+    mdats: list[tuple[int, int]],
+) -> bool:
+    trak_boxes = _iter_mp4_boxes(data, trak_start, trak_end)
+    if trak_boxes is None:
+        return False
+    for box_type, mdia_start, mdia_end in trak_boxes:
+        if box_type != b"mdia":
+            continue
+        mdia_boxes = _iter_mp4_boxes(data, mdia_start, mdia_end)
+        if mdia_boxes is None:
+            continue
+        is_sound = any(
+            t == b"hdlr" and e - s >= 12 and data[s + 8 : s + 12] == b"soun"
+            for t, s, e in mdia_boxes
+        )
+        if not is_sound:
+            continue
+        for mdia_type, minf_start, minf_end in mdia_boxes:
+            if mdia_type != b"minf":
+                continue
+            minf_boxes = _iter_mp4_boxes(data, minf_start, minf_end)
+            if minf_boxes is None:
+                continue
+            for minf_type, stbl_start, stbl_end in minf_boxes:
+                if minf_type != b"stbl":
+                    continue
+                stbl_boxes = _iter_mp4_boxes(data, stbl_start, stbl_end)
+                if stbl_boxes is None:
+                    continue
+                has_mp4a = False
+                sample_bytes = 0
+                last_sample_bytes = 0
+                chunk_box: tuple[bytes, int, int] | None = None
+                for stbl_type, s, e in stbl_boxes:
+                    if stbl_type == b"stsd":
+                        has_mp4a = _has_valid_mp4a_entry(data, s, e)
+                    elif stbl_type == b"stsz":
+                        sample_bytes, last_sample_bytes = _stsz_sample_sizes(data, s, e)
+                    elif stbl_type in (b"stco", b"co64"):
+                        chunk_box = (stbl_type, s, e)
+                if (
+                    has_mp4a
+                    and sample_bytes > 0
+                    and chunk_box is not None
+                    and _chunk_offsets_fit_mdat(
+                        data,
+                        chunk_box[0],
+                        chunk_box[1],
+                        chunk_box[2],
+                        mdats,
+                        sample_bytes,
+                        last_sample_bytes,
+                    )
+                ):
+                    return True
+    return False
+
+
+def _is_valid_m4a(data: bytes) -> bool:
+    if len(data) < 12 or data[4:8] != b"ftyp":
+        return False
+    top = _iter_mp4_boxes(data, 0, len(data))
+    if top is None:
+        return False
+    mdats = [(s, e) for box_type, s, e in top if box_type == b"mdat" and e > s]
+    if not mdats:
+        return False
+    for box_type, moov_start, moov_end in top:
+        if box_type != b"moov" or moov_end <= moov_start:
+            continue
+        moov_boxes = _iter_mp4_boxes(data, moov_start, moov_end)
+        if moov_boxes is None:
+            return False
+        if any(
+            t == b"trak" and _is_valid_aac_track(data, s, e, mdats)
+            for t, s, e in moov_boxes
+        ):
+            return True
+    return False
 
 
 def encode_m4a_from_wav(wav_bytes: bytes) -> bytes | None:

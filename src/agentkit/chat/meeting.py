@@ -301,10 +301,11 @@ class MeetingAdapter:
                 return
             try:
                 done = meeting.close(
-                    partial(self._store, meeting.bot_id),
+                    partial(self._save, meeting.bot_id),
                     partial(router.core.on_close, self._project, meeting.bot_id),
                     failed=failed,
                     detail=detail,
+                    wake=self._wake,
                 )
             finally:
                 if meeting.is_closed:
@@ -345,7 +346,11 @@ class MeetingAdapter:
             meetings = list(self._meetings.values())
         for meeting in meetings:
             try:
-                meeting.tick(partial(self._store, meeting.bot_id), now=now)
+                meeting.tick(
+                    partial(self._save, meeting.bot_id),
+                    now=now,
+                    wake=self._wake,
+                )
             except Exception:
                 logger.warning(
                     "Meeting audio tick failed for %s", meeting.bot_id, exc_info=True
@@ -358,7 +363,7 @@ class MeetingAdapter:
         first_error: Exception | None = None
         for meeting in meetings:
             try:
-                meeting.flush(partial(self._store, meeting.bot_id))
+                meeting.flush(partial(self._save, meeting.bot_id), wake=self._wake)
             except Exception as exc:
                 logger.warning(
                     "Meeting audio flush failed for %s", meeting.bot_id, exc_info=True
@@ -381,11 +386,18 @@ class MeetingAdapter:
             bot_name=opt_str(args, "bot_name"),
         )
 
+    def _save(self, bot_id: str, text: str, **opts: Any) -> Ingested:
+        """Save one message without waking the agent."""
+        return self._bound_router().ingest_message(self._project, bot_id, text, **opts)
+
+    def _wake(self, thread_id: str) -> None:
+        """Wake the agent for `thread_id` in the background."""
+        self._bound_router().wake(thread_id, sync=False)
+
     def _store(self, bot_id: str, text: str, **opts: Any) -> Ingested:
         """Save one message, then wake the agent in the background."""
-        router = self._bound_router()
-        ingested = router.ingest_message(self._project, bot_id, text, **opts)
-        router.wake(ingested.thread.id, sync=False)
+        ingested = self._save(bot_id, text, **opts)
+        self._wake(ingested.thread.id)
         return ingested
 
     def _store_chat(
