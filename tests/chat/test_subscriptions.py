@@ -354,4 +354,45 @@ def test_restart_recovery_handles_cross_project_ambiguity_and_avoids_duplicate_l
         assert "t_dup" not in log_reads
         assert sum(1 for tid, chk in find_calls if tid == "t_ok_1" and not chk) == 1
         assert sum(1 for tid, chk in find_calls if tid == "t_ok_2" and not chk) == 1
-        assert sum(1 for _, chk in find_calls if chk) <= 2
+        assert sum(1 for tid, chk in find_calls if tid.startswith("t_ok_") and chk) == 1
+
+
+def test_restart_recovery_does_not_cache_hidden_project_when_thread_moves_mid_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tstore = ThreadStore(tmp_path)
+    tstore.save("p_hidden", Thread("t_move", "k_move", "Move"))
+    tstore.append_message("p_hidden", "t_move", "user", "move msg")
+    tstore.save("p_hidden", Thread("t_stay", "k_stay", "Stay"))
+    tstore.append_message("p_hidden", "t_stay", "user", "stay msg")
+
+    adapter = RecordingAdapter(hidden_projects={"p_hidden"})
+    with chat(tmp_path, adapter, MockRuntime()):
+        pass
+
+    tstore.append_message("p_hidden", "t_stay", "user", "must not wake")
+
+    orig_find = Core.find_thread_by_id
+    log_reads: list[str] = []
+    orig_log = Core.thread_log
+    moved = {"done": False}
+
+    def racing_find(
+        self: Core, thread_id: str, *, check_allowed: bool = True
+    ) -> object:
+        res = orig_find(self, thread_id, check_allowed=check_allowed)
+        if not check_allowed and thread_id == "t_move" and not moved["done"]:
+            moved["done"] = True
+            tstore.save("p_ok", Thread("t_move", "k_move", "Move"))
+            (tmp_path / "p_hidden" / "threads" / "t_move.json").unlink()
+        return res
+
+    def spy_log(self: Core, project: str, thread_id: str) -> object:
+        log_reads.append(thread_id)
+        return orig_log(self, project, thread_id)
+
+    monkeypatch.setattr(Core, "find_thread_by_id", racing_find)
+    monkeypatch.setattr(Core, "thread_log", spy_log)
+
+    with chat(tmp_path, adapter, MockRuntime()):
+        assert "t_stay" not in log_reads

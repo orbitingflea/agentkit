@@ -180,7 +180,7 @@ class DeliveryEngine:
         return list(statuses)
 
     def start_recovery(self) -> None:
-        allowed: dict[str, bool] = {}
+        allowed: set[str] = set()
         for tid in self._threads:
             try:
                 found = self._core.find_thread_by_id(tid, check_allowed=False)
@@ -190,26 +190,23 @@ class DeliveryEngine:
             if found is None:
                 continue
             proj = found[0]
-            ok = allowed.get(proj)
-            if ok is None:
+            if proj not in allowed:
                 try:
-                    ok = self._core.find_thread_by_id(tid) is not None
-                    if (
-                        not ok
-                        and self._core.find_thread_by_id(tid, check_allowed=False)
-                        is None
-                    ):
-                        continue
+                    allowed_hit = self._core.find_thread_by_id(tid)
                 except DISK_ERRS as exc:
                     logger.warning("Skipping unreadable thread %s: %s", tid, exc)
                     continue
-                allowed[proj] = ok
-            if ok:
-                self._wake_hint.pair = (tid, proj)
-                try:
+                if allowed_hit is None:
+                    continue
+                if allowed_hit[0] != proj:
                     self.wake(tid, strict=False)
-                finally:
-                    self._wake_hint.pair = None
+                    continue
+                allowed.add(proj)
+            self._wake_hint.pair = (tid, proj)
+            try:
+                self.wake(tid, strict=False)
+            finally:
+                self._wake_hint.pair = None
 
     def _is_idle(self) -> bool:
         try:

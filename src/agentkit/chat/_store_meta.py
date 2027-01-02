@@ -327,40 +327,12 @@ class MetaCache:
         dirs = self._project_dirs()
         if not dirs:
             return []
-        stat_fn = os.stat
-        is_dir = stat.S_ISDIR
-        projects = self._projects
-        exact = self._exact
-        hits: list[tuple[str, str]] = []
-        for p, d in dirs:
-            try:
-                st = stat_fn(d)
-            except OSError as exc:
-                self._drop_project(p)
-                if exc.errno in _MISSING_DIR_ERRNOS:
-                    continue
-                raise
-            if not is_dir(st.st_mode):
-                self._drop_project(p)
-                continue
-            sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-            if (proj := projects.get(p)) is not None and proj.dir_sig == sig:
-                tids = proj.tid_set
-            elif (ex := exact.get(p)) is not None and ex[0] == sig:
-                tids = ex[1]
-            else:
-                tids = self._scan_exact(p, d, st, proj)
-                if tids is None:
-                    continue
-            if tid in tids:
-                hits.append((p, d))
-        if not hits:
-            return []
         out: list[tuple[str, Thread]] = []
-        for p, d in hits:
-            t = self.load(p, tid, f"{d}/{tid}.json")
-            if t is not None:
-                out.append((p, t))
+        for p, d in dirs:
+            if self.has_exact(p, tid, d):
+                t = self.load(p, tid, f"{d}/{tid}.json")
+                if t is not None:
+                    out.append((p, t))
         return out
 
     def is_dir_synced(self, p: str, d: Path) -> bool:
