@@ -150,6 +150,27 @@ def test_posix_dotdot_with_missing_parent_not_collapsed(tmp_path: Path) -> None:
     assert "does not exist" in cfg_check["summary"]
 
 
+def test_run_doctor_default_home_skips_second_expanduser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for key, value in home_env(str(tmp_path / "env-home")).items():
+        monkeypatch.setenv(key, value)
+    literal_home = Path("~/literal-home")
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: literal_home))
+    monkeypatch.setattr(doctor, "check_runtimes", lambda: ([], None))
+    monkeypatch.setattr(doctor, "check_helpers", lambda *_a, **_kw: [])
+    monkeypatch.setattr(doctor, "check_agents", lambda *_a, **_kw: [])
+    monkeypatch.setattr(doctor, "check_subscriptions", lambda *_a, **_kw: [])
+    monkeypatch.setattr(doctor, "check_sync", lambda *_a, **_kw: [])
+
+    report = doctor.run_doctor()
+    assert report.home == str(tmp_path / "~/literal-home")
+
+    explicit = doctor.run_doctor(home=Path("~/explicit-home"))
+    assert explicit.home == str(tmp_path / "env-home" / "explicit-home")
+
+
 def test_windows_path_parity_skips_cwd_and_accepts_cmd_wrappers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
