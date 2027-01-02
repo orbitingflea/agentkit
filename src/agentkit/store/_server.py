@@ -20,6 +20,7 @@ from agentkit._store_access._http import TokenHTTPServer, TokenRequestHandler
 from agentkit._store_access._types import (
     ENCODED_UPLOAD_PREFIX,
     ENCODED_UPLOADS_HEADER,
+    MAX_ALIASES_PER_CALL,
     MAX_QUERY_ALIASES,
     AliasConflictError,
     Artifact,
@@ -100,6 +101,10 @@ def _parse_alias_metadata(
         isinstance(item, str) for item in raw_moves
     ):
         raise StoreHttpError(400, "move_aliases must be a list of strings")
+    if len(raw_aliases) + len(raw_moves) > MAX_ALIASES_PER_CALL:
+        raise StoreHttpError(
+            400, f"too many aliases: maximum is {MAX_ALIASES_PER_CALL}"
+        )
     raw_expected = payload.get("if_content_type")
     if raw_expected is not None and not isinstance(raw_expected, str):
         raise StoreHttpError(400, "if_content_type must be a string")
@@ -436,6 +441,8 @@ class StoreRequestHandler(TokenRequestHandler):
         if upload_path == "/v1/aliases/signature":
             self.authenticate()
             payload = self.read_json(_MAX_ALIAS_BODY_BYTES)
+            if set(payload) - {"aliases"}:
+                raise StoreHttpError(400, "unsupported alias metadata field")
             raw_aliases = payload.get("aliases")
             if (
                 not isinstance(raw_aliases, list)
@@ -443,8 +450,11 @@ class StoreRequestHandler(TokenRequestHandler):
                 or not all(isinstance(item, str) for item in raw_aliases)
             ):
                 raise StoreHttpError(400, "aliases must be a non-empty list of strings")
-            aliases = tuple(validate_alias(raw) for raw in raw_aliases)
-            self._send_signature(self._find_by_aliases(aliases))
+            if len(raw_aliases) > MAX_ALIASES_PER_CALL:
+                raise StoreHttpError(
+                    400, f"too many aliases: maximum is {MAX_ALIASES_PER_CALL}"
+                )
+            self._send_signature(self._find_by_aliases(raw_aliases))
             return
         if path.startswith(_ARTIFACTS_PREFIX) and path.endswith(_ALIASES_SUFFIX):
             owner = self.authenticate()

@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 from store_helpers import serve_in_thread
 
-from agentkit._store_access import _client
 from agentkit._store_access._types import (
     ENCODED_UPLOAD_PREFIX,
     ENCODED_UPLOADS_HEADER,
@@ -336,8 +335,27 @@ def test_post_aliases_validation_and_limits(
     )
     assert got == 413
 
+    # POST /v1/aliases/signature enforces field validation and MAX_ALIASES_PER_CALL.
+    got, _ = _post_aliases(
+        running_server,
+        b'{"aliases":["doc:a"],"extra":1}',
+        path="/v1/aliases/signature",
+    )
+    assert got == 400
+    monkeypatch.setattr(server_mod, "MAX_ALIASES_PER_CALL", 2)
+    got, _ = _post_aliases(
+        running_server,
+        b'{"aliases":["doc:a","doc:b","doc:c"]}',
+        path="/v1/aliases/signature",
+    )
+    assert got == 400
+    got, _ = _post_aliases(
+        running_server,
+        b'{"aliases":["doc:a","doc:b","doc:c"]}\nhi',
+    )
+    assert got == 400
+
     # Query-string PUT /v1/aliases still enforces the 1024-alias query cap.
-    monkeypatch.setattr(_client, "_MAX_QUERY_ALIASES", 1024)
     server = running_server["server"]
     assert isinstance(server, StoreServer)
     conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5.0)

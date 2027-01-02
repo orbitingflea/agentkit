@@ -36,7 +36,6 @@ from agentkit._store_access._types import (
 _CHUNK_SIZE = 64 * 1024
 _GZIP_LEVEL = 6
 _TIMEOUT = 60.0
-_MAX_QUERY_ALIASES = MAX_QUERY_ALIASES
 _MAX_ALIAS_QUERY_BYTES = 4096
 _EARLY_CLOSE_ERRORS = (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError)
 
@@ -459,7 +458,7 @@ class StoreClient:
         )
         total_aliases = len(aliases) + len(move_aliases)
         if aliases and (
-            total_aliases > _MAX_QUERY_ALIASES or len(query) > _MAX_ALIAS_QUERY_BYTES
+            total_aliases > MAX_QUERY_ALIASES or len(query) > _MAX_ALIAS_QUERY_BYTES
         ):
             with _open_upload_source(source) as body:
                 start = body.tell()
@@ -477,7 +476,7 @@ class StoreClient:
                         signature_aliases=aliases,
                     )
                 except StoreHttpError as exc:
-                    if exc.status != 404 or total_aliases > _MAX_QUERY_ALIASES:
+                    if exc.status != 404 or total_aliases > MAX_QUERY_ALIASES:
                         raise
                 body.seek(start)
                 return self._upload("PUT", f"/v1/aliases{query}", body, content_type)

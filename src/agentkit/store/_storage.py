@@ -235,7 +235,7 @@ class LocalStore:
 
     def find_artifact_by_aliases(self, aliases: Sequence[str]) -> Artifact | None:
         """Resolve the first matching alias in one snapshot transaction."""
-        canonical = [validate_alias(alias) for alias in aliases]
+        canonical = tuple(dict.fromkeys(validate_alias(alias) for alias in aliases))
         if not canonical:
             return None
         with self._connect() as conn:
