@@ -340,16 +340,22 @@ def _parse_privacy_check(
     if raw_mode not in ("sandbox", "inline"):
         raise ConfigError(f"{pwhere}.mode: expected 'sandbox' or 'inline'")
     mode: PrivacyMode = "inline" if raw_mode == "inline" else "sandbox"
-    specs_to_check: list[tuple[ClassifierSpec, str]] = [(privacy_spec, "")]
-    if secrets_only_spec is not None:
-        specs_to_check.append((secrets_only_spec, " in secrets_only_choices"))
-    for needed, reason in (
-        (bool(recheck_classifiers), "recheck_classifier(s)"),
-        (mode == "inline", "mode = 'inline'"),
-        (bool(prescan_repos), "prescan_only_repos"),
+    secrets_spec_checks: list[tuple[ClassifierSpec, str]] = (
+        [(secrets_only_spec, " in secrets_only_choices")]
+        if secrets_only_spec is not None
+        else []
+    )
+    all_spec_checks: list[tuple[ClassifierSpec, str]] = [
+        (privacy_spec, ""),
+        *secrets_spec_checks,
+    ]
+    for needed, reason, target_specs in (
+        (bool(recheck_classifiers), "recheck_classifier(s)", all_spec_checks),
+        (mode == "inline", "mode = 'inline'", all_spec_checks),
+        (bool(prescan_repos), "prescan_only_repos", secrets_spec_checks),
     ):
         if needed:
-            for spec_item, suffix in specs_to_check:
+            for spec_item, suffix in target_specs:
                 if not any(c.name == PRIVACY_PASS_CHOICE for c in spec_item.choices):
                     raise ConfigError(
                         f"{pwhere}: {reason} requires a {PRIVACY_PASS_CHOICE!r} choice{suffix}"

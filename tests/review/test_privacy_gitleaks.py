@@ -169,6 +169,47 @@ def test_prescan_only_repo_never_calls_the_classifier(
         check("other text\n", "acme/notes")
 
 
+def test_prescan_only_repo_allows_custom_default_choices_in_sandbox_mode(
+    tmp_path: Path, host_config_writer: Any, scripted_runner: Any, stub_gitleaks: Path
+) -> None:
+    (tmp_path / "secrets.md").write_text("Only secrets.\n", encoding="utf-8")
+    host_toml = host_config_writer.privacy(
+        "sandbox_custom.toml",
+        extra_toml=(
+            "[privacy_check]\n"
+            'classifier = "fast"\n'
+            "gitleaks = true\n"
+            'choices = [{name = "bad", meaning = "no"}, {name = "ok", meaning = "yes"}]\n'
+            'secrets_only_repos = ["acme/notes"]\n'
+            'prescan_only_repos = ["acme/notes"]\n'
+            'secrets_only_rules = ["secrets.md"]\n'
+            'secrets_only_question = "Secrets?"\n'
+            'secrets_only_choices = [{name = "leak", meaning = "no"}, {name = "clean", meaning = "yes"}]\n'
+        ),
+    )
+    runner = scripted_runner(by_seat={"fast": {"choice": "ok", "reason": "allowed"}})
+
+    def check(text: str, slug: str | None) -> Any:
+        payload = tmp_path / "payload"
+        payload.mkdir(exist_ok=True)
+        (payload / "a.txt").write_text(text, encoding="utf-8")
+        return privacy_check(
+            PathTarget(payload),
+            host_config=host_toml,
+            repo_slug=slug,
+            runner_override=runner.override(),
+        )
+
+    assert check("harmless\n", "acme/notes").choice == "clean"
+    assert check("LEAKED\n", "acme/notes").choice == "leak"
+    assert runner.requests == []
+
+    assert check("LEAKED\n", None).choice == "bad"
+    assert runner.requests == []
+    assert check("harmless\n", None).choice == "ok"
+    assert len(runner.requests) == 1
+
+
 def test_gitleaks_failure_stops_the_check(
     tmp_path: Path,
     host_config_writer: Any,

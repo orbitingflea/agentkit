@@ -182,12 +182,46 @@ def test_privacy_check_config_seats_recheck_and_secrets_only_validation(
                 ),
                 "prescan_only_repos requires gitleaks = true or a regex rule",
             ),
+            (
+                (
+                    "[privacy_check]\ngitleaks = true\n"
+                    'secrets_only_repos = ["a/notes"]\n'
+                    'prescan_only_repos = ["a/notes"]\n'
+                    'secrets_only_rules = ["secrets.md"]\n'
+                    'secrets_only_question = "Secrets?"\n'
+                    'secrets_only_choices = [{name = "bad", meaning = "no"}, {name = "ok", meaning = "yes"}]\n'
+                ),
+                "prescan_only_repos requires a 'clean' choice in secrets_only_choices",
+            ),
         )
     ):
         with pytest.raises(ConfigError, match=match):
             load_host_config(
                 host_config_writer.privacy(f"cfg/bad_{idx}.toml", extra_toml=extra)
             )
+
+    custom_default_prescan = load_host_config(
+        host_config_writer.privacy(
+            "cfg/custom_default_prescan.toml",
+            extra_toml=(
+                "[privacy_check]\n"
+                "gitleaks = true\n"
+                'choices = [{name = "bad", meaning = "no"}, {name = "ok", meaning = "yes"}]\n'
+                'secrets_only_repos = ["a/notes"]\n'
+                'prescan_only_repos = ["a/notes"]\n'
+                'secrets_only_rules = ["secrets.md"]\n'
+                'secrets_only_question = "Secrets?"\n'
+                'secrets_only_choices = [{name = "leak", meaning = "no"}, {name = "clean", meaning = "yes"}]\n'
+            ),
+        )
+    )
+    assert [c.name for c in custom_default_prescan.privacy_check.spec.choices] == [
+        "bad",
+        "ok",
+    ]
+    assert custom_default_prescan.privacy_check.prescan_only_repos == frozenset(
+        {"a/notes"}
+    )
 
 
 def test_privacy_recheck_name_reserved_and_snapshot_dir_in_owned_paths(

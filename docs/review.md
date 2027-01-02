@@ -270,7 +270,7 @@ secrets_only_choices = [
 prescan_only_repos = ["owner/notes"] # optional: no model, only the pre-scans
 ```
 
-In these repositories, only the regex rules with `secrets_only = true` run, together with gitleaks. Use `prescan_only_repos` for repositories that push often and automatically. A secret that no pre-scan rule matches then passes. Each entry must also be in `secrets_only_repos`, and at least one pre-scan must be active for it, otherwise `host.toml` does not load. If you set `recheck_classifier`, `privacy-recheck` still uses a model when you run it on a blocked result.
+In these repositories, only the regex rules with `secrets_only = true` run, together with gitleaks. Use `prescan_only_repos` for repositories that push often and automatically. A secret that no pre-scan rule matches then passes. Each entry must also be in `secrets_only_repos`, and at least one pre-scan must be active for it, otherwise `host.toml` does not load. If `runs_database` is enabled and you set `recheck_classifier` (or `recheck_classifiers`), `privacy-recheck` still uses a model when you run it on a blocked result.
 
 Run a custom classifier defined in `agentkit.review.toml`:
 
