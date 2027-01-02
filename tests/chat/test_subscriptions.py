@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from agentkit.chat import (
     MockRuntime,
     PostConflict,
     Router,
+    SessionInvalidError,
     Thread,
 )
 from agentkit.chat._router_store import RouterStore, Row
@@ -488,6 +490,94 @@ def test_recovery_wake_falls_back_when_thread_moves_between_allowed_projects(
 
     monkeypatch.setattr(Core, "find_thread_by_id", racing_hide)
     hidden_rt = MockRuntime()
-    with chat(tmp_path, adapter, hidden_rt):
-        pass
+    with chat(tmp_path, adapter, hidden_rt) as (_, router):
+        wait_until(
+            lambda: (
+                not (snap := router.snapshot()).active_sessions
+                and not snap.spawning_threads
+            ),
+            timeout=1.5,
+        )
     assert hidden_rt.calls == []
+
+
+def test_recovery_worker_skips_thread_moved_to_hidden_project_before_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tstore = ThreadStore(tmp_path)
+    hide_t = Thread("t_hide", "k_hide", "Hide")
+    tstore.save("p1", hide_t)
+    tstore.append_message("p1", "t_hide", "user", "before hide")
+    adapter = RecordingAdapter(hidden_projects={"p_hidden"})
+    with chat(tmp_path, adapter, MockRuntime()):
+        pass
+
+    tstore.append_message("p1", "t_hide", "user", "secret after wake")
+    orig_log = Core.thread_log
+    moved = {"done": False}
+
+    def racing_log(self: Core, project: str, thread_id: str) -> object:
+        res = orig_log(self, project, thread_id)
+        if project == "p1" and thread_id == "t_hide" and not moved["done"]:
+            moved["done"] = True
+            _move_thread(tmp_path, tstore, "p1", "p_hidden", hide_t)
+        return res
+
+    monkeypatch.setattr(Core, "thread_log", racing_log)
+    hidden_rt = MockRuntime()
+    with chat(tmp_path, adapter, hidden_rt) as (_, router):
+        wait_until(
+            lambda: (
+                not (snap := router.snapshot()).active_sessions
+                and not snap.spawning_threads
+            ),
+            timeout=1.5,
+        )
+    assert moved["done"] is True
+    assert hidden_rt.calls == []
+
+
+def test_recovery_renew_advances_replay_until_for_hidden_project_rows(
+    tmp_path: Path,
+) -> None:
+    tstore = ThreadStore(tmp_path)
+    tstore.save("p1", Thread("t_ok", "k_ok", "OK"))
+    tstore.append_message("p1", "t_ok", "user", "old ok")
+    pending = tstore.append_message("p1", "t_ok", "user", "new ok")
+    tstore.save("p_hidden", Thread("t_hid", "k_hid", "Hidden"))
+    tstore.append_message("p_hidden", "t_hid", "user", "old hid")
+    tstore.append_message("p_hidden", "t_hid", "agent", "old reply", author_id="s_old")
+    RouterStore(tmp_path).save(
+        (
+            Row("t_ok", "s_old", 0, False, "s_old", 1),
+            Row("t_hid", "s_old", 1, False, "s_old", 2),
+        ),
+        3,
+    )
+
+    class ExpiringRuntime(MockRuntime):
+        def turn(
+            self, session_id: str, input_text: str, env: Mapping[str, str]
+        ) -> None:
+            if session_id == "s_old":
+                raise SessionInvalidError("expired")
+            super().turn(session_id, input_text, env)
+
+    adapter = RecordingAdapter(hidden_projects={"p_hidden"})
+    runtime = ExpiringRuntime()
+    with chat(tmp_path, adapter, runtime) as (_, router):
+        wait_until(
+            lambda: (
+                len(runtime.calls) == 1
+                and not (snap := router.snapshot()).active_sessions
+                and not snap.spawning_threads
+            ),
+            timeout=1.5,
+        )
+
+    assert f"[{pending.id}] new ok" in runtime.calls[0][1]
+    assert all("old hid" not in call[1] for call in runtime.calls)
+    rows, _ = RouterStore(tmp_path).load_v2()
+    hid_row = next(row for row in rows if row.thread_id == "t_hid")
+    assert hid_row.session_id == "sess-1"
+    assert hid_row.replay_until == 1

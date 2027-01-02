@@ -119,16 +119,38 @@ class DeliveryEngine:
     def _save(self, fields: Sequence[str]) -> None:
         self._store.save(_rows(fields[1:]), int(fields[0]))
 
+    def _require_allowed(self) -> bool:
+        return bool(getattr(self._wake_hint, "require_allowed", False))
+
+    @contextlib.contextmanager
+    def _log_scope(
+        self,
+        *,
+        pair: tuple[str, str] | None = None,
+        require_allowed: bool = False,
+    ) -> Generator[None]:
+        prev_pair = getattr(self._wake_hint, "pair", None)
+        prev_allowed = self._require_allowed()
+        self._wake_hint.pair = pair
+        self._wake_hint.require_allowed = require_allowed or prev_allowed
+        try:
+            yield
+        finally:
+            self._wake_hint.pair = prev_pair
+            self._wake_hint.require_allowed = prev_allowed
+
     def _find_log(
         self, tid: str, project_hint: str | None = None
     ) -> tuple[str, T.ThreadLog] | None:
-        require_allowed = False
+        require_allowed = self._require_allowed()
         if project_hint is None:
             hint = getattr(self._wake_hint, "pair", None)
             if hint is not None and hint[0] == tid:
                 self._wake_hint.pair = None
-                project_hint, require_allowed = hint[1], True
-        if project_hint is not None:
+                project_hint = hint[1]
+        if project_hint is not None and (
+            not require_allowed or self._core.is_project_allowed(project_hint)
+        ):
             try:
                 return project_hint, self._core.thread_log(project_hint, tid)
             except (RuntimeError, FileNotFoundError):
@@ -195,11 +217,8 @@ class DeliveryEngine:
             except DISK_ERRS as exc:
                 logger.warning("Skipping unreadable thread %s: %s", tid, exc)
                 continue
-            self._wake_hint.pair = (tid, found[0])
-            try:
+            with self._log_scope(pair=(tid, found[0]), require_allowed=True):
                 self.wake(tid, strict=False)
-            finally:
-                self._wake_hint.pair = None
 
     def _is_idle(self) -> bool:
         try:
@@ -246,12 +265,21 @@ class DeliveryEngine:
                     raise err
 
     def _submit(
-        self, owners: Sequence[Owner], *, notify: bool
+        self,
+        owners: Sequence[Owner],
+        *,
+        notify: bool,
+        require_allowed: bool | None = None,
     ) -> list[Future[Exception | None]]:
+        allowed = (
+            self._require_allowed() if require_allowed is None else require_allowed
+        )
         futs: list[Future[Exception | None]] = []
         try:
             for owner in owners:
-                fut = self._executor.submit(self._drain, owner, notify=notify)
+                fut = self._executor.submit(
+                    self._drain, owner, notify=notify, require_allowed=allowed
+                )
                 if notify:
                     fut.add_done_callback(_log_drain_err)
                 futs.append(fut)
@@ -262,17 +290,18 @@ class DeliveryEngine:
             raise
         return futs
 
-    def quit(self, owner: Owner) -> None:
+    def quit(self, owner: Owner, *, require_allowed: bool = False) -> None:
         """End the work of `owner`, and let others do what still waits in its threads."""
         try:
             threads = self.ask("quit", *owner)
         finally:
             self._settle()
-        for tid in threads:
-            try:
-                self.wake(tid)
-            except Exception:
-                logger.warning("Background wake for %s failed", tid, exc_info=True)
+        with self._log_scope(require_allowed=require_allowed):
+            for tid in threads:
+                try:
+                    self.wake(tid)
+                except Exception:
+                    logger.warning("Background wake for %s failed", tid, exc_info=True)
 
     def _pick_and_prepare(
         self,
@@ -280,6 +309,8 @@ class DeliveryEngine:
         first_tid: str,
         prompt: str | None,
         stack: contextlib.ExitStack,
+        *,
+        require_allowed: bool = False,
     ) -> tuple[list[str], Turn | None]:
         logs: Logs = {}
         # Hold the session's thread locks across pick + file open + token issue so a
@@ -291,11 +322,12 @@ class DeliveryEngine:
             else contextlib.nullcontext()
         )
         with lock_ctx:
-            step = (
-                self.ask("pick", *owner, logs=logs)
-                if prompt is None
-                else self.ask("first", *owner, first_tid, logs=logs, strict=True)
-            )
+            with self._log_scope(require_allowed=require_allowed):
+                step = (
+                    self.ask("pick", *owner, logs=logs)
+                    if prompt is None
+                    else self.ask("first", *owner, first_tid, logs=logs, strict=True)
+                )
             if step[0] != "turn":
                 return step, None
             try:
@@ -304,7 +336,12 @@ class DeliveryEngine:
                 raise _PrepFailedError(step[1], exc, self.says("fail", *owner)) from exc
 
     def _drain(
-        self, owner: Owner, *, notify: bool, prompt: str | None = None
+        self,
+        owner: Owner,
+        *,
+        notify: bool,
+        prompt: str | None = None,
+        require_allowed: bool = False,
     ) -> Exception | None:
         """Do the work of `owner` step by step, and return the first error.
 
@@ -316,16 +353,24 @@ class DeliveryEngine:
                 with contextlib.ExitStack() as file_stack:
                     try:
                         step, prepared = self._pick_and_prepare(
-                            owner, first_tid, prompt, file_stack
+                            owner,
+                            first_tid,
+                            prompt,
+                            file_stack,
+                            require_allowed=require_allowed,
                         )
                     except _PrepFailedError as exc:
                         logger.warning("Work for %s failed", owner, exc_info=exc.cause)
                         error = error or exc.cause
                         if exc.should_notify and notify:
-                            self._notify_failure(exc.tid)
+                            self._notify_failure(
+                                exc.tid, require_allowed=require_allowed
+                            )
                         if prompt is not None:
                             is_done = True
-                            self._submit((owner,), notify=True)
+                            self._submit(
+                                (owner,), notify=True, require_allowed=require_allowed
+                            )
                             return error
                         continue
                     if step == ["stop"]:
@@ -365,14 +410,16 @@ class DeliveryEngine:
                         if not is_lost or prompt is not None or self.life.closed:
                             error = error or exc
                         if self.says("fail", *owner) and notify and not is_lost:
-                            self._notify_failure(step[1])
+                            self._notify_failure(
+                                step[1], require_allowed=require_allowed
+                            )
                 if prompt is not None:
                     is_done = True
-                    self._submit((owner,), notify=True)
+                    self._submit((owner,), notify=True, require_allowed=require_allowed)
                     return error
         finally:
             if not is_done:
-                self.quit(owner)
+                self.quit(owner, require_allowed=require_allowed)
 
     def deliver_prompt(self, tid: str, prompt: str) -> None:
         if error := self._drain(("thread", tid), notify=False, prompt=prompt):
@@ -402,9 +449,13 @@ class DeliveryEngine:
         self.show_typing()
         return ("session", sid)
 
-    def _notify_failure(self, tid: str) -> None:
+    def _notify_failure(self, tid: str, *, require_allowed: bool = False) -> None:
         try:
             if found := self._core.find_thread_by_id(tid, check_allowed=False):
+                if (
+                    require_allowed or self._require_allowed()
+                ) and not self._core.is_project_allowed(found[0]):
+                    return
                 self._core.notify_by_id(found[0], tid, _FAIL_NOTICE)
         except Exception:
             logger.warning("Posting notice in %s failed", tid, exc_info=True)
