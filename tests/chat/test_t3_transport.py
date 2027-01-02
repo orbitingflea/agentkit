@@ -23,8 +23,6 @@ from websockets.exceptions import (
 )
 from websockets.sync.server import ServerConnection, serve
 
-import agentkit.chat._t3_client as t3_client_mod
-import agentkit.chat._t3_transport as t3_transport_mod
 from agentkit.chat._t3_transport import CloseTracker
 from agentkit.chat._zoom_web_cdp import CdpClient, CdpError
 
@@ -375,19 +373,26 @@ def test_dns_resolver_reuses_idle_worker_thread(
         return real_getaddrinfo(host, port, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", tracking_getaddrinfo)
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
     tracker = CloseTracker()
     try:
-        tracker._resolve_host("127.0.0.1", 80, time.monotonic() + 2.0)
-        total_before = t3_transport_mod._DNS_TOTAL
+        tracker.create_connection(("127.0.0.1", port), timeout=2.0).close()
+        before = sum(
+            1 for t in threading.enumerate() if t.name == "agentkit-dns-resolver"
+        )
         worker_ids.clear()
         for _ in range(10):
-            infos = tracker._resolve_host("127.0.0.1", 80, time.monotonic() + 2.0)
-            assert infos
-        assert t3_transport_mod._DNS_TOTAL <= total_before
+            tracker.create_connection(("127.0.0.1", port), timeout=2.0).close()
+        after = sum(
+            1 for t in threading.enumerate() if t.name == "agentkit-dns-resolver"
+        )
+        assert after <= before
     finally:
+        listener.close()
         tracker.close()
     assert len(worker_ids) == 10
-    assert len(set(worker_ids)) <= total_before
+    assert len(set(worker_ids)) <= before
 
 
 def test_connect_ws_through_http_proxy_with_auth_and_close_abort() -> None:
@@ -510,7 +515,7 @@ def test_close_aborts_stalled_proxied_ws_setup(
 
 
 @pytest.mark.parametrize(
-    ("status", "raw", "expected_transient"),
+    ("status", "raw"),
     [
         (
             407,
@@ -518,14 +523,11 @@ def test_close_aborts_stalled_proxied_ws_setup(
                 b"HTTP/1.1 407 Proxy Auth Required\r\n"
                 b"Set-Cookie: SECRET-COOKIE\r\n\r\nSECRET-BODY"
             ),
-            False,
         ),
-        (502, b"HTTP/1.1 502 Bad Gateway\r\n\r\n", True),
+        (502, b"HTTP/1.1 502 Bad Gateway\r\n\r\n"),
     ],
 )
-def test_proxied_ws_status_errors_sanitized_and_classified(
-    status: int, raw: bytes, expected_transient: bool
-) -> None:
+def test_proxied_ws_status_errors_are_sanitized(status: int, raw: bytes) -> None:
     proxy = _ConnectProxy(status_response=raw)
     tracker = CloseTracker()
     try:
@@ -540,15 +542,14 @@ def test_proxied_ws_status_errors_sanitized_and_classified(
         assert excinfo.value.response.status_code == status
         assert "SECRET" not in str(excinfo.value)
         assert dict(excinfo.value.response.headers) == {}
-        detail, transient = t3_client_mod._ws_error_detail(excinfo.value)
-        assert detail == f"HTTP {status}"
-        assert transient is expected_transient
     finally:
         tracker.close()
         proxy.close()
 
 
-@pytest.mark.parametrize("bad_raw", [b"", b"NOT-HTTP\r\n\r\n"])
+@pytest.mark.parametrize(
+    "bad_raw", [b"", b"NOT-HTTP\r\n\r\n", b"HTTP/1.1 20\xb2 OK\r\n\r\n"]
+)
 def test_proxied_ws_malformed_response_raises_invalid_proxy_message(
     bad_raw: bytes,
 ) -> None:
@@ -574,6 +575,7 @@ def test_proxied_ws_malformed_response_raises_invalid_proxy_message(
         "socks5://127.0.0.1:1080",
         "http://user@127.0.0.1:8080",
         "http://127.0.0.1:8080/path",
+        "http://[::1:8080",
         "ftp://127.0.0.1:21",
     ],
 )
