@@ -107,6 +107,38 @@ def test_i11_autotitle_prunes_bad_files_after_removal(tmp_path: Path) -> None:
         watcher.close()
 
 
+def test_i11_store_detects_same_tick_external_dir_mutations(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    store.save("p1", Thread("t1", "k1", "Seed"))
+    threads_dir = tmp_path / "p1" / "threads"
+    bad_path = threads_dir / "corrupt.json"
+    ext_path = threads_dir / "ext.json"
+    ext_body = (
+        '{"id":"ext","key":"k-ext","title":"Ext","session_id":"","status":"open"}\n'
+    )
+
+    for _ in range(25):
+        bad_path.write_text("{", encoding="utf-8")
+        scanned = dict(store.scan("p1"))
+        assert isinstance(scanned.get("corrupt"), Exception)
+
+        bad_path.unlink()
+        assert "corrupt" not in dict(store.scan("p1"))
+
+        bad_path.write_text("{", encoding="utf-8")
+        scanned = dict(store.scan("p1"))
+        assert isinstance(scanned.get("corrupt"), Exception)
+        bad_path.unlink()
+
+        ext_path.write_text(ext_body, encoding="utf-8")
+        assert store.find_by_key("p1", "k-ext") is not None
+        assert store.load_exact("p1", "ext") is not None
+        assert "ext" in {t.id for t in store.list_all("p1")}
+        ext_path.unlink()
+        assert store.find_by_key("p1", "k-ext") is None
+        assert store.load_exact("p1", "ext") is None
+
+
 def test_i11_core_io_locks_stay_empty_after_many_threads_and_serialize_same_thread(
     tmp_path: Path,
 ) -> None:
