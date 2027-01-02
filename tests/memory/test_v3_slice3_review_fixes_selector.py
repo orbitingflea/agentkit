@@ -156,6 +156,12 @@ def test_i05_pagination_strictly_respects_token_budget_with_huge_delta_and_long_
     for page in ch_pages:
         assert _est_tokens(page.system_prompt) + _est_tokens(page.user_prompt) <= budget
 
+    # Without these tags, the model answers the request of the session instead of picking.
+    for page in (*root_pages, *ch_pages):
+        assert page.user_prompt.startswith("<agent_session>\n...")
+        _, reply_format = page.user_prompt.split("\n</agent_session>\n\n")
+        assert reply_format.startswith("Reply with JSON only:")
+
     assert (
         paginate_channel_requests(
             "ch1", [(s2, "short")], "ctx", key_prefix="c", max_input_tokens=50
