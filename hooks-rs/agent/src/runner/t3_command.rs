@@ -77,6 +77,7 @@ impl Request {
             },
             t3_thread_id: Some(self.thread_id),
             scheduled_fresh: self.scheduled_fresh,
+            scheduled_turn: false,
             t3_run_id,
             t3_base_dir: std::env::var("T3CODE_BASE_DIR")
                 .ok()

@@ -26,6 +26,7 @@ pub struct Launch {
     pub t3_thread_id: Option<String>,
     pub t3_base_dir: Option<String>,
     pub scheduled_fresh: Option<bool>,
+    pub scheduled_turn: bool,
     pub t3_run_id: Option<String>,
 }
 
@@ -249,6 +250,8 @@ pub(crate) struct T3Session {
     pub thread_id: String,
     pub scheduled_fresh: bool,
     #[serde(default)]
+    pub scheduled_turn: bool,
+    #[serde(default)]
     pub run_id: Option<Value>,
 }
 
@@ -314,7 +317,7 @@ pub(crate) fn t3_session(
 fn t3_identity(
     facts: &LaunchFacts<'_>,
     base_dir: &str,
-) -> Option<(String, Option<bool>, Option<String>)> {
+) -> Option<(String, Option<bool>, bool, Option<String>)> {
     let encoded = facts.env.get("T3CODE_SESSION").map(String::as_str);
     match t3_session(facts.agent, facts.raw, facts.session_id, encoded, base_dir) {
         T3Identity::Session(session) => {
@@ -324,13 +327,18 @@ fn t3_identity(
                 .flatten()
                 .and_then(|value| value.as_str().map(str::to_owned))
                 .filter(|id| !id.is_empty() && js_trim(id) == id && !id.contains('\0'));
-            Some((session.thread_id, Some(session.scheduled_fresh), run_id))
+            Some((
+                session.thread_id,
+                Some(session.scheduled_fresh),
+                session.scheduled_turn,
+                run_id,
+            ))
         }
         T3Identity::Invalid => None,
         T3Identity::Absent if facts.agent == Agent::Codex => None,
         T3Identity::Absent => {
             let thread = js_trim(facts.env.get("T3CODE_THREAD_ID")?);
-            (!thread.is_empty()).then(|| (thread.to_owned(), None, None))
+            (!thread.is_empty()).then(|| (thread.to_owned(), None, false, None))
         }
     }
 }
@@ -346,7 +354,9 @@ pub fn classify_launch(facts: &LaunchFacts<'_>) -> Launch {
             .is_some_and(|argv| is_t3_managed_argv(facts.agent, argv));
 
     if let Some(base_dir) = facts.canonical_base_dir.clone().filter(|_| is_t3_child) {
-        if let Some((tid, scheduled_fresh, t3_run_id)) = t3_identity(facts, &base_dir) {
+        if let Some((tid, scheduled_fresh, scheduled_turn, t3_run_id)) =
+            t3_identity(facts, &base_dir)
+        {
             let launch = if subagent {
                 AgentLaunch::Subagent
             } else if tid.starts_with(DELEGATED_THREAD_PREFIX) {
@@ -359,6 +369,7 @@ pub fn classify_launch(facts: &LaunchFacts<'_>) -> Launch {
                 t3_thread_id: Some(tid),
                 t3_base_dir: Some(base_dir),
                 scheduled_fresh,
+                scheduled_turn,
                 t3_run_id,
             };
         }
@@ -383,6 +394,7 @@ pub fn classify_launch(facts: &LaunchFacts<'_>) -> Launch {
         t3_thread_id: None,
         t3_base_dir: None,
         scheduled_fresh: None,
+        scheduled_turn: false,
         t3_run_id: None,
     }
 }

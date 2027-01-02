@@ -65,6 +65,7 @@ The command starts in the agent's working folder and gets one JSON object, a `Ho
 | `t3_base_dir`            | all                                   | The canonical T3 Code data directory for a T3 scheduled fresh-session run; omitted otherwise. |
 | `t3_run_id`              | all                                   | The T3 Code run id for a T3 scheduled fresh-session run when published by T3; omitted otherwise. |
 | `scheduled_fresh`        | all                                   | `true` for a T3 scheduled fresh-session run; omitted otherwise.                            |
+| `scheduled_turn`         | all                                   | `true` while a T3 scheduled task's prompt started the current turn and no person has written in it; omitted otherwise. |
 | `inbox_target`           | all                                   | Opaque `agentkit:t3:v1:...` inbox target for normal T3-managed runs; omitted for subagents, scheduled fresh-context runs, and non-T3 runs. |
 | `transcript_path`        | all                                   | Absolute path to the conversation transcript file. Only present when the agent reported one. |
 | `cwd`                    | all                                   | The working folder the agent reported, also when it no longer exists.                      |
@@ -120,6 +121,8 @@ Verified T3 launches have `T3CODE_BASE_DIR`, a T3 protocol command and a direct 
 ```json
 {"v":1,"threadId":"thread-1","sessionId":"native-session-1","scheduledFresh":false}
 ```
+
+T3 adds `"scheduledTurn":true` to the object during a turn that a scheduled task started, and removes it when a person writes.
 
 `sessionId` must match the native hook session. `threadId` sets `t3_thread_id`. For `scheduledFresh: true`, optional `runId` sets `t3_run_id` alongside `t3_base_dir`. The `thread:delegated-task:` prefix identifies a delegate. Shared Codex servers require the session identity. Claude and Antigravity can use `T3CODE_THREAD_ID` for attribution alone when no identity was provided.
 

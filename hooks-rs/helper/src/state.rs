@@ -95,6 +95,14 @@ pub fn due(
         return false;
     }
 
+    let skips_scheduled = helper_cfg
+        .get("scheduled_turns")
+        .and_then(toml::Value::as_bool)
+        == Some(false);
+    if skips_scheduled && ev.get("scheduled_turn").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+
     let Some(ev_name) = ev.get("event").and_then(Value::as_str) else {
         return false;
     };
