@@ -71,7 +71,6 @@ fn json_to_toml(value: &Value) -> toml::Value {
                 panic!("unsupported JSON number in parity vector: {n}");
             }
         }
-        Value::Bool(b) => toml::Value::Boolean(*b),
         Value::String(s) => toml::Value::String(s.clone()),
         Value::Array(arr) => toml::Value::Array(arr.iter().map(json_to_toml).collect()),
         Value::Object(map) => {

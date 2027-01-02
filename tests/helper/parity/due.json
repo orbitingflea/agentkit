@@ -198,44 +198,6 @@
       "mark": { "ran_at": 250.0, "size_bytes": 0 },
       "transcript_size": 100,
       "expected": false
-    },
-    {
-      "id": "scheduled_turn_skipped_when_helper_opts_out",
-      "now": 200.0,
-      "helper_cfg": {
-        "launches": ["t3-thread"],
-        "scheduled_turns": false,
-        "when": [{ "events": ["PromptSubmit"], "every_s": 0 }]
-      },
-      "event": { "event": "PromptSubmit", "launch": "t3-thread", "scheduled_turn": true },
-      "mark": {},
-      "transcript_size": 100,
-      "expected": false
-    },
-    {
-      "id": "person_turn_due_when_helper_opts_out",
-      "now": 200.0,
-      "helper_cfg": {
-        "launches": ["t3-thread"],
-        "scheduled_turns": false,
-        "when": [{ "events": ["PromptSubmit"], "every_s": 0 }]
-      },
-      "event": { "event": "PromptSubmit", "launch": "t3-thread" },
-      "mark": {},
-      "transcript_size": 100,
-      "expected": true
-    },
-    {
-      "id": "scheduled_turn_due_by_default",
-      "now": 200.0,
-      "helper_cfg": {
-        "launches": ["t3-thread"],
-        "when": [{ "events": ["PromptSubmit"], "every_s": 0 }]
-      },
-      "event": { "event": "PromptSubmit", "launch": "t3-thread", "scheduled_turn": true },
-      "mark": {},
-      "transcript_size": 100,
-      "expected": true
     }
   ]
 }

@@ -75,6 +75,48 @@ helper = "light"
 }
 
 #[test]
+fn a_scheduled_turn_leaves_an_opted_out_helper_and_its_queued_work_alone() {
+    let home = Home::new(
+        "agentkit-helper-scheduled-turn",
+        r#"
+[helper.memory]
+launches = ["t3-thread"]
+scheduled_turns = false
+when = [{ events = ["Stop"] }]
+
+[helper.watch]
+launches = ["t3-thread"]
+when = [{ events = ["Stop"] }]
+
+[plugin.recall]
+entry = "demo.recall"
+helper = "memory"
+
+[plugin.demo]
+entry = "demo.plugin"
+helper = "watch"
+"#,
+    );
+    let spawn_log = home.logging_worker();
+    let memory = home.root("sess", "memory");
+    let watch = home.root("sess", "watch");
+    let starts = |log: &str, root: &std::path::Path| log.matches(root.to_str().unwrap()).count();
+
+    home.run(&stop_event("sess"), &[]);
+    wait_for_file(&spawn_log, |s| {
+        starts(s, &memory) == 1 && starts(s, &watch) == 1
+    });
+    assert_eq!((queued(&memory), queued(&watch)), (1, 1));
+
+    let mut scheduled: serde_json::Value = serde_json::from_str(&stop_event("sess")).unwrap();
+    scheduled["scheduled_turn"] = true.into();
+    home.run(&scheduled.to_string(), &[]);
+    let log = wait_for_file(&spawn_log, |s| starts(s, &watch) == 2);
+    assert_eq!((starts(&log, &memory), starts(&log, &watch)), (1, 2));
+    assert_eq!((queued(&memory), queued(&watch)), (1, 2));
+}
+
+#[test]
 fn hook_forwards_the_listed_and_the_configured_environment() {
     let home = Home::new(
         "agentkit-helper-forward-env",

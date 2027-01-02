@@ -65,7 +65,7 @@ The command starts in the agent's working folder and gets one JSON object, a `Ho
 | `t3_base_dir`            | all                                   | The canonical T3 Code data directory for a T3 scheduled fresh-session run; omitted otherwise. |
 | `t3_run_id`              | all                                   | The T3 Code run id for a T3 scheduled fresh-session run when published by T3; omitted otherwise. |
 | `scheduled_fresh`        | all                                   | `true` for a T3 scheduled fresh-session run; omitted otherwise.                            |
-| `scheduled_turn`         | all                                   | `true` while a T3 scheduled task's prompt started the current turn and no person has written in it; omitted otherwise. |
+| `scheduled_turn`         | all                                   | `true` while a T3 scheduled task's prompt started the current turn and no person has written in it; omitted otherwise and in T3's own command checks. |
 | `inbox_target`           | all                                   | Opaque `agentkit:t3:v1:...` inbox target for normal T3-managed runs; omitted for subagents, scheduled fresh-context runs, and non-T3 runs. |
 | `transcript_path`        | all                                   | Absolute path to the conversation transcript file. Only present when the agent reported one. |
 | `cwd`                    | all                                   | The working folder the agent reported, also when it no longer exists.                      |

@@ -190,6 +190,7 @@ pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
         return Ok(());
     };
 
+    let scheduled_turn = ev_map.get("scheduled_turn") == Some(&Value::Bool(true));
     let mut to_spawn: Vec<PathBuf> = Vec::new();
     let mut lost: Vec<String> = Vec::new();
     for (h_name, h_val) in helpers {
@@ -199,6 +200,9 @@ pub fn run_hook_stdin(raw: &str) -> Result<(), String> {
         let Some(h_cfg) = h_val.as_table() else {
             continue;
         };
+        if scheduled_turn && h_cfg.get("scheduled_turns") == Some(&toml::Value::Boolean(false)) {
+            continue;
+        }
         let root = state_home.join(&bucket).join(h_name);
         let now = now_epoch_secs();
         let st = load_state(&root, now);
