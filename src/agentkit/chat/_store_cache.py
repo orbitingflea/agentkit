@@ -50,14 +50,6 @@ def _settled_dir_sig(st: os.stat_result, clock_ns: int) -> StatSig | None:
     return stat_sig(st) if max(st.st_mtime_ns, st.st_ctime_ns) < clock_ns else None
 
 
-def _dir_sig(path: Path) -> StatSig | None:
-    clock_ns = _dir_clock_ns()
-    try:
-        return _settled_dir_sig(os.stat(path), clock_ns)
-    except OSError:
-        return None
-
-
 @dataclass(slots=True)
 class MetaEntry:
     sig: StatSig
@@ -288,7 +280,7 @@ class MetaCache:
 
     def refresh_dir_sig(self, p: str, d: Path) -> None:
         if (pr := self._projects.get(p)) is not None:
-            pr.dir_sig = _dir_sig(d)
+            pr.dir_sig = stat_sig_or_none(d)
 
     def record_save(
         self, p: str, tid: str, path: Path, snap: Thread | None, *, pre_synced: bool
@@ -299,7 +291,7 @@ class MetaCache:
             if pr is None:
                 pr = self._projects[p] = ProjectMetaCache()
             pr.put_valid(tid, MetaEntry(sig, snap, str(path)))
-            pr.dir_sig = _dir_sig(path.parent) if pre_synced else None
+            pr.dir_sig = stat_sig_or_none(path.parent) if pre_synced else None
         elif pr is not None:
             pr.remove(tid)
 
