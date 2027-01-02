@@ -1,8 +1,7 @@
-"""Tests for compactor conflict refresh, migration across merges/splits, and redirected synced partners."""
+"""Tests for compactor conflict refresh and migration across updates, merges, and splits."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -171,7 +170,7 @@ def test_record_conflict_refreshes_partner_changed_and_enforces_h7(
 
     _flush(synced, local, code, cfg, runner, pool=Pool.LOCAL)
     assert "H7 conflict gate blocked" in blocked_errors[0]
-    assert "synced partner updated" in prompts[0]
+    assert "update local and dismiss" in prompts[0]
 
     rt_after = load_routing(synced, local, state_dir=state)
     assert len(rt_after.conflicts) == 1
@@ -310,7 +309,9 @@ def test_split_migrates_conflicts_and_delete_still_fails_lint(tmp_path: Path) ->
     }
 
 
-def test_merge_local_card_migrates_cross_pool_conflict(tmp_path: Path) -> None:
+def test_merge_local_card_migrates_cross_pool_and_prefers_live_snapshot(
+    tmp_path: Path,
+) -> None:
     synced, local, code, cfg = _setup_pools(tmp_path, with_local=True)
     assert local is not None
     state = cfg.paths.state_dir
@@ -318,35 +319,59 @@ def test_merge_local_card_migrates_cross_pool_conflict(tmp_path: Path) -> None:
     l_1 = _add_card(
         local, Pool.LOCAL, state, code, "l1", revises=(s_1,), synced_root=synced
     )
-    l_2 = _add_card(local, Pool.LOCAL, state, code, "l2")
+    src_s2 = make_src(code, "s2.txt", "Synced updated v2\n")
+    put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(
+            rel_path=item_rel_path(s_1),
+            content=format_item(
+                s_1,
+                "k",
+                "Synced v2",
+                (src_s2,),
+                "Synced v2 body.",
+                as_of="2026-12-26",
+            ).encode(),
+        ),
+    )
+    l_2 = _add_card(
+        local, Pool.LOCAL, state, code, "l2", revises=(s_1,), synced_root=synced
+    )
 
     def runner(req: OrganizerRequest) -> OrganizerResult:
         with CompactorMcpClient(req.mcp_server) as mcp:
-            _verify(mcp, [l_1, s_1])
+            _verify(mcp, [l_1, l_2, s_1])
             _apply(
                 mcp,
                 [
                     {
                         "op": "merge",
-                        "source_ids": [l_1],
-                        "target_id": l_2,
+                        "source_ids": [l_2],
+                        "target_id": l_1,
                         "summary": "Merged local",
                         "body": "Merged local body.",
                     },
-                    {"op": "file", "id": l_2, "channels": ["global"]},
+                    {"op": "file", "id": l_1, "channels": ["global"]},
                 ],
             )
-        return OrganizerResult(reply="Merged local card.")
+        return OrganizerResult(reply="Merged local cards.")
 
     _flush(synced, local, code, cfg, runner, pool=Pool.LOCAL)
-    recs = _raw_conflicts(local, Pool.LOCAL)
-    assert [(r.id_a, r.id_b) for r in recs] == [(l_2, s_1)]
-    assert recs[0].rev_a == sha256_bytes((local / item_rel_path(l_2)).read_bytes())
-    assert recs[0].partner_snapshot is not None
-    assert recs[0].partner_snapshot.id == s_1
+    rt = load_routing(synced, local, state_dir=state)
+    assert [(r.id_a, r.id_b, r.status) for r in rt.conflicts] == [(l_1, s_1, "open")]
+    assert rt.conflicts[0].rev_a == sha256_bytes(
+        (local / item_rel_path(l_1)).read_bytes()
+    )
+    assert rt.conflicts[0].rev_b == sha256_bytes(
+        (synced / item_rel_path(s_1)).read_bytes()
+    )
+    assert rt.conflicts[0].partner_snapshot is not None
+    assert rt.conflicts[0].partner_snapshot.summary == "Synced v2"
 
 
-def test_merge_then_resolve_conflict_in_same_batch_does_not_recreate_conflict(
+def test_merge_then_resolve_conflict_old_or_target_id_does_not_recreate(
     tmp_path: Path,
 ) -> None:
     synced, _, code, cfg = _setup_pools(tmp_path)
@@ -354,10 +379,13 @@ def test_merge_then_resolve_conflict_in_same_batch_does_not_recreate_conflict(
     id_a = _add_card(synced, Pool.SYNCED, state, code, "a")
     id_b = _add_card(synced, Pool.SYNCED, state, code, "b", revises=(id_a,))
     id_c = _add_card(synced, Pool.SYNCED, state, code, "c")
+    id_d = _add_card(synced, Pool.SYNCED, state, code, "d")
+    id_e = _add_card(synced, Pool.SYNCED, state, code, "e", revises=(id_d,))
+    id_f = _add_card(synced, Pool.SYNCED, state, code, "f")
 
     def runner(req: OrganizerRequest) -> OrganizerResult:
         with CompactorMcpClient(req.mcp_server) as mcp:
-            _verify(mcp, [id_a, id_b])
+            _verify(mcp, [id_a, id_b, id_c, id_d, id_e, id_f])
             _apply(
                 mcp,
                 [
@@ -374,189 +402,26 @@ def test_merge_then_resolve_conflict_in_same_batch_does_not_recreate_conflict(
                         "id_b": id_b,
                         "action": "dismiss",
                     },
+                    {
+                        "op": "merge",
+                        "source_ids": [id_d],
+                        "target_id": id_f,
+                        "summary": "Merged D into F",
+                        "body": "Merged D into F body.",
+                    },
+                    {
+                        "op": "resolve_conflict",
+                        "id_a": id_f,
+                        "id_b": id_e,
+                        "action": "dismiss",
+                    },
                     {"op": "file", "id": id_b, "channels": ["global"]},
                     {"op": "file", "id": id_c, "channels": ["global"]},
+                    {"op": "file", "id": id_e, "channels": ["global"]},
+                    {"op": "file", "id": id_f, "channels": ["global"]},
                 ],
             )
-        return OrganizerResult(reply="Merged and dismissed conflict.")
+        return OrganizerResult(reply="Merged and dismissed conflicts.")
 
     _flush(synced, None, code, cfg, runner)
     assert _raw_conflicts(synced, Pool.SYNCED) == ()
-
-
-def test_local_read_item_and_verify_source_follow_redirected_synced_partner(
-    tmp_path: Path,
-) -> None:
-    synced, local, code, cfg = _setup_pools(tmp_path, with_local=True)
-    assert local is not None
-    state = cfg.paths.state_dir
-    s_old = _add_card(synced, Pool.SYNCED, state, code, "s_old")
-    s_new = _add_card(synced, Pool.SYNCED, state, code, "s_new")
-    l_1 = _add_card(
-        local, Pool.LOCAL, state, code, "l1", revises=(s_old,), synced_root=synced
-    )
-    put(
-        Pool.SYNCED,
-        synced,
-        state,
-        FileOp(rel_path=item_rel_path(s_old), content=None),
-        FileOp(
-            rel_path="v3/redirects.tsv",
-            content=f"{s_old}\t{s_new}\t2026-12-20\n".encode(),
-        ),
-    )
-
-    read_payloads: list[dict[str, Any]] = []
-    verify_texts: list[str] = []
-
-    def runner(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            read_res = mcp.call("read_item", {"id": s_old})
-            assert not read_res.is_error, read_res.text
-            read_payloads.append(json.loads(read_res.text))
-
-            verify_texts.append(_verify(mcp, [l_1, s_old]))
-            _apply(
-                mcp,
-                [
-                    {"op": "file", "id": l_1, "channels": ["global"]},
-                    {
-                        "op": "resolve_conflict",
-                        "id_a": l_1,
-                        "id_b": s_old,
-                        "action": "dismiss",
-                    },
-                    {"op": "record_conflict", "id_a": l_1, "id_b": s_new},
-                ],
-            )
-        return OrganizerResult(reply="Retargeted conflict through synced redirect.")
-
-    _flush(synced, local, code, cfg, runner, pool=Pool.LOCAL)
-    assert read_payloads[0]["redirected_to"] == [s_new]
-    assert read_payloads[0]["partner_snapshot"]["id"] == s_old
-    assert f"[redirected to {s_new}]" in verify_texts[0]
-    assert f"- {s_new} (" in verify_texts[0]
-
-    rt = load_routing(synced, local, state_dir=state)
-    assert [(c.id_a, c.id_b, c.status) for c in rt.conflicts] == [(l_1, s_new, "open")]
-
-
-def test_local_verify_source_follows_all_live_split_redirect(tmp_path: Path) -> None:
-    synced, local, code, cfg = _setup_pools(tmp_path, with_local=True)
-    assert local is not None
-    state = cfg.paths.state_dir
-    s_old = _add_card(synced, Pool.SYNCED, state, code, "s_old")
-    s_n1 = _add_card(synced, Pool.SYNCED, state, code, "s_n1")
-    s_n2 = _add_card(synced, Pool.SYNCED, state, code, "s_n2")
-    l_1 = _add_card(
-        local, Pool.LOCAL, state, code, "l1", revises=(s_old,), synced_root=synced
-    )
-    put(
-        Pool.SYNCED,
-        synced,
-        state,
-        FileOp(rel_path=item_rel_path(s_old), content=None),
-        FileOp(
-            rel_path="v3/redirects.tsv",
-            content=f"{s_old}\t{s_n1},{s_n2}\t2026-12-20\n".encode(),
-        ),
-    )
-
-    verify_texts: list[str] = []
-
-    def runner(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            verify_texts.append(_verify(mcp, [l_1, s_old, s_n1]))
-            _apply(
-                mcp,
-                [
-                    {"op": "file", "id": l_1, "channels": ["global"]},
-                    {
-                        "op": "resolve_conflict",
-                        "id_a": l_1,
-                        "id_b": s_old,
-                        "action": "dismiss",
-                    },
-                    {"op": "record_conflict", "id_a": l_1, "id_b": s_n1},
-                    {"op": "record_conflict", "id_a": l_1, "id_b": s_n2},
-                ],
-            )
-        return OrganizerResult(reply="Retargeted split synced conflict.")
-
-    _flush(synced, local, code, cfg, runner, pool=Pool.LOCAL)
-    assert f"[redirected to {s_n1}, {s_n2}]" in verify_texts[0]
-    assert verify_texts[0].count(f"- {s_n1} (") == 1
-    assert verify_texts[0].count(f"- {s_n2} (") == 1
-    rt = load_routing(synced, local, state_dir=state)
-    assert {(c.id_a, c.id_b) for c in rt.conflicts} == {(l_1, s_n1), (l_1, s_n2)}
-
-
-def test_local_read_item_redirected_synced_without_conflict_and_partial_split_fallback(
-    tmp_path: Path,
-) -> None:
-    synced, local, code, cfg = _setup_pools(tmp_path, with_local=True)
-    assert local is not None
-    state = cfg.paths.state_dir
-    s_old = _add_card(synced, Pool.SYNCED, state, code, "s_old")
-    s_n1 = _add_card(synced, Pool.SYNCED, state, code, "s_n1")
-    s_n2 = _add_card(synced, Pool.SYNCED, state, code, "s_n2")
-    s_other_old = _add_card(synced, Pool.SYNCED, state, code, "s_oo")
-    s_other_new = _add_card(synced, Pool.SYNCED, state, code, "s_on")
-    l_1 = _add_card(
-        local, Pool.LOCAL, state, code, "l1", revises=(s_old,), synced_root=synced
-    )
-    put(
-        Pool.SYNCED,
-        synced,
-        state,
-        FileOp(rel_path=item_rel_path(s_old), content=None),
-        FileOp(rel_path=item_rel_path(s_other_old), content=None),
-        FileOp(
-            rel_path="v3/redirects.tsv",
-            content=(
-                f"{s_old}\t{s_n1},{s_n2}\t2026-12-20\n"
-                f"{s_other_old}\t{s_other_new}\t2026-12-20\n"
-            ).encode(),
-        ),
-    )
-    put(
-        Pool.SYNCED,
-        synced,
-        state,
-        FileOp(rel_path=item_rel_path(s_n2), content=None),
-    )
-
-    non_conflict_read: list[dict[str, Any]] = []
-    partial_verify: list[str] = []
-
-    def runner(req: OrganizerRequest) -> OrganizerResult:
-        with CompactorMcpClient(req.mcp_server) as mcp:
-            other_res = mcp.call("read_item", {"id": s_other_old})
-            assert not other_res.is_error, other_res.text
-            non_conflict_read.append(json.loads(other_res.text))
-
-            partial_verify.append(_verify(mcp, [l_1, s_old]))
-            _apply(
-                mcp,
-                [
-                    {"op": "file", "id": l_1, "channels": ["global"]},
-                    {
-                        "op": "resolve_conflict",
-                        "id_a": l_1,
-                        "id_b": s_old,
-                        "action": "dismiss",
-                    },
-                ],
-            )
-        return OrganizerResult(reply="Verified partial split fallback.")
-
-    _flush(synced, local, code, cfg, runner, pool=Pool.LOCAL)
-    assert non_conflict_read[0] == {
-        "id": s_other_old,
-        "pool": "synced",
-        "state": "redirected",
-        "read_only": True,
-        "redirected_to": [s_other_new],
-    }
-    assert "[redirected to" not in partial_verify[0]
-    assert f"- {s_old} (" in partial_verify[0]

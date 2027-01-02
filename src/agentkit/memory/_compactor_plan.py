@@ -149,6 +149,7 @@ class OpState:
         self.synced_read_deps: dict[str, str | None] = {}
         self.resolved_pairs: list[tuple[str, str]] = []
         self._seen_resolved: set[tuple[str, str]] = set()
+        self._resolved_conflicts: set[tuple[str, str]] = set()
         self.created_ids: list[str] = []
         self.deleted_ids: list[str] = []
         self.deleted_reasons: list[tuple[str, str]] = []
@@ -284,6 +285,7 @@ class OpState:
             rev_b = s_item.revision.sha256
             snap = partner_snapshot_from_item(s_item)
         existing = self.conflicts.get((id_a, id_b))
+        self._resolved_conflicts.discard((id_a, id_b))
         self.conflicts[(id_a, id_b)] = ConflictRecord(
             id_a=id_a,
             id_b=id_b,
@@ -303,6 +305,7 @@ class OpState:
             raise ValidationError(f"resolve_conflict: invalid action {action!r}")
         pair = canonical_conflict_pair(id_x, id_y)
         self.add_resolved(pair[0], pair[1])
+        self._resolved_conflicts.add(pair)
         if pair in self.conflicts:
             del self.conflicts[pair]
             self.conflicts_resolved += 1
@@ -391,7 +394,23 @@ class OpState:
                 if xa == xb:
                     continue
                 new_pair = canonical_conflict_pair(xa, xb)
+                if new_pair in self._resolved_conflicts:
+                    continue
                 if new_pair in rebuilt:
+                    if is_cross_pool:
+                        live_s = self.synced_items.get(new_pair[1])
+                        cur = rebuilt[new_pair]
+                        if (
+                            live_s is not None
+                            and rec.rev_b == live_s.revision.sha256
+                            and cur.rev_b != live_s.revision.sha256
+                        ):
+                            rebuilt[new_pair] = replace(
+                                cur,
+                                rev_b=rec.rev_b,
+                                status=rec.status,
+                                partner_snapshot=rec.partner_snapshot,
+                            )
                     continue
                 rev_a = hashlib.sha256(self.item_bytes[new_pair[0]]).hexdigest()
                 if is_cross_pool:
