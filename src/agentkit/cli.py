@@ -12,23 +12,31 @@ SETTINGS = {
     "hooks": "Manage hooks and session inboxes.",
 }
 UTILITIES = {
-    "doctor": "Diagnose config, runtimes, and global sync.",
+    "doctor": "Diagnose config, runtimes, sync, helpers, and agents.",
 }
 
 
 def _settings(command: str, args: list[str]) -> int:
     import os
-    import shutil
     import subprocess
+
+    from agentkit.agent import _platform as platform_mod
 
     root = Path(__file__).resolve().parent
     env = os.environ.copy()
-    runner = shutil.which("agentkit-hooks-runner")
+    runner = platform_mod.find_command("agentkit-hooks-runner")
     if runner:
         env.setdefault("AGENTKIT_HOOKS_RUNNER_BIN", runner)
-    node = shutil.which("node")
+    node = platform_mod.find_command("node")
     if not node:
         raise ValueError("install Node.js 24 to manage agent settings")
+    if platform_mod.IS_WINDOWS:
+        git_path = platform_mod.find_command("git", is_windows=True)
+        env["PATH"] = platform_mod.clean_windows_path(
+            env.get("PATH", ""),
+            prepend_dir=os.path.dirname(git_path) if git_path else None,
+        )
+        env["NoDefaultCurrentDirectoryInExePath"] = "1"
     if command == "hooks":
         script = root / "_sync/hooks/cli.ts"
     else:

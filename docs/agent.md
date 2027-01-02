@@ -94,7 +94,7 @@ agentkit sync project <folder>    # .claude/skills, and a CLAUDE.md beside each 
 agentkit check project <folder>   # the same, the project's hook rules, and the hook wiring of each home
 ```
 
-A project command without a folder works on the folder you run it in. `agentkit doctor [--home <dir>] [--json]` checks config, runtimes and global sync read-only.
+A project command without a folder works on the folder you run it in. `agentkit doctor [--home <dir>] [--project <dir>] [--json]` checks config, runtimes, native helper binaries, installed agent CLIs, subscription state and global or project sync read-only.
 
 What `sync global` writes in each agent's config folder:
 
