@@ -35,6 +35,7 @@ export AGENTKIT_STORE_CORE_BIN="$PWD/store-core/out/agentkit-store-core"
 export AGENTKIT_DELIVERY_CORE_BIN="$PWD/delivery-core/out/agentkit-delivery-core"
 export AGENTKIT_HOOKS_RUNNER_BIN="$PWD/hooks-rs/target/release/agentkit-hooks-runner"
 python -m pytest
+lint-imports
 (cd src/agentkit/_sync && npm ci && npm run typecheck && npm test)
 ```
 
