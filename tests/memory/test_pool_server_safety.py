@@ -87,19 +87,21 @@ def test_get_pool_skips_lint_but_keeps_fs_and_ownership_checks(
     client = StoreClient(machines.pool_url, machines.token)
 
     lint_calls = 0
-    real_lint = pool_server_mod.lint_virtual_pool
+    real_lint = pool_server_mod._lint_virtual_pool_impl
 
     def counting_lint(*args: Any, **kwargs: Any) -> Any:
         nonlocal lint_calls
         lint_calls += 1
         return real_lint(*args, **kwargs)
 
-    monkeypatch.setattr(pool_server_mod, "lint_virtual_pool", counting_lint)
+    monkeypatch.setattr(pool_server_mod, "_lint_virtual_pool_impl", counting_lint)
     assert isinstance(client.request_json("GET", "/v1/pool")["version"], str)
     assert lint_calls == 0
 
     client.request_json("POST", "/v1/pool/changes", {})
     assert lint_calls == 1
+    assert machines.server is not None
+    assert len(machines.server._channel_lint_memo) == 1
 
     # Symlink filesystem hazard fails GET /v1/pool with 503.
     bad_link = host.layout.synced / "v3" / "items" / "s-3g0xjr20099.md"
@@ -441,3 +443,84 @@ def test_update_copy_empty_changes_skips_journal_and_validates_parent_symlink(
         encoding="utf-8"
     ) == "keep"
     assert journal_calls == 1
+
+
+def test_update_copy_rejects_excluded_v3_paths_and_symlinked_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentkit.memory._pool_sync as pool_sync_mod
+
+    root = tmp_path / "copy"
+    state_dir = tmp_path / "state"
+    outside = tmp_path / "outside"
+    (outside / "v3" / "items").mkdir(parents=True)
+    outside_item = outside / "v3" / "items" / "s-3g0xjr20001.md"
+    outside_item.write_text("outside", encoding="utf-8")
+
+    (root / "v3" / "extra").mkdir(parents=True)
+    (root / "v3" / "store.toml").write_text("version = 3\n", encoding="utf-8")
+    (root / ".read-only-copy").write_bytes(b"")
+    note = root / "v3" / "notes.txt"
+    note.write_text("keep-note", encoding="utf-8")
+    nested = root / "v3" / "extra" / "keep.txt"
+    nested.write_text("keep-nested", encoding="utf-8")
+
+    journal_calls = 0
+    real_commit = pool_sync_mod.commit_and_apply_journal_locked
+
+    def count_commit(*args: Any, **kwargs: Any) -> Any:
+        nonlocal journal_calls
+        journal_calls += 1
+        return real_commit(*args, **kwargs)
+
+    monkeypatch.setattr(pool_sync_mod, "commit_and_apply_journal_locked", count_commit)
+
+    class _FakeClient:
+        def __init__(self, changes: dict[str, object]) -> None:
+            self._changes = changes
+
+        def request_json(
+            self, method: str, path: str, body: object | None = None
+        ) -> dict[str, Any]:
+            if method == "GET" and path == "/v1/pool":
+                return {"version": "different-version"}
+            return self._changes
+
+    bad_batches: tuple[dict[str, object], ...] = (
+        {"v3/notes.txt": "clobbered"},
+        {"v3/notes.txt": None},
+        {"v3/extra/keep.txt": "clobbered"},
+        {"v3/items/sub/s-3g0xjr20001.md": "created"},
+    )
+    for bad_changes in bad_batches:
+        with pytest.raises(ValidationError, match="pool snapshot file inside v3/"):
+            _update_copy(cast(StoreClient, _FakeClient(bad_changes)), root, state_dir)
+
+    assert note.read_text(encoding="utf-8") == "keep-note"
+    assert nested.read_text(encoding="utf-8") == "keep-nested"
+    assert not (root / "v3" / "items" / "sub").exists()
+    assert journal_calls == 0
+
+    real_read_locked = PoolSnapshot.read_locked
+    moved_root = tmp_path / "copy-real"
+
+    def read_then_swap_root_to_symlink(
+        cls: type[PoolSnapshot], target_root: Path
+    ) -> PoolSnapshot:
+        snap = real_read_locked(target_root)
+        target_root.rename(moved_root)
+        target_root.symlink_to(outside)
+        return snap
+
+    monkeypatch.setattr(
+        PoolSnapshot, "read_locked", classmethod(read_then_swap_root_to_symlink)
+    )
+    with pytest.raises(AgentKitMemoryError, match="directory cannot be a symlink"):
+        _update_copy(
+            cast(StoreClient, _FakeClient({"v3/items/s-3g0xjr20001.md": "hijacked"})),
+            root,
+            state_dir,
+        )
+
+    assert outside_item.read_text(encoding="utf-8") == "outside"
+    assert journal_calls == 0
