@@ -197,9 +197,84 @@ def test_root_prompt_asks_to_rank_no_more_channels_than_it_lists(
     if asked is None:
         assert "Always name" not in page.system_prompt
         assert "(none on this page)" in page.system_prompt
+        assert '"channels"' not in page.user_prompt
+        assert page.channel_slugs == frozenset()
     else:
         assert f"rank the {asked} channels" in page.system_prompt
         assert f"Always name {asked}." in page.system_prompt
+        assert '"channels"' in page.user_prompt
+        assert page.channel_slugs == {ch.slug for ch in channels}
+
+
+def test_root_pages_without_channels_fit_tight_budget_and_cannot_nominate_channels(
+    tmp_path: Path,
+) -> None:
+    buf_id = synced_id(1)
+    buf_line = format_catalog_line(
+        buf_id, "2027-01-02", "short", "Short note", is_buffer=True
+    )
+    tight_pages = paginate_root_requests(
+        [], [(buf_id, buf_line)], "Workspace cwd: /w", prompt_budget=250
+    )
+    assert len(tight_pages) == 1
+    assert tight_pages[0].item_ids == frozenset({buf_id})
+    assert tight_pages[0].channel_slugs == frozenset()
+    assert '"channels"' not in tight_pages[0].user_prompt
+    assert (
+        _est_tokens(tight_pages[0].system_prompt)
+        + _est_tokens(tight_pages[0].user_prompt)
+        <= 250
+    )
+
+    cfg, synced, _, _ = write_paths_config(tmp_path)
+    ch_item = synced_id(2)
+    other_item = synced_id(3)
+    write_item(synced, ch_item, summary="Channel A note")
+    write_item(synced, other_item, summary="Channel B note")
+    write_channel(synced, "alpha", "Alpha channel", [ch_item], scan="matched")
+    write_channel(synced, "beta", "Beta channel", [other_item], scan="matched")
+    buf_ids = [synced_id(n) for n in range(10, 26)]
+    for bid in buf_ids:
+        write_item(synced, bid, keywords="buf " * 15, summary="Buffered " * 15)
+
+    ctx = SelectorCtx(
+        events=(
+            {
+                "event": "PromptSubmit",
+                "session_id": "sess-no-ch-page",
+                "cwd": str(tmp_path),
+                "prompt": "Check",
+            },
+        ),
+        cursor=None,
+        options={"host_config": str(cfg), "max_channels": 1},
+        max_input_tokens=600,
+    )
+    reqs = requests(ctx)
+    root_reqs = [r for r in reqs if r.key.startswith("root")]
+    assert len(root_reqs) >= 2
+    with_ch = [r for r in root_reqs if "(none on this page)" not in r.system_prompt]
+    without_ch = [r for r in root_reqs if "(none on this page)" in r.system_prompt]
+    assert with_ch and without_ch
+    for r in without_ch:
+        assert '"channels"' not in r.prompt
+
+    batch = [
+        BatchResult(
+            r.key,
+            _ok(
+                json.dumps(
+                    {"channels": ["alpha", "beta"], "picks": []}
+                    if r in with_ch
+                    else {"channels": ["beta"], "picks": []}
+                )
+            ),
+        )
+        for r in root_reqs
+    ]
+    more = handle(ctx, tuple(batch))
+    assert getattr(more, "agentkit_helper_control", None) == "more_requests"
+    assert [r.key for r in more.requests] == ["channel:alpha"]
 
 
 def test_channel_nominations_merge_known_names_by_their_best_rank() -> None:
