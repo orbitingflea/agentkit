@@ -17,7 +17,6 @@ from agentkit.memory._lint import (
     _ChannelLintCacheEntry,
     _ItemLintCacheEntry,
     _lint_virtual_pool_impl,
-    lint_virtual_pool,
 )
 from agentkit.memory._locks import (
     atomic_write_bytes,
@@ -29,8 +28,6 @@ from agentkit.memory._ops import append_item
 from agentkit.memory._pool_sync import PoolSnapshot
 from agentkit.memory._store import format_item, pool_items_dir, verify_v3_store
 from agentkit.memory._types import LintIssue
-
-_DEFAULT_LINT_VIRTUAL_POOL = lint_virtual_pool
 
 _MAX_BODY_BYTES = 16 * 1024 * 1024
 _RECEIVED_DIRNAME = "received"
@@ -100,9 +97,6 @@ class PoolServer(TokenHTTPServer):
         super().__init__(server_address, _PoolRequestHandler, tokens_path=tokens_path)
 
     def _lint_snapshot(self, files: Mapping[str, bytes]) -> list[LintIssue]:
-        if lint_virtual_pool is not _DEFAULT_LINT_VIRTUAL_POOL:
-            _, lint_issues = lint_virtual_pool(Pool.SYNCED, files)
-            return lint_issues
         with self._lint_memo_lock:
             item_memo = dict(self._item_lint_memo)
             channel_memo = dict(self._channel_lint_memo)

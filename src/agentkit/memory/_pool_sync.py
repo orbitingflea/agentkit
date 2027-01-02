@@ -32,9 +32,22 @@ from agentkit.memory._locks import (
 )
 from agentkit.memory._publish import _validate_rel_v3_path
 from agentkit.memory._store import format_item
+from agentkit.memory._types import (
+    CHANNELS_DIRNAME,
+    CONFLICTS_FILENAME,
+    ITEMS_DIRNAME,
+    REDIRECTS_FILENAME,
+    STORE_TOML_FILENAME,
+    V3_DIRNAME,
+)
 from agentkit.memory._yaml import utc_now_rfc3339
 
 _OUTBOX_DIRNAME = "outbox"
+_SNAPSHOT_INDEX_PATHS: frozenset[str] = frozenset(
+    f"{V3_DIRNAME}/{name}"
+    for name in (STORE_TOML_FILENAME, CONFLICTS_FILENAME, REDIRECTS_FILENAME)
+)
+_SNAPSHOT_SUBDIRS: frozenset[str] = frozenset({ITEMS_DIRNAME, CHANNELS_DIRNAME})
 
 if TYPE_CHECKING:
     from agentkit._store_access import StoreClient
@@ -193,12 +206,30 @@ def _send_waiting_cards(client: StoreClient, state_dir: Path, result: PoolSync) 
     return has_sent
 
 
+def _is_pool_snapshot_path(rel: str) -> bool:
+    if rel in _SNAPSHOT_INDEX_PATHS:
+        return True
+    parts = rel.split("/")
+    return (
+        len(parts) == 3
+        and parts[0] == V3_DIRNAME
+        and parts[1] in _SNAPSHOT_SUBDIRS
+        and parts[2] not in {"", ".", ".."}
+    )
+
+
 def _validated_copy_target(root: Path, rel: str) -> tuple[str, Path]:
     clean_rel = _validate_rel_v3_path(rel)
     if clean_rel != rel:
         raise ValidationError(
             f"publish op path must be a normalized relative path inside v3/: {rel!r}"
         )
+    if not _is_pool_snapshot_path(clean_rel):
+        raise ValidationError(
+            f"publish op path is not a pool snapshot file inside v3/: {rel!r}"
+        )
+    if root.is_symlink():
+        raise AgentKitMemoryError(f"directory cannot be a symlink: {root}")
     target = _safe_pool_target(root, clean_rel)
     parent = target.parent
     while parent != root:
