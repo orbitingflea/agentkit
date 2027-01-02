@@ -503,3 +503,31 @@ def test_has_exact_live_ext_id_ignores_deleted_and_comma_chunks(
     assert store.has_exact_live_ext_id("p1", "t1", "100,101") is False
     assert store.has_exact_live_ext_id("p1", "t1", "100") is True
     assert read_calls == 0
+
+
+def test_same_tick_dir_unlink_and_recreate_is_rescanned(tmp_path: Path) -> None:
+    store = ThreadStore(tmp_path)
+    store.save("p1", Thread("t1", "k1", "Base"))
+    threads_dir = tmp_path / "p1" / "threads"
+    bad = threads_dir / "corrupt.json"
+    peer = threads_dir / "t2.json"
+    peer_body = json.dumps(
+        {"id": "t2", "key": "k2", "title": "Peer", "session_id": "", "status": "open"}
+    )
+    for _ in range(20):
+        bad.write_text("{", encoding="utf-8")
+        assert isinstance(dict(store.scan("p1")).get("corrupt"), Exception)
+        bad.unlink()
+        assert "corrupt" not in dict(store.scan("p1"))
+        bad.write_text("{", encoding="utf-8")
+        assert isinstance(dict(store.scan("p1")).get("corrupt"), Exception)
+        bad.unlink()
+        assert "corrupt" not in dict(store.scan("p1"))
+        peer.write_text(peer_body, encoding="utf-8")
+        found = store.find_by_key("p1", "k2")
+        assert found is not None and found.id == "t2"
+        exact = store.load_exact("p1", "t2")
+        assert exact is not None and exact.key == "k2"
+        peer.unlink()
+        assert store.find_by_key("p1", "k2") is None
+        assert store.load_exact("p1", "t2") is None
