@@ -127,6 +127,7 @@ mod tests {
         let parts = json::Value::List(vec![json::object(vec![("text", json::text(&whole))])]);
         let joined_blocks = format!("{whole}\nAdditional reminder text.");
         let leading_note = format!("Delivered.\n{}", speech("interrupted", 1, 4));
+        let speaking_then_done = format!("{}\n{whole}", speech("speaking", 1, 4));
         let events = vec![
             said(whole.clone(), false),
             said(speech("interrupted", 1, 4), false),
@@ -138,12 +139,13 @@ mod tests {
             said(json::write(&parts), false),
             said(joined_blocks, false),
             said(leading_note, false),
+            said(speaking_then_done, false),
         ];
         let out = project(events, &Templates::default());
         let texts: Vec<&str> = out.iter().map(|event| event.text.as_str()).collect();
         assert_eq!(
             texts,
-            vec!["好😀。 Next.", "好😀。", "好😀。 Next.", "好😀。 Next.", "好😀。"]
+            vec!["好😀。 Next.", "好😀。", "好😀。 Next.", "好😀。 Next.", "好😀。", "好😀。 Next."]
         );
     }
 
@@ -159,6 +161,7 @@ mod tests {
             Event::new(Kind::User, "status?"),
             sent("mcp__t3-code__send_to_user", r#"{"sentMessage":"Worker done."}"#, false),
             sent("mcp__t3-code__send_to_user", r#"{"isError":true,"sentMessage":"Rejected."}"#, false),
+            sent("mcp__t3-code__send_to_user", "{\"isError\":true,\n{\"sentMessage\":\"Truncated.\"}", false),
             sent("mcp__t3-code__send_to_user", r#"{"sentMessage":"Failed."}"#, true),
             sent("message_user", r#"{"structuredContent":{"sentMessage":"Captain update."}}"#, false),
             Event::new(Kind::Assistant, "[SILENT]"),

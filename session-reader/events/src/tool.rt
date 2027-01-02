@@ -152,7 +152,13 @@ fn mcp_call(args: &Value) -> Option<Call> {
 }
 
 fn is_t3_proxy(name: &str) -> bool {
-    t3_tool_name(name) == Some("tool_call")
+    t3_tool_name(name).is_some_and(|tool| tool.eq_ignore_ascii_case("tool_call"))
+}
+
+/// Whether the call is a tool proxy that wraps an inner tool call.
+pub fn is_proxy(name: &str) -> bool {
+    let name = strip(name);
+    name == "call_mcp_tool" || is_t3_proxy(name)
 }
 
 /// Finds the tool that a call is for, through the proxies of Antigravity and T3.
@@ -181,6 +187,10 @@ mod tests {
         assert_eq!(
             unwrapped("mcp__t3-code__tool_call", "{\"name\":\"bash\",\"arguments\":{\"a\":1}}"),
             "bash mcp__t3-code__tool_call {\"a\":1}"
+        );
+        assert_eq!(
+            unwrapped("mcp_t3_code_TOOL_CALL", "{\"name\":\"voice_speak\",\"arguments\":{\"text\":\"hi\"}}"),
+            "voice_speak mcp_t3_code_TOOL_CALL {\"text\":\"hi\"}"
         );
         assert_eq!(
             unwrapped("call_mcp_tool", "{\"ServerName\":\"docs\",\"ToolName\":\"find\",\"Arguments\":\"{\\\"a\\\":1}\"}"),

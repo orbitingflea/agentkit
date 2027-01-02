@@ -2,27 +2,35 @@ use events::text::is_blank;
 use events::{Event, is_speech, is_user_message_tool};
 use json::Value;
 
-fn find_field(output: &Value, field: &str) -> Option<Value> {
+fn find_field(
+    output: &Value,
+    field: &str,
+    extract: &impl Fn(&Value) -> Option<String>,
+) -> Option<String> {
     match output {
-        Value::Text(text) => find_field(&json::parse(text)?, field),
-        Value::List(parts) => parts.iter().find_map(|part| find_field(part, field)),
+        Value::Text(text) => find_field(&json::parse(text)?, field, extract),
+        Value::List(parts) => parts.iter().find_map(|part| find_field(part, field, extract)),
         Value::Object(_) => {
             if output.get("isError") == Some(&Value::Bool(true)) {
                 return None;
             }
-            output.get(field).cloned().or_else(|| {
+            output.get(field).and_then(extract).or_else(|| {
                 ["structuredContent", "content", "text"]
                     .iter()
-                    .find_map(|name| find_field(output.get(name)?, field))
+                    .find_map(|name| find_field(output.get(name)?, field, extract))
             })
         }
         _ => None,
     }
 }
 
-fn find_in_output(output: &str, field: &str) -> Option<Value> {
+fn find_in_output(
+    output: &str,
+    field: &str,
+    extract: impl Fn(&Value) -> Option<String>,
+) -> Option<String> {
     if let Some(value) = json::parse(output) {
-        return find_field(&value, field);
+        return find_field(&value, field, &extract);
     }
     let bytes = output.as_bytes();
     let mut line_start = 0;
@@ -38,12 +46,15 @@ fn find_in_output(output: &str, field: &str) -> Option<Value> {
                     rest += 1;
                 }
                 if rest == bytes.len() || bytes[rest] == b'\n' {
-                    if let Some(found) = find_field(&value, field) {
+                    if let Some(found) = find_field(&value, field, &extract) {
                         return Some(found);
                     }
                     line_start = if rest < bytes.len() { rest + 1 } else { rest };
                     continue;
                 }
+            }
+            if bytes[at] == b'{' {
+                break;
             }
         }
         match bytes[line_start..].iter().position(|&b| b == b'\n') {
@@ -54,15 +65,7 @@ fn find_in_output(output: &str, field: &str) -> Option<Value> {
     None
 }
 
-/// Gives the part of a spoken reply that the user heard.
-pub fn heard(call: &Event, answer: &Event) -> Option<String> {
-    if !is_speech(call.tool_name.as_deref()?)
-        || call.is_error == Some(true)
-        || answer.is_error == Some(true)
-    {
-        return None;
-    }
-    let spoken = find_in_output(answer.output.as_deref()?, "spokenMessage")?;
+fn spoken_text(spoken: &Value) -> Option<String> {
     let is_done = matches!(
         spoken.get("status").and_then(Value::as_text),
         Some("completed" | "interrupted")
@@ -83,6 +86,22 @@ pub fn heard(call: &Event, answer: &Event) -> Option<String> {
     if is_blank(&text) { None } else { Some(text) }
 }
 
+fn sent_text(raw: &Value) -> Option<String> {
+    let text = raw.as_text()?;
+    if is_blank(text) { None } else { Some(text.to_string()) }
+}
+
+/// Gives the part of a spoken reply that the user heard.
+pub fn heard(call: &Event, answer: &Event) -> Option<String> {
+    if !is_speech(call.tool_name.as_deref()?)
+        || call.is_error == Some(true)
+        || answer.is_error == Some(true)
+    {
+        return None;
+    }
+    find_in_output(answer.output.as_deref()?, "spokenMessage", spoken_text)
+}
+
 /// Gives the text a `send_to_user` or `message_user` call showed the user.
 pub fn sent_to_user(call: &Event, answer: &Event) -> Option<String> {
     if !is_user_message_tool(call.tool_name.as_deref()?)
@@ -91,7 +110,5 @@ pub fn sent_to_user(call: &Event, answer: &Event) -> Option<String> {
     {
         return None;
     }
-    let raw = find_in_output(answer.output.as_deref()?, "sentMessage")?;
-    let text = raw.as_text()?;
-    if is_blank(text) { None } else { Some(text.to_string()) }
+    find_in_output(answer.output.as_deref()?, "sentMessage", sent_text)
 }

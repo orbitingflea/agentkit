@@ -1,7 +1,7 @@
 use crate::message::Messages;
 use crate::rows::{payload, table};
 use events::text::filled;
-use events::{Event, Kind, arguments, is_dialogue_tool, unwrap};
+use events::{Event, Kind, arguments, is_dialogue_tool, is_proxy, unwrap};
 use json::{Value, object};
 
 fn inputs(kind: &str) -> Option<&'static [&'static str]> {
@@ -57,12 +57,16 @@ fn call(kind: &str, row: &Value, record: &Value) -> Option<Event> {
 fn is_finished_here(kind: &str, row: &Value, record: &Value) -> bool {
     let is_absent = |value: Option<&Value>| matches!(value, None | Some(Value::Null));
     let status = row.get("status");
-    let is_dialogue = filled(record.get("toolName")).is_some_and(|raw| {
-        let args = given(kind, record).flatten();
-        is_dialogue_tool(&unwrap(&raw, args).name)
-    });
-    (is_absent(record.get("parentItemId")) || is_dialogue)
-        && (is_absent(status) || status.and_then(Value::as_text) == Some("completed"))
+    if !(is_absent(status) || status.and_then(Value::as_text) == Some("completed")) {
+        return false;
+    }
+    if is_absent(record.get("parentItemId")) {
+        return true;
+    }
+    filled(record.get("toolName")).is_some_and(|raw| {
+        is_dialogue_tool(&raw)
+            || (is_proxy(&raw) && is_dialogue_tool(&unwrap(&raw, given(kind, record).flatten()).name))
+    })
 }
 
 /// Returns the author of a turn that is a message.
