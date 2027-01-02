@@ -8,17 +8,18 @@ import os
 import stat
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from agentkit.chat._store_cache import StatSig, stat_sig, stat_sig_or_none
-from agentkit.chat._types import Thread
-from agentkit.chat._validate import is_valid_segment
+from agentkit.chat._store_cache import StatSig, file_mtime, stat_sig, stat_sig_or_none
+from agentkit.chat._types import ListedThread, Thread
+from agentkit.chat._validate import ThreadStatus, is_valid_segment, segment
 
 _SCAN_ERRS = (OSError, UnicodeDecodeError, ValueError, TypeError, RecursionError)
 _MISSING_DIR_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
 _ReadThreadFn = Callable[[Path], tuple[StatSig, Thread]]
+TitleState = tuple[ThreadStatus, int | None, str]
 _CLOCK_REALTIME_COARSE = 5
 _DIR_SETTLE_NS = 20_000_000
 
@@ -41,6 +42,22 @@ class MetaEntry:
     sig: StatSig
     thread: Thread
     path_str: str
+    jsonl_path: str | None
+    mtime: float
+
+
+def _meta_entry(sig: StatSig, thread: Thread, path_str: str) -> MetaEntry:
+    ns = sig[3]
+    jp = f"{path_str}l" if is_valid_segment(thread.id) else None
+    return MetaEntry(sig, thread, path_str, jp, (ns // 10**9) + (ns % 10**9) * 1e-9)
+
+
+def _entry_mtime(entry: MetaEntry) -> float:
+    jp = entry.jsonl_path
+    if jp is None:
+        segment(entry.thread.id, "thread_id")
+        raise AssertionError("unreachable")
+    return max(0.0, entry.mtime, file_mtime(jp))
 
 
 @dataclass(slots=True)
@@ -212,7 +229,7 @@ class MetaCache:
                             entries[tid] = prev
                         else:
                             rsig, thread = self._read(Path(de.path))
-                            entries[tid] = MetaEntry(rsig, thread, de.path)
+                            entries[tid] = _meta_entry(rsig, thread, de.path)
                     except FileNotFoundError:
                         continue
                     except _SCAN_ERRS as exc:
@@ -256,8 +273,16 @@ class MetaCache:
                 proj.mark_corrupt(tid)
                 errors[tid] = exc
                 continue
-            if entry is not None and entry.sig == stat_sig(st):
-                continue
+            if entry is not None:
+                s = entry.sig
+                if (
+                    st.st_mtime_ns == s[3]
+                    and st.st_ctime_ns == s[4]
+                    and st.st_size == s[2]
+                    and st.st_ino == s[1]
+                    and st.st_dev == s[0]
+                ):
+                    continue
             stale.append(tid)
         for tid in missing:
             proj.remove(tid)
@@ -271,7 +296,7 @@ class MetaCache:
                 proj.mark_corrupt(tid)
                 errors[tid] = exc
             else:
-                proj.put_valid(tid, MetaEntry(rsig, thread, fpath))
+                proj.put_valid(tid, _meta_entry(rsig, thread, fpath))
         return errors
 
     def load(self, p: str, tid: str, path: Path | str) -> Thread | None:
@@ -299,7 +324,7 @@ class MetaCache:
                 self._projects[p] = proj
             if tid not in proj.tid_set:
                 proj.dir_sig = None
-            proj.put_valid(tid, MetaEntry(rsig, thread, path_str))
+            proj.put_valid(tid, _meta_entry(rsig, thread, path_str))
             if (ex := self._exact.get(p)) is not None and tid not in ex[1]:
                 self._exact.pop(p, None)
         return replace(thread)
@@ -359,7 +384,7 @@ class MetaCache:
         if sig is not None and snap is not None:
             if pr is None:
                 pr = self._projects[p] = ProjectMetaCache()
-            pr.put_valid(tid, MetaEntry(sig, snap, str(path)))
+            pr.put_valid(tid, _meta_entry(sig, snap, str(path)))
             pr.dir_sig = stat_sig_or_none(path.parent) if pre_synced else None
         elif pr is not None:
             pr.remove(tid)
@@ -382,25 +407,94 @@ class MetaCache:
     ) -> list[tuple[Thread, float]]:
         if (pr := self._validated(p, d)) is None:
             return []
+        entries = pr.entries
         return [
-            (replace(e.thread), (e.sig[3] // 10**9) + (e.sig[3] % 10**9) * 1e-9)
+            (replace(e.thread), _entry_mtime(e))
             for tid in pr.tids
-            for e in (pr.entries[tid],)
+            for e in (entries[tid],)
             if status is None or e.thread.status == status
         ]
 
-    def scan(self, p: str, d: Path) -> list[tuple[str, Thread | Exception]]:
+    def list_listed_rows(
+        self,
+        projs: Sequence[str],
+        labels: Mapping[str, str],
+        status: str | None = None,
+    ) -> list[ListedThread]:
+        out: list[ListedThread] = []
+        append = out.append
+        stat_fn = os.stat
+        lt = ListedThread
+        root = self._root_str
+        for p in projs:
+            d = Path(f"{root}/{segment(p, 'project')}/threads")
+            if (pr := self._validated(p, d)) is None:
+                continue
+            label = labels.get(p, "")
+            entries = pr.entries
+            for tid in pr.tids:
+                e = entries[tid]
+                t = e.thread
+                if status is not None and t.status != status:
+                    continue
+                jp = e.jsonl_path
+                if jp is None:
+                    segment(t.id, "thread_id")
+                    raise AssertionError("unreachable")
+                try:
+                    lm = stat_fn(jp).st_mtime
+                except FileNotFoundError:
+                    lm = 0.0
+                append(
+                    lt(p, label, t.id, t.key, t.status, t.title, max(0.0, e.mtime, lm))
+                )
+        return out
+
+    def _scan_proj(
+        self, p: str, d: Path
+    ) -> tuple[ProjectMetaCache | None, dict[str, Exception]]:
         proj, scanned, errors = self.sync_dir(p, d)
         if proj is None:
-            return []
+            return None, {}
         if not scanned:
             errors = self.validate_all(d, proj)
-        rows: list[tuple[str, Thread | Exception]] = []
+        return proj, errors
+
+    def scan(self, p: str, d: Path) -> list[tuple[str, Thread | Exception]]:
+        proj, errors = self._scan_proj(p, d)
+        if proj is None:
+            return []
+        entries = proj.entries
+        return [
+            (tid, errors[tid]) if tid in errors else (tid, replace(entries[tid].thread))
+            for tid in proj.tids
+            if tid in errors or tid in entries
+        ]
+
+    def scan_rows(self, p: str, d: Path) -> list[tuple[str, str, Thread | Exception]]:
+        return [(p, tid, item) for tid, item in self.scan(p, d)]
+
+    def scan_title_states(
+        self, p: str, d: Path
+    ) -> list[tuple[str, str, TitleState | Exception]]:
+        proj, errors = self._scan_proj(p, d)
+        if proj is None:
+            return []
+        entries = proj.entries
+        if not errors:
+            return [
+                (p, tid, (t.status, t.title_auto, t.title))
+                for tid in proj.tids
+                if (e := entries.get(tid)) is not None
+                for t in (e.thread,)
+            ]
+        rows: list[tuple[str, str, TitleState | Exception]] = []
         for tid in proj.tids:
             if tid in errors:
-                rows.append((tid, errors[tid]))
-            elif (entry := proj.entries.get(tid)) is not None:
-                rows.append((tid, replace(entry.thread)))
+                rows.append((p, tid, errors[tid]))
+            elif (e := entries.get(tid)) is not None:
+                t = e.thread
+                rows.append((p, tid, (t.status, t.title_auto, t.title)))
         return rows
 
     def find_by_key(self, p: str, d: Path, key: str) -> Thread | None:
@@ -417,7 +511,7 @@ class MetaCache:
                 except FileNotFoundError:
                     proj.remove(ctid)
                 else:
-                    proj.put_valid(ctid, MetaEntry(rsig, thread, str(cpath)))
+                    proj.put_valid(ctid, _meta_entry(rsig, thread, str(cpath)))
         checked_all = False
         while True:
             bucket = proj.by_key.get(key)
@@ -440,7 +534,7 @@ class MetaCache:
             except _SCAN_ERRS:
                 proj.mark_corrupt(tid)
                 raise
-            proj.put_valid(tid, MetaEntry(rsig, thread, entry.path_str))
+            proj.put_valid(tid, _meta_entry(rsig, thread, entry.path_str))
             if thread.key == key:
                 return replace(thread)
             if not checked_all:
