@@ -374,3 +374,106 @@ def test_require_in_meeting_false_overlay_with_old_chat_still_resets_on_reload(
         assert "live after chat reopens" in runtime2.calls[0][1]
         msgs2 = core2.list_messages("zoom-web", "zoom-overlay-closed")
         assert [m.addressed for m in msgs2] == [False, False, True]
+
+
+def test_require_in_meeting_false_direct_reload_and_stale_page_ids(
+    tmp_path: Path,
+) -> None:
+    dom = _FakeDom(
+        ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(ZoomChatMessage("p0", "Alice", "before reload"),),
+        )
+    )
+    runtime = HearingRuntime()
+    adapter = ZoomWebAdapter(
+        dom=dom, meeting_key="zoom-direct-reload", require_in_meeting=False
+    )
+    with chat(tmp_path / "direct-reload", adapter, runtime) as (core, router):
+        adapter.bind(router)
+        _poll(adapter)
+        assert runtime.calls == []
+
+        dom.state = ZoomPageState(
+            in_meeting=False,
+            has_ended=False,
+            chat_messages=(ZoomChatMessage("r0", "Alice", "before reload"),),
+        )
+        _poll(adapter)
+        assert runtime.calls == []
+
+        dom.state = ZoomPageState(
+            in_meeting=False,
+            has_ended=False,
+            chat_messages=(ZoomChatMessage("r1", "Bob", "scrolled live message"),),
+        )
+        _poll(adapter)
+        wait_until(lambda: len(runtime.calls) == 1)
+        assert "scrolled live message" in runtime.calls[0][1]
+        msgs = core.list_messages("zoom-web", "zoom-direct-reload")
+        assert [m.addressed for m in msgs] == [False, False, True]
+
+    dom2 = _FakeDom(
+        ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(ZoomChatMessage("old-0", "Alice", "old page"),),
+        )
+    )
+    runtime2 = HearingRuntime()
+    adapter2 = ZoomWebAdapter(
+        dom=dom2, meeting_key="zoom-empty-rejoin", require_in_meeting=False
+    )
+    with chat(tmp_path / "empty-rejoin", adapter2, runtime2) as (core2, router2):
+        adapter2.bind(router2)
+        _poll(adapter2)
+        dom2.state = ZoomPageState(in_meeting=False, has_ended=False)
+        _poll(adapter2)
+        dom2.state = ZoomPageState(in_meeting=True, chat_input_ready=True)
+        _poll(adapter2)
+        dom2.state = ZoomPageState(
+            in_meeting=False,
+            has_ended=False,
+            chat_messages=(ZoomChatMessage("new-1", "Bob", "after empty rejoin"),),
+        )
+        _poll(adapter2)
+        wait_until(lambda: len(runtime2.calls) == 1)
+        assert "after empty rejoin" in runtime2.calls[0][1]
+        msgs2 = core2.list_messages("zoom-web", "zoom-empty-rejoin")
+        assert [m.addressed for m in msgs2] == [False, True]
+
+    dom3 = _FakeDom(ZoomPageState(in_meeting=True, chat_input_ready=False))
+    runtime3 = HearingRuntime()
+    adapter3 = ZoomWebAdapter(
+        dom=dom3, meeting_key="zoom-first-then-reload", require_in_meeting=False
+    )
+    with chat(tmp_path / "first-then-reload", adapter3, runtime3) as (core3, router3):
+        adapter3.bind(router3)
+        _poll(adapter3)
+        dom3.state = ZoomPageState(
+            in_meeting=False,
+            has_ended=False,
+            chat_messages=(ZoomChatMessage("h0", "Alice", "first snapshot"),),
+        )
+        _poll(adapter3)
+        dom3.state = ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(ZoomChatMessage("r0", "Alice", "reloaded snapshot"),),
+        )
+        _poll(adapter3)
+        assert runtime3.calls == []
+        dom3.state = ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(
+                ZoomChatMessage("r0", "Alice", "reloaded snapshot"),
+                ZoomChatMessage("r1", "Bob", "live after direct reload"),
+            ),
+        )
+        _poll(adapter3)
+        wait_until(lambda: len(runtime3.calls) == 1)
+        assert "live after direct reload" in runtime3.calls[0][1]
+        msgs3 = core3.list_messages("zoom-web", "zoom-first-then-reload")
+        assert [m.addressed for m in msgs3] == [False, False, True]

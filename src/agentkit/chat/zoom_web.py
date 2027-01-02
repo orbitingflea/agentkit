@@ -230,27 +230,28 @@ class ZoomWebAdapter:
             is_live = self._saw_history
             self._reset_chat_state()
             return is_live
-        was_left = self._left_meeting
         has_chat = bool(state.chat_messages or state.chat_input_ready)
-        if self._saw_history and (has_left or (not state.in_meeting and not has_chat)):
+        if has_left or (self._saw_history and not state.in_meeting and not has_chat):
             self._left_meeting = True
         chat_reloaded = (
-            was_left
+            self._left_meeting
             and should_read_chat
             and bool(self._page_chat_ids)
             and bool(state.chat_messages)
             and all(msg.id not in self._page_chat_ids for msg in state.chat_messages)
         )
         if (
-            self._require_in_meeting and was_left and state.in_meeting
+            self._require_in_meeting and self._left_meeting and state.in_meeting
         ) or chat_reloaded:
-            self._saw_history = False
-            self._page_chat_ids.clear()
+            self._reset_chat_state()
         is_live = self._saw_history
         if should_read_chat and has_chat:
             self._saw_history = True
-            for msg in state.chat_messages:
-                self._page_chat_ids[msg.id] = True
+            if state.chat_messages:
+                for msg in state.chat_messages:
+                    self._page_chat_ids[msg.id] = True
+            elif state.in_meeting:
+                self._page_chat_ids.clear()
             if state.in_meeting:
                 self._left_meeting = False
         return is_live
