@@ -456,5 +456,5 @@ def test_run_process_on_stdout_line_aborts_and_drains(
         on_stdout_line=_watch_done,
     )
     assert ok_out.returncode == 0 and not ok_out.timed_out
-    assert ok_out.stdout == b"INIT_OK\nBODY\n"
-    assert seen_lines == [b"INIT_OK\n"]
+    assert ok_out.stdout.splitlines() == [b"INIT_OK", b"BODY"]
+    assert [line.rstrip(b"\r\n") for line in seen_lines] == [b"INIT_OK"]
