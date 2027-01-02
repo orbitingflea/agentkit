@@ -92,6 +92,51 @@ fn session_identity_is_bound_to_the_native_session_and_verified_launcher() {
 }
 
 #[test]
+fn scheduled_turn_follows_the_session_record_of_each_event() {
+    let env = HashMap::from([("T3CODE_BASE_DIR".to_owned(), "/srv/t3".to_owned())]);
+    let emitted = |extra: serde_json::Value| {
+        let mut session =
+            json!({"v":1,"threadId":"thread-1","sessionId":"native","scheduledFresh":false});
+        session
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let raw = JsonObject::from_iter([("t3Session".to_owned(), session)]);
+        let launch = classify_launch(&LaunchFacts {
+            agent: Agent::Claude,
+            raw: &raw,
+            env: &env,
+            session_id: "native",
+            agent_argv: Some(vec![
+                "claude".into(),
+                "--input-format".into(),
+                "stream-json".into(),
+            ]),
+            parent_argv: None,
+            t3_server_verified: true,
+            canonical_base_dir: Some("/srv/t3".into()),
+        });
+        EventWithoutLaunch {
+            agent: Agent::Claude,
+            session_id: "native".into(),
+            cwd: "/tmp".into(),
+            transcript_path: None,
+            kind: EventKind::Stop {
+                last_assistant_message: String::new(),
+                stop_hook_active: false,
+            },
+        }
+        .to_hook_event_json(&launch, false, None)
+    };
+    let scheduled = emitted(json!({"scheduledTurn": true}));
+    assert_eq!(scheduled["launch"], json!("t3-thread"));
+    assert_eq!(scheduled["scheduled_turn"], json!(true));
+    let person = emitted(json!({}));
+    assert_eq!(person["launch"], json!("t3-thread"));
+    assert!(person.get("scheduled_turn").is_none());
+}
+
+#[test]
 fn public_session_registry_file_binds_codex_claude_and_agy_without_env() {
     let base = std::env::temp_dir().join(format!("agentkit-t3-pub-sessions-{}", random_hex(12)));
     fs::create_dir(&base).unwrap();

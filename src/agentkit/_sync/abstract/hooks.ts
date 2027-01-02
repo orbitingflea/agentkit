@@ -48,6 +48,7 @@ interface HookEventBase {
   readonly t3_base_dir?: string;
   readonly t3_run_id?: string;
   readonly scheduled_fresh?: boolean;
+  readonly scheduled_turn?: boolean;
   readonly inbox_target?: string; // Opaque agentkit:t3:v1:... token for normal T3-managed runs; omitted for subagents, scheduled fresh-context runs, and non-T3 runs.
   readonly transcript_path?: string;
   readonly cwd: string;

@@ -363,6 +363,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             t3_thread_id: None,
             t3_base_dir: None,
             scheduled_fresh: Some(false),
+            scheduled_turn: false,
             t3_run_id: None,
         },
     );
@@ -379,6 +380,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             t3_thread_id: None,
             t3_base_dir: None,
             scheduled_fresh: Some(false),
+            scheduled_turn: false,
             t3_run_id: None,
         },
     );
@@ -397,6 +399,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             t3_thread_id: Some("thread-ok".to_string()),
             t3_base_dir: Some(base_str.clone()),
             scheduled_fresh: Some(false),
+            scheduled_turn: false,
             t3_run_id: None,
         },
     );
@@ -421,6 +424,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             t3_thread_id: Some(bad_thread.clone()),
             t3_base_dir: Some(base_str.clone()),
             scheduled_fresh: Some(false),
+            scheduled_turn: false,
             t3_run_id: None,
         },
     );
@@ -443,6 +447,7 @@ fn launch_context_routes_and_memoizes_t3_token_errors() {
             t3_thread_id: Some("thread-fresh".to_string()),
             t3_base_dir: Some(missing_base.to_str().unwrap().to_string()),
             scheduled_fresh: None,
+            scheduled_turn: false,
             t3_run_id: None,
         },
     );

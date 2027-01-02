@@ -30,7 +30,7 @@ sources:
     title: "Memory selector plugin"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2026-12-31T21:30:00+00:00
+  at: 2027-01-02T00:08:15+00:00
 status: stable
 ---
 
@@ -178,6 +178,7 @@ request_parallelism = 2
 launch = { runner = "claude", model = "claude-haiku-5-5", effort = "medium", timeout_seconds = 60, max_input_tokens = 95000 }
 request_launches = { check = { runner = "claude", model = "claude-opus-5-6", effort = "low", timeout_seconds = 120 } }
 launches = ["interactive-cli", "headless-cli", "acp", "t3-thread", "t3-delegate"]
+scheduled_turns = false
 when = [
   { events = ["PromptSubmit"], every_s = 60 },
   { events = ["PostTool"], growth_bytes = 20000, every_s = 60 },
@@ -193,6 +194,7 @@ rules_files = ["~/.claude/CLAUDE.md", "AGENTS.md"]
 
 The helper must have `stateless = true` and no other plugin; otherwise the plugin logs an error and delivers no memory. With `max_rounds` below 3, the same happens in each selection that opens a matched channel.[^plugin]
 
+- `scheduled_turns = false` [skips retrieval](helper.md#work-and-recovery) in turns that a T3 Code scheduled task started. A person's message in the same thread gets memory as usual.
 - `request_launches.check` sets the model of the check. Without it, the check uses the model of `launch`.
 - `rules_files` lists the instruction files that the agent already follows, so that the check rejects items that repeat them. A relative path starts at the root of the repository of the session and must stay in it.
 - `min_grade` is the lowest grade that is delivered. A lower value delivers more items, and more of them are not useful.

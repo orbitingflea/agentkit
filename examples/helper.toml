@@ -38,6 +38,7 @@ options = { nudge_cooldown_s = 1800, wake_after_s = 600 }
 # workspace = "empty"
 # launch = { runner = "claude", model = "claude-haiku-5-5", effort = "low", timeout_seconds = 60 }
 # launches = ["interactive-cli", "headless-cli", "acp", "t3-thread", "t3-delegate"]
+# scheduled_turns = false  # skip turns that a T3 Code scheduled task started
 # when = [{ events = ["PromptSubmit", "PostTool"], every_s = 60 }]
 #
 # [plugin.advisor]

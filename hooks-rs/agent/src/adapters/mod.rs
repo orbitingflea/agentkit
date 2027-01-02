@@ -129,6 +129,9 @@ impl EventWithoutLaunch {
         if let Some(tid) = &launch.t3_thread_id {
             obj.insert("t3_thread_id".to_string(), Value::String(tid.clone()));
         }
+        if launch.scheduled_turn {
+            obj.insert("scheduled_turn".to_string(), Value::Bool(true));
+        }
         if launch.scheduled_fresh == Some(true) {
             obj.insert("scheduled_fresh".to_string(), Value::Bool(true));
             if let Some(base_dir) = &launch.t3_base_dir {

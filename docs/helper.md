@@ -30,7 +30,7 @@ sources:
     title: "Example helper configuration"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2027-01-01T15:52:51+00:00
+  at: 2027-01-02T00:08:15+00:00
 status: stable
 ---
 
@@ -48,7 +48,7 @@ Install the runner with `cargo install --locked --path hooks-rs/program`. `agent
 
 ## Work and recovery
 
-The hook checks `launches` and `when` before loading plugins or the agent launcher. It queues events under `$XDG_STATE_HOME/agentkit-helper/` (default `~/.local/state/agentkit-helper/`). Normal T3 threads share one state directory across session rotations; scheduled fresh runs (`scheduled_fresh = true`) stay isolated per session and read only their T3 `runId` (requires T3 Code `runId` session records and view filtering; batches missing `t3_run_id` warn and drop). Only one worker drains a state directory and helper at a time.
+The hook checks `launches`, `scheduled_turns` and `when` before loading plugins or the agent launcher. With `scheduled_turns = false` (default `true`), a helper ignores events with `scheduled_turn = true`, which T3 Code marks in turns that a scheduled task started. Such an event neither queues work nor starts a worker. The helper's next run still reads those turns. It queues events under `$XDG_STATE_HOME/agentkit-helper/` (default `~/.local/state/agentkit-helper/`). Normal T3 threads share one state directory across session rotations; scheduled fresh runs (`scheduled_fresh = true`) stay isolated per session and read only their T3 `runId` (requires T3 Code `runId` session records and view filtering; batches missing `t3_run_id` warn and drop). Only one worker drains a state directory and helper at a time.
 
 `max_concurrency` (default 4, 0 for no limit) limits both the worker processes and the model calls that run at once in a state folder. Each worker holds one lock file in `workers/`.[^workers] The hook and the sweep claim a free lock file for each worker that they start. A claim ends when the worker takes a lock file, or after 30 seconds. When no lock file is free, the hook only queues the event, and the sweep waits up to 45 seconds for one. The sweep divides all pending helper folders between the workers that it starts.[^sweep]
 
