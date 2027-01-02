@@ -225,7 +225,11 @@ def _local_remote_path(remote_url: str) -> Path | None:
                 slash = bslash
         if slash == -1 or colon < slash:
             return None
-    return Path(remote_url)
+    path = Path(remote_url)
+    if remote_url.startswith("~"):
+        with contextlib.suppress(RuntimeError):
+            path = path.expanduser()
+    return path
 
 
 def _push_remote_urls(

@@ -1105,7 +1105,7 @@ def test_push_gate_preserves_linked_worktree_in_sentinel_stage(
 
 
 def test_push_gate_preserves_local_destination_in_sentinel_stage(
-    tmp_path: Path, host_config_writer: Any
+    tmp_path: Path, host_config_writer: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from agentkit.review._workspace.stage import _SENTINEL
 
@@ -1284,3 +1284,41 @@ def test_push_gate_preserves_local_destination_in_sentinel_stage(
         assert not stale5.exists()
         assert nonutf8_bare.is_dir()
         assert git(nonutf8_bare, "rev-parse", "refs/heads/main") == head_sha
+
+    # 9. Tilde-prefixed local destination (~/...) inside a sentinel-marked stage under HOME.
+    tilde_home = tmp_path / "tilde-home"
+    tilde_staging = tilde_home / "staging"
+    tilde_stage = tilde_staging / "agentkit-review-push-gate-tilde"
+    tilde_stage.mkdir(parents=True)
+    (tilde_stage / _SENTINEL).write_text("", encoding="ascii")
+    tilde_bare = init_bare(tilde_stage / "dest.git")
+    tilde_stale = tilde_staging / "agentkit-review-push-gate-stale-tilde"
+    tilde_stale.mkdir(parents=True)
+    (tilde_stale / _SENTINEL).write_text("", encoding="ascii")
+    tilde_host = host_config_writer.privacy(
+        limits={"staging_dir": tilde_staging},
+        runs_database=tmp_path / "runs-tilde.sqlite",
+        extra_toml=GATE_ALL_REMOTES,
+    )
+    git(
+        work,
+        "remote",
+        "add",
+        "tilde-dest",
+        "~/staging/agentkit-review-push-gate-tilde/dest.git",
+    )
+    with monkeypatch.context() as mp:
+        mp.setenv("HOME", str(tilde_home))
+        mp.setenv("USERPROFILE", str(tilde_home))
+        err_tilde = io.StringIO()
+        rc_tilde = run_git_push_gate(
+            ["-C", str(work), "push", "tilde-dest", "main"],
+            host_config=tilde_host,
+            runner_override={"fake": leak_runner()},
+            stderr=err_tilde,
+            execute=True,
+        )
+    assert rc_tilde == 0, err_tilde.getvalue()
+    assert not tilde_stale.exists()
+    assert tilde_bare.is_dir()
+    assert git(tilde_bare, "rev-parse", "refs/heads/main") == head_sha
