@@ -328,6 +328,7 @@ def _start_stdout_reader(
     stream: IO[bytes],
     on_stdout_line: StdoutLineCallback,
     abort_event: threading.Event,
+    stop_event: threading.Event,
     wake_event: threading.Event | None = None,
 ) -> tuple[threading.Thread, list[bytes]]:
     chunks: list[bytes] = []
@@ -335,10 +336,10 @@ def _start_stdout_reader(
     def _read() -> None:
         watching = True
         try:
-            while True:
+            while not stop_event.is_set():
                 if watching:
                     chunk = stream.readline()
-                    if not chunk:
+                    if not chunk or stop_event.is_set():
                         break
                     chunks.append(chunk)
                     action = on_stdout_line(chunk)
@@ -356,7 +357,7 @@ def _start_stdout_reader(
                         if isinstance(stream, io.BufferedIOBase)
                         else stream.read(65536)
                     )
-                    if not chunk:
+                    if not chunk or stop_event.is_set():
                         break
                     chunks.append(chunk)
         except OSError:
@@ -399,6 +400,7 @@ if sys.platform == "win32":
                 memory_limit_mb=memory_limit_mb,
             )
             reader_thread: threading.Thread | None = None
+            stop_event = threading.Event()
             stdout_chunks: list[bytes] = []
             try:
                 abort_event: threading.Event | None = None
@@ -406,7 +408,7 @@ if sys.platform == "win32":
                     assert job.popen.stdout is not None
                     abort_event = threading.Event()
                     reader_thread, stdout_chunks = _start_stdout_reader(
-                        job.popen.stdout, on_stdout_line, abort_event
+                        job.popen.stdout, on_stdout_line, abort_event, stop_event
                     )
                 ended = job.wait(timeout_seconds, abort=abort_event)
                 peak = job.peak_memory_mb() if memory_limit_mb > 0 else None
@@ -414,8 +416,10 @@ if sys.platform == "win32":
                 job.close()
                 if reader_thread is not None:
                     reader_thread.join(timeout=2.0)
+                    stop_event.set()
             if on_stdout_line is not None:
-                stdout = b"".join(stdout_chunks)
+                stdout = b"".join(tuple(stdout_chunks))
+                stdout_chunks.clear()
             else:
                 fout.seek(0)
                 stdout = fout.read()
@@ -507,6 +511,7 @@ def run_process(
         timed_out = False
         aborted = False
         abort_event: threading.Event | None = None
+        stop_event = threading.Event()
         reader_thread: threading.Thread | None = None
         waiter_thread: threading.Thread | None = None
         stdout_chunks: list[bytes] = []
@@ -517,7 +522,7 @@ def run_process(
                 wake_event = threading.Event()
                 exited_event = threading.Event()
                 reader_thread, stdout_chunks = _start_stdout_reader(
-                    proc.stdout, on_stdout_line, abort_event, wake_event
+                    proc.stdout, on_stdout_line, abort_event, stop_event, wake_event
                 )
 
                 def _wait_proc() -> None:
@@ -545,10 +550,12 @@ def run_process(
                 waiter_thread.join(timeout=2.0)
             if reader_thread is not None:
                 reader_thread.join(timeout=2.0)
+                stop_event.set()
         if abort_event is not None and abort_event.is_set():
             aborted = True
         if on_stdout_line is not None:
-            stdout = b"".join(stdout_chunks)
+            stdout = b"".join(tuple(stdout_chunks))
+            stdout_chunks.clear()
         else:
             fout.seek(0)
             stdout = fout.read()

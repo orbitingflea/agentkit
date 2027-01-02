@@ -144,6 +144,8 @@ class _StdioSession:
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._pending: dict[tuple[str, Any], queue.Queue[dict[str, Any] | None]] = {}
+        self._reply_queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=64)
+        self._reply_started = False
         self._stderr_chunks: list[bytes] = []
         self._stderr_bytes = 0
         self._closed = False
@@ -232,6 +234,13 @@ class _StdioSession:
         with self._pending_lock:
             return self._closed and self._start_error is None
 
+    def _drain_server_replies(self) -> None:
+        while True:
+            reply = self._reply_queue.get()
+            if reply is None:
+                return
+            self._write_message(reply)
+
     def _reply_server_request(self, msg_id: Any, method: Any) -> None:
         if method == "ping":
             reply: dict[str, Any] = {"jsonrpc": "2.0", "id": msg_id, "result": {}}
@@ -241,20 +250,30 @@ class _StdioSession:
                 "id": msg_id,
                 "error": {"code": -32601, "message": "Method not found"},
             }
-        threading.Thread(
-            target=self._write_message,
-            args=(reply,),
-            name=f"mcp-reply-{self.name}",
-            daemon=True,
-        ).start()
+        with self._pending_lock:
+            if self._closed:
+                return
+            if not self._reply_started:
+                self._reply_started = True
+                threading.Thread(
+                    target=self._drain_server_replies,
+                    name=f"mcp-reply-{self.name}",
+                    daemon=True,
+                ).start()
+        with contextlib.suppress(queue.Full):
+            self._reply_queue.put_nowait(reply)
 
     def _fail_pending(self) -> None:
         with self._pending_lock:
             self._closed = True
+            reply_started = self._reply_started
             waiters = list(self._pending.values())
             self._pending.clear()
         for waiter in waiters:
             waiter.put(None)
+        if reply_started:
+            with contextlib.suppress(queue.Full):
+                self._reply_queue.put_nowait(None)
 
     def _read_stdout(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
@@ -387,8 +406,12 @@ class _StdioMcpServer:
             if self._shutdown:
                 return None, False
             if requested_session_id is not None:
-                if self._session is None or not hmac.compare_digest(
-                    requested_session_id, self._session.session_id
+                if (
+                    self._session is None
+                    or self._session.crashed_after_start
+                    or not hmac.compare_digest(
+                        requested_session_id, self._session.session_id
+                    )
                 ):
                     return None, True
                 return self._session, False

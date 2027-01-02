@@ -136,7 +136,9 @@ def test_long_output_is_paged_without_loss(inspector: Inspector) -> None:
 _PYTHON = os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)
 
 # Starts the tool server from the configuration that each real CLI would read.
-_FAKE_CLI = f"#!{_PYTHON}\n" + r"""import json, os, subprocess, sys, tomllib
+_FAKE_CLI = (
+    f"#!{_PYTHON}\n"
+    + r"""import json, os, subprocess, sys, tomllib
 from pathlib import Path
 
 argv = sys.argv[1:]
@@ -193,6 +195,7 @@ reply = json.dumps(
     }
 )
 if name == "claude":
+    print(json.dumps({"type": "system", "subtype": "init", "session_id": "s-1", "mcp_servers": [{"name": "review", "status": "connected"}]}))
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply}))
 elif name == "agy":
     print(json.dumps({"status": "SUCCESS", "response": reply}))
@@ -201,6 +204,7 @@ else:
     print(json.dumps({"type": "item.completed", "item": item}))
     print(json.dumps({"type": "turn.completed", "usage": {}}))
 """
+)
 
 
 @pytest.mark.parametrize(

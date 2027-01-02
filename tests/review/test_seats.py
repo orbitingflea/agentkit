@@ -240,13 +240,21 @@ def test_host_config_runs_built_in_reviewers_without_a_sandbox(
     git_repo.branch("feat")
     git_repo.commit("chg", files={"a.py": "x = 2\n"})
     verdict = json.dumps({"choice": "yes", "reason": "ok"})
+    init = json.dumps(
+        {
+            "type": "system",
+            "subtype": "init",
+            "session_id": "s-1",
+            "mcp_servers": [{"name": "review", "status": "connected"}],
+        }
+    )
     reply = json.dumps(
         {"type": "result", "subtype": "success", "is_error": False, "result": verdict}
     )
     fake_bin = tmp_path / "bin"
     write_exe(
         fake_bin / "claude",
-        f"#!/bin/sh\ncat >/dev/null\nprintf '%s' {shlex.quote(reply)}\n",
+        f"#!/bin/sh\ncat >/dev/null\nprintf '%s\\n%s\\n' {shlex.quote(init)} {shlex.quote(reply)}\n",
     )
     monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))

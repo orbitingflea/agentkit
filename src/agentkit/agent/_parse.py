@@ -174,6 +174,8 @@ def claude_mcp_init_watcher(
 
     def _watch(raw_line: bytes) -> Literal["continue", "done", "abort"]:
         nonlocal saw_init
+        if b'"init"' not in raw_line and b'"result"' not in raw_line:
+            return "continue"
         try:
             line = raw_line.decode("utf-8").strip(" \t\r\n")
         except UnicodeDecodeError:
@@ -186,7 +188,9 @@ def claude_mcp_init_watcher(
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
             saw_init = True
-            return "abort" if _claude_failed_mcp_servers(event, required) else "done"
+            return (
+                "abort" if _claude_failed_mcp_servers(event, required) else "continue"
+            )
         if kind == "result":
             if (
                 not saw_init
@@ -242,6 +246,21 @@ def _parse_claude(
             detail,
             session_id=init_sid,
             invalid_session_id=bad_init_sid,
+        )
+    if (
+        saw_bad_json
+        and not saw_init
+        and required
+        and result_event is not None
+        and result_event.get("is_error") is False
+        and result_event.get("subtype") == "success"
+        and not result_event.get("errors")
+    ):
+        return _parse_claude_result(
+            result_event,
+            init_sid=init_sid,
+            bad_init_sid=bad_init_sid,
+            missing_init_mcp=required,
         )
     if saw_bad_json or result_event is None:
         return ParsedOutput(

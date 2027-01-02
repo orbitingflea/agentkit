@@ -411,12 +411,19 @@ def test_bridge_close_does_not_hang_when_child_stops_reading_full_pipe(
 
     writer = threading.Thread(target=_send_huge, daemon=True)
     writer.start()
-    time.sleep(0.2)
+    session = bridge.servers["stalled"]._session
+    assert session is not None
+    deadline = time.monotonic() + 5.0
+    while not session._write_lock.locked() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert session._write_lock.locked()
+    assert not done.is_set()
     started = time.monotonic()
     bridge.close()
     elapsed = time.monotonic() - started
     assert elapsed < 3.0
     assert done.wait(timeout=3.0)
+    assert session._proc is not None and session._proc.poll() is not None
 
 
 def test_direct_bridge_request_ignores_host_proxy_env(
