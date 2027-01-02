@@ -164,6 +164,45 @@ impl ReverseLines {
         ))
     }
 
+    fn take_partial_tail_prefix(&mut self, size: u64) -> io::Result<(&[u8], bool)> {
+        let mut crossed = false;
+        loop {
+            if let Some(nl) = self.buf[..self.end].iter().rposition(|&b| b == b'\n') {
+                let left = nl + 1;
+                let right = self.end;
+                self.end = nl;
+                if !crossed {
+                    return Ok((&self.buf[left..right], false));
+                }
+                return self.read_prefix(self.pos + left as u64, size);
+            }
+            if self.pos == 0 {
+                let right = self.end;
+                self.end = 0;
+                if !crossed {
+                    return Ok((&self.buf[..right], false));
+                }
+                return self.read_prefix(0, size);
+            }
+            crossed = true;
+            let read_len =
+                usize::try_from(self.pos).map_or(self.buf.len(), |p| self.buf.len().min(p));
+            self.pos -= read_len as u64;
+            self.file
+                .read_exact_at(&mut self.buf[..read_len], self.pos)?;
+            self.end = read_len;
+        }
+    }
+
+    fn read_prefix(&mut self, offset: u64, size: u64) -> io::Result<(&[u8], bool)> {
+        let remaining = size - offset;
+        let prefix_len =
+            usize::try_from(remaining).map_or(self.buf.len(), |n| self.buf.len().min(n));
+        self.assembled.resize(prefix_len, 0);
+        self.file.read_exact_at(&mut self.assembled, offset)?;
+        Ok((&self.assembled, (prefix_len as u64) < remaining))
+    }
+
     fn next_line(&mut self) -> io::Result<Option<&[u8]>> {
         if self.end == 0 && self.pos == 0 {
             return Ok(None);
@@ -231,10 +270,13 @@ pub(super) fn newest_compaction_is_audio_eviction(path: Option<&str>) -> Result<
     let (mut lines, has_partial_tail) =
         ReverseLines::open(file, size, CHUNK_BYTES).map_err(|e| e.to_string())?;
     if has_partial_tail {
-        if let Some(tail) = lines.next_line().map_err(|e| e.to_string())? {
-            if !tail.iter().all(u8::is_ascii_whitespace) && !partial_tail_is_other_type(tail) {
-                return Ok(false);
-            }
+        let (tail, truncated) = lines
+            .take_partial_tail_prefix(size)
+            .map_err(|e| e.to_string())?;
+        if (truncated || !tail.iter().all(u8::is_ascii_whitespace))
+            && !partial_tail_is_other_type(tail)
+        {
+            return Ok(false);
         }
     }
     while let Some(raw_line) = lines.next_line().map_err(|e| e.to_string())? {
@@ -297,6 +339,38 @@ mod tests {
                 assert_eq!(got, expected, "chunk={chunk} content={content:?}");
             }
         }
+    }
+
+    #[test]
+    fn take_partial_tail_prefix_bounds_prefix_and_preserves_prior_lines() {
+        let content = b"first\nsecond\n0123456789";
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "agentkit-codex-tail-{}-{nanos}.jsonl",
+            std::process::id()
+        ));
+        fs::write(&path, content).unwrap();
+        for chunk in [1, 2, 3, 4, 5, 7, 10, 16, 64] {
+            let file = File::open(&path).unwrap();
+            let (mut reader, has_partial) =
+                ReverseLines::open(file, content.len() as u64, chunk).unwrap();
+            assert!(has_partial);
+            let (prefix, truncated) = reader
+                .take_partial_tail_prefix(content.len() as u64)
+                .unwrap();
+            let expected_len = chunk.min(10);
+            assert_eq!(prefix, &b"0123456789"[..expected_len], "chunk={chunk}");
+            assert_eq!(truncated, expected_len < 10, "chunk={chunk}");
+            let mut rest = Vec::new();
+            while let Some(line) = reader.next_line().unwrap() {
+                rest.push(line.to_vec());
+            }
+            assert_eq!(rest, vec![b"second".to_vec(), b"first".to_vec()], "chunk={chunk}");
+        }
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

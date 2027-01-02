@@ -168,6 +168,16 @@ fn codex_audio_eviction_fires_no_postcompact() {
         ),
         false,
     ));
+    let large_partial_other = format!(
+        "{eviction}\n{after}\n{{\"type\":\"response_item\",\"audio\":\"{}",
+        "A".repeat(200_000)
+    );
+    assert!(!restores_raw(&large_partial_other, false));
+    let large_partial_compacted = format!(
+        "{eviction}\n{after}\n{{\"type\":\"compacted\",\"payload\":\"{}",
+        "A".repeat(200_000)
+    );
+    assert!(restores_raw(&large_partial_compacted, false));
     assert!(!restores_raw(
         &format!("{eviction}\r\n\r\n{after}\n\n"),
         false,
