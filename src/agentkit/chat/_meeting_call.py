@@ -75,7 +75,7 @@ class MeetingCall:
         if not self._store_lock.acquire(blocking=blocking):
             return 0
         try:
-            return self._drain_locked(store, max_clips=max_clips)
+            return self._drain_locked(store, max_clips=max_clips)[0]
         finally:
             self._store_lock.release()
 
@@ -102,14 +102,18 @@ class MeetingCall:
                 self.drain(store, max_clips=remaining, blocking=False)
 
     def flush(self, store: StoreFn) -> None:
+        dropped_error: Exception | None = None
         while True:
             with self._cond:
                 self._wait_closing()
                 if self._closed:
-                    return
+                    break
                 self.enqueue(self.segmenter.flush_all())
             try:
-                self.drain(store)
+                with self._store_lock:
+                    _, err = self._drain_locked(store, retry_inline=True)
+                    if dropped_error is None:
+                        dropped_error = err
             except BaseException:
                 with self._cond:
                     self._wait_closing()
@@ -118,7 +122,9 @@ class MeetingCall:
                 if self._closing and not self._closed:
                     continue
                 if self._closed or not self._pending_clips:
-                    return
+                    break
+        if dropped_error is not None:
+            raise dropped_error
 
     def close(
         self,
@@ -169,9 +175,11 @@ class MeetingCall:
         *,
         allow_closing: bool = False,
         max_clips: int | None = None,
-    ) -> int:
+        retry_inline: bool = False,
+    ) -> tuple[int, Exception | None]:
         budget: int | None = None
         drained = 0
+        dropped_error: Exception | None = None
         while True:
             with self._cond:
                 if (
@@ -179,12 +187,12 @@ class MeetingCall:
                     or (self._closing and not allow_closing)
                     or not self._pending_clips
                 ):
-                    return drained
+                    return drained, dropped_error
                 if max_clips is not None:
                     if budget is None:
                         budget = min(max_clips, len(self._pending_clips))
                     if budget <= 0:
-                        return drained
+                        return drained, dropped_error
                     budget -= 1
                 clip, failures = self._pending_clips.popleft()
             try:
@@ -201,16 +209,26 @@ class MeetingCall:
                     self.bot_id,
                     exc_info=True,
                 )
-            except Exception:
+            except Exception as exc:
                 if failures < _MAX_CLIP_RETRIES:
+                    requeued = False
                     with self._cond:
                         if len(self._pending_clips) < _MAX_PENDING_CLIPS:
                             self._pending_clips.appendleft((clip, failures + 1))
-                    raise
-                logger.warning(
-                    "Dropped audio clip for meeting %s after %d failed attempts",
-                    self.bot_id,
-                    failures + 1,
-                    exc_info=True,
-                )
+                            requeued = True
+                    if requeued and retry_inline:
+                        continue
+                    if not retry_inline:
+                        raise
+                    if dropped_error is None:
+                        dropped_error = exc
+                else:
+                    logger.warning(
+                        "Dropped audio clip for meeting %s after %d failed attempts",
+                        self.bot_id,
+                        failures + 1,
+                        exc_info=True,
+                    )
+                    if dropped_error is None:
+                        dropped_error = exc
             drained += 1

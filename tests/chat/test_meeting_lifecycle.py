@@ -349,18 +349,27 @@ def test_flush_all_flushes_other_meetings_and_propagates_failure(
         adapter.join_meeting(URL)
         adapter.join_meeting(URL)
         adapter.handle_audio_frame(speech("p_alice", "bot_1"))
+        adapter.handle_audio_frame(speech("p_carol", "bot_1"))
         adapter.handle_audio_frame(speech("p_bob", "bot_2"))
         real_ingest = router.ingest_message
+        bob_failed_once = False
 
-        def fail_bot1(project: str, key: str, *args: Any, **kwargs: Any) -> Any:
-            if key == "bot_1":
+        def flaky_ingest(
+            project: str, key: str, text: str, *args: Any, **kwargs: Any
+        ) -> Any:
+            nonlocal bob_failed_once
+            if key == "bot_1" and "p_alice" in text:
                 raise OSError("disk full")
-            return real_ingest(project, key, *args, **kwargs)
+            if key == "bot_2" and not bob_failed_once:
+                bob_failed_once = True
+                raise OSError("transient glitch")
+            return real_ingest(project, key, text, *args, **kwargs)
 
-        monkeypatch.setattr(router, "ingest_message", fail_bot1)
+        monkeypatch.setattr(router, "ingest_message", flaky_ingest)
         with pytest.raises(OSError, match="disk full"):
             adapter.flush_all()
 
+        assert sum("p_carol" in text for text in texts(core, "bot_1")) == 1
         assert sum("[voice]" in text for text in texts(core, "bot_2")) == 1
 
 
