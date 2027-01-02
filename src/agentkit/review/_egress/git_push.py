@@ -44,7 +44,7 @@ from agentkit.review._egress.git_push_commits import (
     prepare_ref_update,
     read_published_commits,
 )
-from agentkit.review._git import discover_repo, git_program
+from agentkit.review._git import clean_env, discover_repo, git_program
 from agentkit.review._workflow.privacy import CHECK_ERRORS, execute_privacy_check
 from agentkit.review._workspace import PUSH_GATE_STAGE_PREFIX, open_stage
 from agentkit.review._workspace.inputs import repo_roots
@@ -123,7 +123,7 @@ def _locate_work_tree(
         capture_output=True,
         check=False,
     )
-    if proc.returncode == 0 and (val := proc.stdout.decode("utf-8", "replace").strip()):
+    if proc.returncode == 0 and (val := os.fsdecode(proc.stdout.rstrip(b"\r\n"))):
         return Path(val)
     return None
 
@@ -198,15 +198,21 @@ def _local_remote_path(remote_url: str) -> Path | None:
                 raw_path = f"//{host}/{tail}"
             else:
                 raw_path = f"/{tail}"
-        decoded = urllib.parse.unquote(raw_path)
-        if (
-            sys.platform == "win32"
-            and len(decoded) >= 3
-            and decoded[0] == "/"
-            and decoded[1].isalpha()
-            and decoded[2] == ":"
-        ):
-            decoded = decoded[1:]
+        if sys.platform == "win32":
+            decoded = urllib.parse.unquote(raw_path)
+            if (
+                len(decoded) >= 3
+                and decoded[0] == "/"
+                and decoded[1].isalpha()
+                and decoded[2] == ":"
+            ):
+                decoded = decoded[1:]
+        else:
+            decoded = os.fsdecode(
+                urllib.parse.unquote_to_bytes(
+                    raw_path.encode("utf-8", "surrogateescape")
+                )
+            )
         return Path(decoded)
     if os.path.splitdrive(remote_url)[0]:
         return Path(remote_url)
@@ -248,13 +254,45 @@ def _push_remote_urls(
             check=False,
         )
         if proc.returncode == 0:
-            for line in proc.stdout.decode("utf-8", "replace").splitlines():
+            for raw_line in proc.stdout.splitlines():
+                line = os.fsdecode(raw_line.rstrip(b"\r"))
                 if line and line not in urls:
                     urls.append(line)
     return urls
 
 
+def _destination_repo_paths(real_git: str, probe: Path) -> list[Path]:
+    """Return git-dir and common-dir of a local destination directory or gitdir file."""
+    args = (
+        [real_git, "--git-dir", str(probe)]
+        if probe.is_file()
+        else [real_git, "-C", str(probe)]
+    )
+    proc = subprocess.run(
+        [
+            *args,
+            "-c",
+            "core.fsmonitor=false",
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ],
+        capture_output=True,
+        env=clean_env(),
+        check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    return [
+        Path(os.fsdecode(line.rstrip(b"\r")))
+        for line in proc.stdout.splitlines()
+        if line.rstrip(b"\r")
+    ]
+
+
 def _local_destination_paths(
+    real_git: str,
     urls: Sequence[str],
     base_dirs: Sequence[Path],
 ) -> list[Path]:
@@ -279,10 +317,7 @@ def _local_destination_paths(
                 if not os.path.lexists(probe):
                     continue
                 protected.append(probe)
-                try:
-                    protected.extend(repo_roots(discover_repo(probe)))
-                except (InputError, OSError):
-                    pass
+                protected.extend(_destination_repo_paths(real_git, probe))
     return protected
 
 
@@ -409,7 +444,7 @@ def _check_invocation(
             *host.stage_protected_paths(),
             *repo_roots(discover_repo(repo_path)),
             *opt_paths,
-            *_local_destination_paths(remote_urls, dest_base_dirs),
+            *_local_destination_paths(real_git, remote_urls, dest_base_dirs),
         ]
         if work_tree is not None:
             protected_paths.append(work_tree)

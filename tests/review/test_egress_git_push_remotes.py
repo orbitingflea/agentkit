@@ -1237,3 +1237,50 @@ def test_push_gate_preserves_local_destination_in_sentinel_stage(
     assert git(mirror_first, "rev-parse", "refs/heads/main") == head_sha
     assert mirror_second.is_dir()
     assert git(mirror_second, "rev-parse", "refs/heads/main") == head_sha
+
+    # 7. Linked worktree `.git` pointer file outside staging whose repo lives in a stage.
+    gitfile_stage = _holder("agentkit-review-push-gate-gitfile")
+    dest_main = gitfile_stage / "dest-main"
+    subprocess.run(
+        ["git", "init", "-b", "other", str(dest_main)], check=True, capture_output=True
+    )
+    git(dest_main, "config", "user.name", "Test")
+    git(dest_main, "config", "user.email", "test@example.com")
+    _dated_commit(dest_main, "d.txt", "d\n", "dest init", 1700000000)
+    ext_dest_wt = tmp_path / "outside-dest-wt"
+    git(dest_main, "worktree", "add", "-b", "wt-other", str(ext_dest_wt))
+    stale4 = _holder("agentkit-review-push-gate-stale4")
+
+    err_gitfile = io.StringIO()
+    rc_gitfile = run_git_push_gate(
+        ["-C", str(work), "push", str(ext_dest_wt / ".git"), "main"],
+        host_config=host_toml,
+        runner_override={"fake": leak_runner()},
+        stderr=err_gitfile,
+        execute=True,
+    )
+    assert rc_gitfile == 0, err_gitfile.getvalue()
+    assert not stale4.exists()
+    assert dest_main.is_dir()
+    assert git(dest_main, "rev-parse", "refs/heads/main") == head_sha
+
+    # 8. file:// URL with percent-encoded non-UTF-8 bytes inside a sentinel-marked stage.
+    if os.name != "nt":
+        nonutf8_stage = _holder("agentkit-review-run-nonutf8")
+        nonutf8_bare = Path(os.fsdecode(os.fsencode(nonutf8_stage) + b"/dest\xff.git"))
+        init_bare(nonutf8_bare)
+        nonutf8_url = f"file://{nonutf8_stage}/dest%ff.git"
+        stale5 = _holder("agentkit-review-push-gate-stale5")
+
+        err_nonutf8 = io.StringIO()
+        rc_nonutf8 = run_git_push_gate(
+            ["-C", str(work), "push", nonutf8_url, "main"],
+            host_config=host_toml,
+            runner_override={"fake": leak_runner()},
+            stderr=err_nonutf8,
+            execute=True,
+        )
+        assert rc_nonutf8 == 0, err_nonutf8.getvalue()
+        assert not stale5.exists()
+        assert nonutf8_bare.is_dir()
+        assert git(nonutf8_bare, "rev-parse", "refs/heads/main") == head_sha
