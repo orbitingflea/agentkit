@@ -130,37 +130,44 @@ def _has_commits(repo_dir: Path, revs: tuple[str, ...]) -> bool:
     return True
 
 
-def _is_shallow_repo(repo_dir: Path, shallow_file: Path | None = None) -> bool:
+def _shallow_commits(
+    repo_dir: Path, shallow_file: Path | None = None
+) -> frozenset[str]:
     shallow_path = shallow_file if shallow_file is not None else repo_dir / "shallow"
-    return shallow_path.is_file() and bool(
-        shallow_path.read_text(encoding="ascii").strip()
-    )
+    if not shallow_path.is_file():
+        return frozenset()
+    return frozenset(shallow_path.read_text(encoding="ascii").split())
 
 
-def _range_hits_boundary(repo_dir: Path, tip: str, stop: str) -> bool:
-    if tip == stop:
+def _range_hits_shallow(
+    repo_dir: Path,
+    tip: str,
+    stop: str | None,
+    shallow_commits: frozenset[str],
+) -> bool:
+    if not shallow_commits or tip == stop:
         return False
-    proc = run_git(
-        repo_dir,
-        "rev-list",
-        "--max-parents=0",
-        "-n",
-        "1",
-        tip,
-        f"^{stop}",
-        check=False,
-    )
-    return proc.returncode != 0 or bool(proc.stdout.strip())
+    args = ["rev-list", "--max-parents=0", tip]
+    if stop is not None:
+        args.append(f"^{stop}")
+    proc = run_git(repo_dir, *args, check=False)
+    if proc.returncode != 0:
+        return True
+    return not shallow_commits.isdisjoint(proc.stdout.decode("ascii").split())
 
 
 def _has_complete_diff(
-    repo_dir: Path, base_oid: str, head_oid: str, *, shallow: bool
+    repo_dir: Path,
+    base_oid: str,
+    head_oid: str,
+    *,
+    shallow_commits: frozenset[str],
 ) -> bool:
     try:
         merge_base(repo_dir, base_oid, head_oid)
     except InputError:
         return False
-    if not shallow:
+    if not shallow_commits:
         return True
     proc = run_git(
         repo_dir, "rev-list", "--parents", head_oid, f"^{base_oid}", check=False
@@ -169,14 +176,22 @@ def _has_complete_diff(
         return False
     in_range: set[str] = set()
     parents: set[str] = set()
+    has_root = False
     for line in proc.stdout.decode("ascii").splitlines():
         parts = line.split()
-        if len(parts) < 2:
+        if not parts:
+            continue
+        oid = parts[0]
+        if oid in shallow_commits:
             return False
-        in_range.add(parts[0])
+        if len(parts) < 2:
+            has_root = True
+        in_range.add(oid)
         parents.update(parts[1:])
+    if has_root:
+        return not _range_hits_shallow(repo_dir, base_oid, None, shallow_commits)
     return all(
-        boundary == base_oid or not _range_hits_boundary(repo_dir, base_oid, boundary)
+        not _range_hits_shallow(repo_dir, base_oid, boundary, shallow_commits)
         for boundary in parents - in_range
     )
 
@@ -194,14 +209,18 @@ def _has_pr_history(
         extra_oids = tuple(resolve_commit(repo_dir, rev) for rev in extra_revs)
     except InputError:
         return False
-    is_shallow = _is_shallow_repo(repo_dir, shallow_file)
-    if not _has_complete_diff(repo_dir, base_oid, head_oid, shallow=is_shallow):
+    shallow_commits = _shallow_commits(repo_dir, shallow_file)
+    if not _has_complete_diff(
+        repo_dir, base_oid, head_oid, shallow_commits=shallow_commits
+    ):
         return False
-    if is_shallow:
+    if shallow_commits:
         for extra_oid in extra_oids:
             if not _has_complete_diff(
-                repo_dir, base_oid, extra_oid, shallow=True
-            ) or not _has_complete_diff(repo_dir, extra_oid, head_oid, shallow=True):
+                repo_dir, base_oid, extra_oid, shallow_commits=shallow_commits
+            ) or not _has_complete_diff(
+                repo_dir, extra_oid, head_oid, shallow_commits=shallow_commits
+            ):
                 return False
     return True
 
