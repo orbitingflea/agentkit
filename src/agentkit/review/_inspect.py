@@ -137,13 +137,14 @@ class Inspector:
         cwd: Path,
         ok: tuple[int, ...] = (0,),
         rename: tuple[Path, str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> str:
         with (
             tempfile.TemporaryFile() as errors,
             subprocess.Popen(
                 argv,
                 cwd=cwd,
-                env=clean_env(),
+                env=clean_env(extra_env),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=errors,
@@ -197,6 +198,8 @@ class Inspector:
         revs: Iterable[str | None] = (),
         paths: Iterable[str] = (),
     ) -> str:
+        if not (self.code / ".git").exists():
+            raise _ToolError("not a git repository")
         argv = [self.git, "--no-pager", "-c", "core.quotePath=false"]
         argv += ["-c", "core.fsmonitor=false", command, *options]
         for rev in revs:
@@ -205,7 +208,14 @@ class Inspector:
             if rev.startswith("-"):
                 raise _ToolError(f"not a revision: {rev}")
             argv.append(rev)
-        return self._run([*argv, "--", *paths], cursor, cwd=self.code)
+        ceiling = (
+            {"GIT_CEILING_DIRECTORIES": str(self.code.parent)}
+            if self.code.parent != self.code
+            else None
+        )
+        return self._run(
+            [*argv, "--", *paths], cursor, cwd=self.code, extra_env=ceiling
+        )
 
     def read_file(
         self,

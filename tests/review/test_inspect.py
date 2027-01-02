@@ -16,7 +16,7 @@ from workspace_support import freeze_workspace
 
 from agentkit._mcp import McpToolReply
 from agentkit.agent import _builtin
-from agentkit.review import CODE_MOUNT, SeatProfile
+from agentkit.review import CODE_MOUNT, PathTarget, SeatProfile
 from agentkit.review._inspect import PAGE_BYTES, TOOL_NAMES, Inspector, call_tool
 from agentkit.review._runner import run_attempt
 
@@ -190,6 +190,7 @@ reply = json.dumps(
         "tools": [tool["name"] for tool in tools["tools"]],
         "texts": [reply["content"][0]["text"] for reply in replies],
         "tmp_bytes": tmp.f_blocks * tmp.f_frsize,
+        "cwd": os.path.realpath(os.getcwd()),
         "bypass": any("bypass" in arg for arg in argv),
         "cwd_entries": os.listdir(),
     }
@@ -267,9 +268,39 @@ def test_built_in_runners_get_the_same_tools_and_no_shell(
     assert seen["tools"] == list(TOOL_NAMES)
     assert seen["shell"] is False
     assert seen["cwd_entries"] == []
-    assert (seen["tmp_bytes"] == 64 * 1024 * 1024) is sandbox
     assert record.home_isolated is sandbox
-    if not sandbox:
+    if sandbox:
+        assert seen["tmp_bytes"] == 64 * 1024 * 1024
+        assert seen["cwd"] == "/work"
+    else:
+        assert Path(seen["cwd"]).parent == Path(os.path.realpath(tmp_path / "scratch"))
         assert record.workspace_kind == "host"
         assert seen["bypass"] is False
         assert list((tmp_path / "scratch").iterdir()) == []
+
+
+def test_plain_file_review_git_tools_ignore_parent_repo(
+    tmp_path: Path, git_repo: Any
+) -> None:
+    git_repo.commit("outer-secret", files={"secret.txt": "outer\n"})
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "doc.txt").write_text("hello\n", encoding="utf-8")
+    rg = shutil.which("rg", path="/usr/bin:/bin") or shutil.which("rg")
+    assert rg is not None
+
+    with freeze_workspace(
+        PathTarget(plain), staging_dir=git_repo.path / "staging"
+    ) as ws:
+        tools = Inspector({str(CODE_MOUNT): ws.mounts[CODE_MOUNT]}, rg=rg)
+        assert _ok(tools, "read_file", path="doc.txt") == "1\thello\n"
+        for name, args in (
+            ("git_status", {}),
+            ("git_log", {}),
+            ("git_diff", {}),
+            ("git_show", {"object": "HEAD"}),
+        ):
+            err = _error(tools, name, **args)
+            assert "not a git repository" in err
+            assert "outer-secret" not in err
+            assert "secret.txt" not in err

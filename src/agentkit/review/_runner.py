@@ -331,8 +331,9 @@ def run_attempt(
             except FileNotFoundError as exc:
                 setup_error = str(exc)
         with contextlib.ExitStack() as cleanup:
+            workspace: Workspace | None = None
             if custom_fn is not None or sandbox:
-                workspace: Workspace = SandboxWorkspace(
+                workspace = SandboxWorkspace(
                     mounts=ws_mounts,
                     cwd=sandbox_cwd,
                     scratch_dir=scratch_dir,
@@ -341,16 +342,24 @@ def run_attempt(
                     memory_limit_mb=memory_limit_mb,
                 )
             else:
-                scratch_dir.mkdir(parents=True, exist_ok=True)
-                empty = tempfile.TemporaryDirectory(
-                    prefix="agentkit-work-", dir=scratch_dir
-                )
-                workspace = HostWorkspace(
-                    Path(cleanup.enter_context(empty)),
-                    writable=False,
-                    memory_limit_mb=memory_limit_mb,
-                )
-            if setup_error is not None:
+                try:
+                    scratch_dir.mkdir(parents=True, exist_ok=True)
+                    work_dir = Path(
+                        cleanup.enter_context(
+                            tempfile.TemporaryDirectory(
+                                prefix="agentkit-work-", dir=scratch_dir
+                            )
+                        )
+                    )
+                except OSError as exc:
+                    setup_error = setup_error or f"cannot create host workspace: {exc}"
+                else:
+                    workspace = HostWorkspace(
+                        work_dir,
+                        writable=False,
+                        memory_limit_mb=memory_limit_mb,
+                    )
+            if setup_error is not None or workspace is None:
                 return _setup_failed_result(
                     seat=seat,
                     prompt=prompt,
@@ -358,7 +367,7 @@ def run_attempt(
                     scrubber=scrubber,
                     opts=opts,
                     sandbox=sandbox,
-                    message=setup_error,
+                    message=setup_error or "cannot create host workspace",
                 )
             return agentkit.agent.run(
                 prompt,
