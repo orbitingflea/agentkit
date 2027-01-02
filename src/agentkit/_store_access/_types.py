@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 
 _ALIAS_NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+_BAD_ALIAS_KEY_RE = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
 _MAX_ALIAS_KEY_LEN = 512
 MAX_QUERY_ALIASES = 1024
 MAX_ALIASES_PER_CALL = 65_536
@@ -48,9 +49,7 @@ def validate_alias(raw: str) -> str:
         or not key
         or len(key) > _MAX_ALIAS_KEY_LEN
         or key != key.strip()
-        or any(
-            ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF for ch in key
-        )
+        or _BAD_ALIAS_KEY_RE.search(key) is not None
     ):
         raise StoreValidationError(f"invalid alias: {raw!r}")
     return f"{namespace}:{key}"

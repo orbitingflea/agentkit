@@ -542,13 +542,15 @@ class StoreClient:
         if_content_type: str | None = None,
         move_aliases: Sequence[str] = (),
     ) -> Artifact:
-        query = _alias_query(
-            aliases, move_aliases=move_aliases, if_content_type=if_content_type
-        )
         total_aliases = len(aliases) + len(move_aliases)
-        if aliases and (
-            total_aliases > MAX_QUERY_ALIASES or len(query) > _MAX_ALIAS_QUERY_BYTES
-        ):
+        query = (
+            None
+            if aliases and total_aliases > MAX_QUERY_ALIASES
+            else _alias_query(
+                aliases, move_aliases=move_aliases, if_content_type=if_content_type
+            )
+        )
+        if query is None or (aliases and len(query) > _MAX_ALIAS_QUERY_BYTES):
             with _open_upload_source(source) as body:
                 start = body.tell()
                 try:
@@ -565,7 +567,7 @@ class StoreClient:
                         signature_aliases=aliases,
                     )
                 except StoreHttpError as exc:
-                    if exc.status != 404 or total_aliases > MAX_QUERY_ALIASES:
+                    if exc.status != 404 or query is None:
                         raise
                 body.seek(start)
                 return self._upload("PUT", f"/v1/aliases{query}", body, content_type)

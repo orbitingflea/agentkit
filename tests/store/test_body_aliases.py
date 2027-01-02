@@ -80,6 +80,25 @@ def test_atomic_upsert_with_over_1024_aliases_and_late_existing_match(
     assert bob.download_bytes(existing.artifact_id) == b"from file"
 
 
+def test_large_alias_upsert_skips_query_string_encoding(
+    running_server: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentkit._store_access import _client as client_mod
+
+    server = running_server["server"]
+    assert isinstance(server, StoreServer)
+    server.max_bytes = 200_000
+    alice = StoreClient(str(running_server["url"]), str(running_server["alice"]))
+
+    def fail_alias_query(*_args: object, **_kwargs: object) -> str:
+        raise AssertionError("_alias_query should not run above MAX_QUERY_ALIASES")
+
+    monkeypatch.setattr(client_mod, "_alias_query", fail_alias_query)
+    aliases = _many_aliases(1025)
+    created = alice.upsert_bytes_by_aliases(aliases, b"skip-query")
+    assert len(created.aliases) == 1025
+
+
 def test_large_alias_conflicts_and_ownership_fail_atomically(
     running_server: dict[str, object],
 ) -> None:

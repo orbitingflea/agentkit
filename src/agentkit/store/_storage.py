@@ -38,6 +38,7 @@ from agentkit.store._export import (
 from agentkit.store._sync import SQLITE_TIMEOUT_SECONDS, sha256_file, sync
 
 _CHUNK_SIZE = 64 * 1024
+_ALIAS_QUERY_BATCH = 500
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -57,13 +58,20 @@ CREATE INDEX IF NOT EXISTS idx_artifact_aliases_artifact_id
 CREATE INDEX IF NOT EXISTS idx_artifacts_sha256 ON artifacts(sha256);
 """
 
-_FACTS = """
-SELECT t.artifact_id, t.owner, t.sha256, t.content_type, EXISTS (
+_FACTS_COLUMNS = """
+t.artifact_id, t.owner, t.sha256, t.content_type, EXISTS (
     SELECT 1 FROM artifacts AS o
     WHERE o.sha256 = t.sha256 AND o.artifact_id != t.artifact_id
 )
-FROM artifacts AS t
 """
+
+_FACTS = f"SELECT {_FACTS_COLUMNS} FROM artifacts AS t"
+
+
+def _alias_batch_size(conn: sqlite3.Connection) -> int:
+    return max(
+        1, min(_ALIAS_QUERY_BATCH, conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
+    )
 
 
 def _utc_now() -> str:
@@ -157,6 +165,28 @@ class LocalStore:
         row = conn.execute(f"{_FACTS} {condition}", (value,)).fetchone()
         return () if row is None else tuple(map(str, row))
 
+    def _alias_facts(
+        self, conn: sqlite3.Connection, aliases: Sequence[str]
+    ) -> dict[str, tuple[str, ...]]:
+        unique = list(dict.fromkeys(aliases))
+        if not unique:
+            return {}
+        batch_size = _alias_batch_size(conn)
+        facts: dict[str, tuple[str, ...]] = {}
+        for start in range(0, len(unique), batch_size):
+            chunk = unique[start : start + batch_size]
+            placeholders = ",".join("?" * len(chunk))
+            rows = conn.execute(
+                f"SELECT a.alias, {_FACTS_COLUMNS} "
+                "FROM artifact_aliases AS a "
+                "JOIN artifacts AS t ON t.artifact_id = a.artifact_id "
+                f"WHERE a.alias IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                facts[row[0]] = tuple(map(str, row[1:]))
+        return facts
+
     def _decide(
         self,
         conn: sqlite3.Connection,
@@ -166,19 +196,14 @@ class LocalStore:
         names: Iterable[tuple[str, str]] = (),
     ) -> list[str]:
         """Ask what a request may change, with the catalog facts that it touches."""
-        by_alias = (
-            "JOIN artifact_aliases AS a ON a.artifact_id = t.artifact_id "
-            "WHERE a.alias = ?"
-        )
+        name_list = list(names)
+        facts = self._alias_facts(conn, [alias for _, alias in name_list])
         answer = ask(
             [
                 question,
                 (owner,),
                 target,
-                *(
-                    (kind, alias, *self._facts(conn, by_alias, alias))
-                    for kind, alias in names
-                ),
+                *((kind, alias, *facts.get(alias, ())) for kind, alias in name_list),
             ]
         )
         match answer:
@@ -240,13 +265,21 @@ class LocalStore:
             return None
         with self._connect() as conn:
             conn.execute("BEGIN")
-            for alias in canonical:
-                row = conn.execute(
-                    "SELECT artifact_id FROM artifact_aliases WHERE alias = ?",
-                    (alias,),
-                ).fetchone()
-                if row is not None:
-                    return self._fetch_artifact(conn, row[0])
+            batch_size = _alias_batch_size(conn)
+            for start in range(0, len(canonical), batch_size):
+                chunk = canonical[start : start + batch_size]
+                placeholders = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    "SELECT alias, artifact_id FROM artifact_aliases "
+                    f"WHERE alias IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                if rows:
+                    found = dict(rows)
+                    for alias in chunk:
+                        artifact_id = found.get(alias)
+                        if artifact_id is not None:
+                            return self._fetch_artifact(conn, artifact_id)
         return None
 
     @contextlib.contextmanager
