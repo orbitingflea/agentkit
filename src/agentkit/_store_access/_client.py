@@ -10,6 +10,7 @@ import os
 import shutil
 import ssl
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,6 +39,59 @@ _GZIP_LEVEL = 6
 _TIMEOUT = 60.0
 _MAX_ALIAS_QUERY_BYTES = 4096
 _EARLY_CLOSE_ERRORS = (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError)
+_StatSig = tuple[int, int, int, int, int]
+_SslCacheKey = tuple[
+    str | None, str | None, _StatSig | None, str | None, _StatSig | None
+]
+_DEFAULT_SSL_CONTEXT_FACTORY = ssl.create_default_context
+_SSL_CONTEXT_LOCK = threading.Lock()
+_SSL_CONTEXT_CACHE: tuple[_SslCacheKey, ssl.SSLContext] | None = None
+
+
+def _stat_sig(path: str | None) -> _StatSig | None:
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _ssl_context_key() -> _SslCacheKey:
+    paths = ssl.get_default_verify_paths()
+    cafile = paths.cafile or paths.openssl_cafile
+    capath = paths.capath or paths.openssl_capath
+    return (
+        os.environ.get("SSL_CERT_FILE"),
+        cafile,
+        _stat_sig(cafile),
+        capath,
+        _stat_sig(capath),
+    )
+
+
+def _new_https_ssl_context() -> ssl.SSLContext:
+    context = _DEFAULT_SSL_CONTEXT_FACTORY()
+    context.set_alpn_protocols(["http/1.1"])
+    if context.post_handshake_auth is not None:
+        context.post_handshake_auth = True
+    return context
+
+
+def _default_ssl_context() -> ssl.SSLContext:
+    global _SSL_CONTEXT_CACHE
+    if ssl.create_default_context is not _DEFAULT_SSL_CONTEXT_FACTORY:
+        return ssl.create_default_context()
+    if os.environ.get("SSLKEYLOGFILE") or os.environ.get("SSL_CERT_DIR"):
+        return _new_https_ssl_context()
+    with _SSL_CONTEXT_LOCK:
+        key = _ssl_context_key()
+        if _SSL_CONTEXT_CACHE is not None and _SSL_CONTEXT_CACHE[0] == key:
+            return _SSL_CONTEXT_CACHE[1]
+        context = _new_https_ssl_context()
+        _SSL_CONTEXT_CACHE = (key, context)
+        return context
 
 
 class _EarlyHTTPConnection(http.client.HTTPConnection):
@@ -62,10 +116,17 @@ class _EarlyHTTPHandler(urllib.request.HTTPHandler):
 
 
 class _EarlyHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(
+        self,
+        debuglevel: int = 0,
+        context: ssl.SSLContext | None = None,
+    ) -> None:
+        urllib.request.AbstractHTTPHandler.__init__(self, debuglevel)
+        self._context = context
+
     def https_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        return self.do_open(
-            _EarlyHTTPSConnection, req, context=getattr(self, "_context", None)
-        )
+        context = self._context if self._context is not None else _default_ssl_context()
+        return self.do_open(_EarlyHTTPSConnection, req, context=context)
 
 
 class _ExactReader:
@@ -224,6 +285,7 @@ class StoreClient:
     def __init__(self, url: str, token: str) -> None:
         self.url = url.rstrip("/")
         self._token = token
+        self._encoded_uploads: bool | None = None
         self._opener = urllib.request.build_opener(
             _NoRedirect, _EarlyHTTPHandler, _EarlyHTTPSHandler
         )
@@ -301,12 +363,18 @@ class StoreClient:
         )
 
     def _accepts_encoded_uploads(self) -> bool:
+        if self._encoded_uploads is not None:
+            return self._encoded_uploads
         try:
             with self._opener.open(f"{self.url}/healthz", timeout=_TIMEOUT) as resp:
-                return resp.headers.get(
+                accepted = resp.headers.get(
                     ENCODED_UPLOADS_HEADER
                 ) == ENCODED_UPLOAD_PREFIX.rstrip("/")
-        except urllib.error.HTTPError:
+                self._encoded_uploads = accepted
+                return accepted
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                self._encoded_uploads = False
             return False
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             raise StoreError(f"store request failed: {exc}") from exc

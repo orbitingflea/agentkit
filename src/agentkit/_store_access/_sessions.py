@@ -55,21 +55,28 @@ def is_store_configured() -> bool:
     return resolve_client_config_path().is_file()
 
 
-def iter_stored_aliases(aliases: Sequence[str]) -> Iterator[tuple[str, bytes, str]]:
+def iter_stored_aliases(
+    aliases: Sequence[str],
+    *,
+    client: StoreClient | None = None,
+    check_health: bool = True,
+) -> Iterator[tuple[str, bytes, str]]:
     """Yield alias, content and Content-Type of each alias that the store has."""
-    client = StoreClient.from_config()
+    active_client = StoreClient.from_config() if client is None else client
     is_found = False
     for alias in aliases:
         try:
-            data, content_type = client.download_with_content_type_by_alias(alias)
+            data, content_type = active_client.download_with_content_type_by_alias(
+                alias
+            )
         except StoreHttpError as exc:
             if exc.status == 404:
                 continue
             raise
         is_found = True
         yield alias, data, content_type
-    if not is_found:
-        client.request_json("GET", "/healthz")
+    if not is_found and check_health:
+        active_client.request_json("GET", "/healthz")
 
 
 _iter_stored = iter_stored_aliases
@@ -327,6 +334,15 @@ def read_stored_native_sessions(
     located: list[tuple[str, str, SessionView]] = []
     missing: list[tuple[str, str]] = []
     unresolved: list[tuple[str, str]] = []
+    if not sessions:
+        return located, missing, unresolved
+    client: StoreClient | None = None
+    if _iter_stored is iter_stored_aliases:
+        try:
+            client = StoreClient.from_config()
+        except (OSError, StoreError):
+            return located, missing, list(sessions)
+    store_verified = False
     for mapped_provider, uid in sessions:
         try:
             found = read_stored_session(
@@ -334,10 +350,13 @@ def read_stored_native_sessions(
                 view=view,
                 limit=limit,
                 provider=view_provider_name(mapped_provider),
+                client=client,
+                check_health=not store_verified,
             )
         except SessionViewError:
             unresolved.append((mapped_provider, uid))
             continue
+        store_verified = True
         if found is None:
             missing.append((mapped_provider, uid))
         else:
@@ -365,10 +384,17 @@ def read_stored_session(
     end_line: int | None = None,
     thread_id: str | None = None,
     provider: str | None = None,
+    client: StoreClient | None = None,
+    check_health: bool = True,
 ) -> SessionView | None:
     """Return the view of the first matching alias that the store has, if any."""
     try:
-        for alias, data, content_type in _iter_stored(aliases):
+        stored = (
+            iter_stored_aliases(aliases, client=client, check_health=check_health)
+            if _iter_stored is iter_stored_aliases
+            else _iter_stored(aliases)
+        )
+        for alias, data, content_type in stored:
             media_type = content_type.split(";", 1)[0].strip().lower()
             is_t3_alias = alias.split(":", 1)[0] in _T3_SPACES
             if is_t3_alias:
