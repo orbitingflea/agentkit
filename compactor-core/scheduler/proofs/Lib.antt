@@ -342,20 +342,20 @@ select_flush_batch-returns known =
 -- ---- decide_stage ----
 
 no-aged-from-empty
-  : (buffer sorted : List BufferItem) (policy : Policy) (now : ℕ)
+  : (buffer sorted : List BufferItem) (policy : Policy) (now created_now : ℕ)
     → EligibleBufferSorted buffer now sorted
     → length sorted ≡ 0
-    → NoAgedBuffer buffer policy now
-no-aged-from-empty _ [] _ _ (_, (_, _, to-kept)) _ item ins elig = absurd (to-kept item ins elig)
-no-aged-from-empty _ (_ ∷ _) _ _ _ zero_len _ _ _ = absurd omega
+    → NoAgedBuffer buffer policy now created_now
+no-aged-from-empty _ [] _ _ _ (_, (_, _, to-kept)) _ item ins elig = absurd (to-kept item ins elig)
+no-aged-from-empty _ (_ ∷ _) _ _ _ _ zero_len _ _ _ = absurd omega
 
 no-aged-from-head
-  : (buffer sorted rest : List BufferItem) (first : BufferItem) (policy : Policy) (now : ℕ)
+  : (buffer sorted rest : List BufferItem) (first : BufferItem) (policy : Policy) (now created_now : ℕ)
     → EligibleBufferSorted buffer now sorted
     → sorted ≡ first ∷ rest
-    → sat_sub now first.created_at < policy.buffer_max_age_us
-    → NoAgedBuffer buffer policy now
-no-aged-from-head _ sorted rest first _ now (is_sorted, (_, _, to-kept)) is_cons head_fresh item ins elig =
+    → sat_sub created_now first.created_at < policy.buffer_max_age_us
+    → NoAgedBuffer buffer policy now created_now
+no-aged-from-head _ sorted rest first _ now created_now (is_sorted, (_, _, to-kept)) is_cons head_fresh item ins elig =
   let in_cons = subst (In item) is_cons (to-kept item ins elig) in
   let sorted_cons = subst BufferSorted is_cons is_sorted in
   let le = sorted-head-created-le first rest sorted_cons item in_cons in
@@ -363,18 +363,18 @@ no-aged-from-head _ sorted rest first _ now (is_sorted, (_, _, to-kept)) is_cons
 
 pub decide_stage-returns-in-Some {𝓁} : decide_stage-returns-in-Some-goal {𝓁}
 decide_stage-returns-in-Some known =
-  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now =
+  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now known.args.created_now =
     elim known.after-match-split_first.branch [
       | inl way ↦
         let eq_cons : known.eligible_buffer_sorted-eligible_buf.result ≡ way.in-Some.field-0.0.now ∷ way.in-Some.field-0.1.now
           = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-Some.is) in
-        let head_fresh : sat_sub known.args.now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
+        let head_fresh : sat_sub known.args.created_now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
           = grind only (way.saturating_sub-oldest_age_us.ensures.value, way.if-oldest_age_us-buffer_max_age_us.is) in
-        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
+        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.args.created_now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
       | inr way ↦
         let len0 : length known.eligible_buffer_sorted-eligible_buf.result ≡ 0
           = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-None.is) in
-        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
+        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.args.created_now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
     ] in
   let gate : ¬ HasPatrolReady known.args.channels.now known.args.clock.now known.args.policy.now known.args.now ⊎ ShouldDeferPatrol known.args.clock.now known.args.policy.now =
     elim known.not-then-has_patrol.branch [
@@ -392,18 +392,18 @@ decide_stage-returns-in-Some known =
 
 pub decide_stage-returns-then-len-buffer_high {𝓁} : decide_stage-returns-then-len-buffer_high-goal {𝓁}
 decide_stage-returns-then-len-buffer_high known =
-  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now =
+  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now known.args.created_now =
     elim known.after-match-split_first.branch [
       | inl way ↦
         let eq_cons : known.eligible_buffer_sorted-eligible_buf.result ≡ way.in-Some.field-0.0.now ∷ way.in-Some.field-0.1.now
           = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-Some.is) in
-        let head_fresh : sat_sub known.args.now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
+        let head_fresh : sat_sub known.args.created_now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
           = grind only (way.saturating_sub-oldest_age_us.ensures.value, way.if-oldest_age_us-buffer_max_age_us.is) in
-        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
+        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.args.created_now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
       | inr way ↦
         let len0 : length known.eligible_buffer_sorted-eligible_buf.result ≡ 0
           = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-None.is) in
-        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
+        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.args.created_now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
     ] in
   let gate : ¬ HasPatrolReady known.args.channels.now known.args.clock.now known.args.policy.now known.args.now ⊎ ShouldDeferPatrol known.args.clock.now known.args.policy.now =
     elim known.not-then-has_patrol.branch [
@@ -429,18 +429,18 @@ decide_stage-returns-then-len-buffer_high known =
 
 pub decide_stage-returns-then-has_patrol {𝓁} : decide_stage-returns-then-has_patrol-goal {𝓁}
 decide_stage-returns-then-has_patrol known =
-  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now =
+  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now known.args.created_now =
     elim known.after-match-split_first.branch [
       | inl way ↦
         let eq_cons : known.eligible_buffer_sorted-eligible_buf.result ≡ way.in-Some.field-0.0.now ∷ way.in-Some.field-0.1.now
           = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-Some.is) in
-        let head_fresh : sat_sub known.args.now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
+        let head_fresh : sat_sub known.args.created_now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
           = grind only (way.saturating_sub-oldest_age_us.ensures.value, way.if-oldest_age_us-buffer_max_age_us.is) in
-        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
+        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.args.created_now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
       | inr way ↦
         let len0 : length known.eligible_buffer_sorted-eligible_buf.result ≡ 0
           = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-None.is) in
-        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
+        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.args.created_now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
     ] in
   let ready : HasPatrolReady known.args.channels.now known.args.clock.now known.args.policy.now known.args.now =
     elim known.after-if-due.branch [
@@ -460,18 +460,18 @@ decide_stage-returns-then-has_patrol known =
 
 pub decide_stage-returns {𝓁} : decide_stage-returns-goal {𝓁}
 decide_stage-returns known =
-  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now =
+  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now known.args.created_now =
     elim known.after-match-split_first.branch [
       | inl way ↦
         let eq_cons : known.eligible_buffer_sorted-eligible_buf.result ≡ way.in-Some.field-0.0.now ∷ way.in-Some.field-0.1.now
           = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-Some.is) in
-        let head_fresh : sat_sub known.args.now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
+        let head_fresh : sat_sub known.args.created_now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
           = grind only (way.saturating_sub-oldest_age_us.ensures.value, way.if-oldest_age_us-buffer_max_age_us.is) in
-        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
+        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.args.created_now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
       | inr way ↦
         let len0 : length known.eligible_buffer_sorted-eligible_buf.result ≡ 0
           = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-None.is) in
-        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
+        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.args.created_now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
     ] in
   let no_patrol : ¬ HasPatrolReady known.args.channels.now known.args.clock.now known.args.policy.now known.args.now =
     λ (due, has). elim known.after-if-due.branch [

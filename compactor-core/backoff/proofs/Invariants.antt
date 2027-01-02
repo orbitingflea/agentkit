@@ -1,16 +1,17 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use List, ◌≡◌, ◌⊎◌
-from Rattle.backoff.crate.given use contains_text-given, prune_buffer-given, prune_channels-given
-from Rattle.backoff.specs use In, Text
+from RattleGenerated.Prelude use List, true, ◌≡◌, ◌⊎◌
+from Rattle.backoff.crate.given use build_live_set-given, prune_buffer-given, prune_channels-given
+from Rattle.backoff.specs use In, Text, has_text
 from Rattle.backoff.types use ChannelProgress, ItemBackoff
 
-abbrev pub contains_text {𝓁} : contains_text-given {𝓁, _}
-contains_text = record {
+abbrev pub build_live_set {𝓁} : build_live_set-given {𝓁, _}
+build_live_set = record {
   loop-item = λ now.
-    ((s : Text) → In s now.item-iterator → In s now.haystack.now)
-      × ((s : Text) → In s now.haystack.now → s ≡ now.needle.now → In s now.item-iterator);
+    ((s : Text) → In s now.item-iterator → In s now.live.now)
+      × ((s : Text) → has_text now.set s ≡ true → In s now.live.now)
+      × ((s : Text) → In s now.live.now → (has_text now.set s ≡ true) ⊎ In s now.item-iterator);
 }
 
 abbrev pub prune_channels {𝓁} : prune_channels-given {𝓁, _}

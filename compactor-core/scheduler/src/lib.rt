@@ -262,8 +262,9 @@ pub fn decide_stage(
     clock: &ClockState,
     policy: &Policy,
     now: u64,
+    created_now: u64,
 ) -> StageDecision
-    ensures { specs.StageResult channels.now buffer.now clock.now policy.now now result }
+    ensures { specs.StageResult channels.now buffer.now clock.now policy.now now created_now result }
 {
     let due = patrol_due(clock.last_patrol_at, policy.patrol_interval_us, now);
     let has_patrol = due && has_eligible_patrol(channels, now);
@@ -274,7 +275,7 @@ pub fn decide_stage(
 
     let eligible_buf = eligible_buffer_sorted(buffer, now);
     if let Some((oldest, _)) = eligible_buf.split_first() {
-        let oldest_age_us = now.saturating_sub(oldest.created_at);
+        let oldest_age_us = created_now.saturating_sub(oldest.created_at);
         if oldest_age_us >= policy.buffer_max_age_us {
             let batch = take_batch_ids(&eligible_buf, policy.buffer_batch_size);
             return StageDecision::AgedBuffer(batch, oldest_age_us);

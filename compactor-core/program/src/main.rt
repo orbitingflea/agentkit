@@ -232,6 +232,56 @@ mod tests {
     }
 
     #[test]
+    fn pre_1970_created_at_orders_and_ages_distinctly() {
+        let flush = answer_single_shot(
+            "select_flush\t2",
+            &[
+                "buf\ts-1970\t0\t0\t0",
+                "buf\ts-1965\t-157766400000000\t0\t0",
+                "buf\ts-1960\t-315619200000000\t0\t0",
+            ],
+        )
+        .unwrap();
+        assert_eq!(flush, "ok\tbatch\ts-1960\ts-1965\n");
+
+        // now = 10_000us (1970+10ms), oldest = -3_000us (1970-3ms) => age = 13_000us >= 12_000us
+        let header: Vec<&str> =
+            "next_unit\t10000\t0\t5000\t1000\t100000\t12000\t5\t2\t10".split('\t').collect();
+        let (now, clock, policy) = parse_next_unit_header(&header).unwrap();
+        let buffer = vec![
+            parse_buffer_item(&["buf", "s-newer", "-1000", "0", "0"]).unwrap(),
+            parse_buffer_item(&["buf", "s-older", "-3000", "0", "0"]).unwrap(),
+        ];
+        let decision = decide_next_stage(&Vec::new(), &buffer, &clock, &policy, now);
+        assert_eq!(
+            format_stage_decision(decision).unwrap(),
+            "ok\taged_buffer\t13000\ts-older\ts-newer\n"
+        );
+    }
+
+    #[test]
+    fn prune_handles_large_live_and_stale_sets() {
+        let mut lines = Vec::new();
+        for i in 0..500 {
+            lines.push(format!("channel\tch-{i}\t10\t1\t0\t0\t\t0"));
+            lines.push(format!("buffer\tbuf-{i}\t10\t1"));
+        }
+        for i in (0..500).step_by(2) {
+            lines.push(format!("live_channel\tch-{i}"));
+            lines.push(format!("live_buffer\tbuf-{i}"));
+        }
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let out = answer_single_shot("prune", &refs).unwrap();
+        let out_lines: Vec<&str> = out.lines().collect();
+        assert_eq!(out_lines.len(), 501);
+        assert_eq!(out_lines.last(), Some(&"done"));
+        assert!(out_lines.contains(&"channel\tch-0"));
+        assert!(!out_lines.contains(&"channel\tch-1"));
+        assert!(out_lines.contains(&"buffer\tbuf-498"));
+        assert!(!out_lines.contains(&"buffer\tbuf-499"));
+    }
+
+    #[test]
     fn malformed_commands_return_errors() {
         for bad in [
             "unknown",
