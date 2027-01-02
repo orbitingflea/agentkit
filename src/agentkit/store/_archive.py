@@ -20,6 +20,17 @@ _RCLONE_ARGS = "serve restic --stdio --drive-use-trash=false"
 _PACK_SIZE_MIB = 64
 _SMALL_PACK_MIB = 48
 _PARALLEL_RESTORES = 4
+_RESTIC_LOCK_EXIT_CODE = 11
+
+
+class _ResticCommandError(StoreError):
+    def __init__(self, command: str, returncode: int, detail: str) -> None:
+        self.command = command
+        self.returncode = returncode
+        self.detail = detail
+        super().__init__(
+            f"restic {command} failed with exit code {returncode}: {detail}"
+        )
 
 
 def blob_relpath(sha256: str) -> Path:
@@ -85,9 +96,7 @@ class ResticArchive:
             raise StoreError(f"failed to run {self._command[0]}: {exc}") from exc
         if proc.returncode != 0:
             detail = proc.stderr.decode(errors="replace").strip()
-            raise StoreError(
-                f"restic {args[0]} failed with exit code {proc.returncode}: {detail}"
-            )
+            raise _ResticCommandError(args[0], proc.returncode, detail)
         return proc
 
     def list_blobs(self) -> dict[str, str]:
@@ -133,8 +142,8 @@ class ResticArchive:
         stdin = b"".join(os.fsencode(path) + b"\0" for path in files)
         try:
             proc = self._run(*args, cwd=root, stdin=stdin)
-        except StoreError as exc:
-            if "repository is already locked" not in str(exc).lower():
+        except _ResticCommandError as exc:
+            if exc.returncode != _RESTIC_LOCK_EXIT_CODE:
                 raise
             self._run("unlock", "--quiet")
             proc = self._run(*args, cwd=root, stdin=stdin)

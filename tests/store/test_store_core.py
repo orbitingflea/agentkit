@@ -4,8 +4,9 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
+from collections.abc import Iterable
 from pathlib import Path
-from typing import cast
 
 import pytest
 from store_helpers import create_bytes, stage_bytes, upsert_bytes
@@ -207,34 +208,60 @@ def test_concurrent_local_store_init_across_processes(tmp_path: Path) -> None:
         trial_dir.mkdir()
         procs: list[subprocess.Popen[str]] = []
         ready_files: list[Path] = []
-        for idx in range(6):
-            ready = trial_dir / f"ready-{idx}"
-            ready_files.append(ready)
-            procs.append(
-                subprocess.Popen(
-                    [
-                        sys.executable,
-                        "-c",
-                        worker,
-                        str(data_dir),
-                        str(ready),
-                        str(go_file),
-                    ],
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
+        try:
+            for idx in range(6):
+                ready = trial_dir / f"ready-{idx}"
+                ready_files.append(ready)
+                procs.append(
+                    subprocess.Popen(
+                        [
+                            sys.executable,
+                            "-c",
+                            worker,
+                            str(data_dir),
+                            str(ready),
+                            str(go_file),
+                        ],
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
                 )
-            )
-        while not all(ready.exists() for ready in ready_files):
-            assert all(proc.poll() is None for proc in procs)
-        go_file.touch()
-        failures = []
-        for proc in procs:
-            _out, err = proc.communicate(timeout=30)
-            if proc.returncode != 0:
-                failures.append((proc.returncode, err))
-        assert failures == [], f"trial {trial} failed: {failures}"
+            deadline = time.monotonic() + 30.0
+            while not all(ready.exists() for ready in ready_files):
+                exited = [
+                    (idx, proc.returncode)
+                    for idx, proc in enumerate(procs)
+                    if proc.poll() is not None
+                ]
+                assert exited == [], f"trial {trial} worker exited early: {exited}"
+                assert time.monotonic() < deadline, (
+                    f"trial {trial} timed out waiting for workers"
+                )
+                time.sleep(0.01)
+            go_file.touch()
+            failures = []
+            for proc in procs:
+                _out, err = proc.communicate(timeout=30)
+                if proc.returncode != 0:
+                    failures.append((proc.returncode, err))
+            assert failures == [], f"trial {trial} failed: {failures}"
+        finally:
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.terminate()
+            for proc in procs:
+                if proc.poll() is None:
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
 
     store = LocalStore(tmp_path / "timeout-check")
     with store._connect() as conn:
@@ -249,11 +276,19 @@ def test_cold_blob_publish_fsyncs_file_and_directories(
     events: list[tuple[str, object]] = []
     restored_stat: list[tuple[int, int]] = []
 
-    class _FakeArchive:
+    class _FakeArchive(ResticArchive):
         def __init__(self, on_restore: list[bool]) -> None:
+            super().__init__(str(tmp_path / "repo"), tmp_path / "pw")
             self._replace_during_restore = on_restore
 
-        def restore(self, blobs: list[str], target: Path) -> None:
+        def restore(
+            self,
+            blobs: Iterable[str],
+            target: Path,
+            *,
+            cache_dir: Path | None = None,
+        ) -> None:
+            del cache_dir
             for sha256 in blobs:
                 out = target / blob_relpath(sha256)
                 out.parent.mkdir(parents=True, exist_ok=True)
@@ -267,7 +302,7 @@ def test_cold_blob_publish_fsyncs_file_and_directories(
     replace_flag: list[bool] = []
     store = LocalStore(
         tmp_path / "data",
-        cold_archive=cast(ResticArchive, _FakeArchive(replace_flag)),
+        cold_archive=_FakeArchive(replace_flag),
     )
     artifact = upsert_bytes(store, "alice", payload, ["n:cold"])
     dest = store.blob_path(artifact.sha256)
