@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import shlex
 import signal
+import tempfile
 import threading
 import time
 from collections.abc import Generator
@@ -21,11 +23,13 @@ from agentkit.agent import read_call
 from agentkit.review import (
     CODE_MOUNT,
     ConfigError,
+    SeatProfile,
     SeatRequest,
     SeatResult,
     classify,
     review,
 )
+from agentkit.review._runner import run_attempt
 from agentkit.review._workspace import StageBusy
 
 
@@ -256,6 +260,8 @@ def test_host_config_runs_built_in_reviewers_without_a_sandbox(
         fake_bin / "claude",
         f"#!/bin/sh\ncat >/dev/null\nprintf '%s\\n%s\\n' {shlex.quote(init)} {shlex.quote(reply)}\n",
     )
+    write_exe(fake_bin / "rg", "#!/bin/sh\nexit 0\n")
+    monkeypatch.setattr(os, "defpath", "")
     monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
@@ -271,6 +277,107 @@ def test_host_config_runs_built_in_reviewers_without_a_sandbox(
     assert res.status == "ok" and res.choice == "yes"
     saved = read_call(res.call_ids[0], ledger_path=calls_db)
     assert saved is not None and saved.workspace_kind == "host"
+
+
+def test_host_workspace_scratch_error_records_setup_failed_and_uses_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    git_repo: Any,
+    host_config_writer: Any,
+    scripted_runner: Any,
+) -> None:
+    git_repo.seed_sample()
+    fake_bin = tmp_path / "bin"
+    write_exe(fake_bin / "rg", "#!/bin/sh\nexit 0\n")
+    monkeypatch.setattr(os, "defpath", "")
+    monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ['PATH']}")
+
+    bad_scratch_file = tmp_path / "scratch-file"
+    bad_scratch_file.write_text("not a dir\n", encoding="utf-8")
+    direct = run_attempt(
+        seat=SeatProfile("builtin", "claude", "m-claude", "high"),
+        attempt=1,
+        mounts={CODE_MOUNT: git_repo.path},
+        cwd=CODE_MOUNT,
+        prompt="hi",
+        timeout_seconds=10.0,
+        memory_limit_mb=0,
+        scratch_dir=bad_scratch_file,
+        custom_runners={},
+        sandbox=False,
+    ).record
+    assert direct.error_kind == "setup_failed"
+    assert direct.workspace_kind == "host"
+    assert direct.home_isolated is False
+    assert "cannot create host workspace" in direct.error_message
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    real_tempdir = tempfile.TemporaryDirectory
+
+    def full_tempdir(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("dir") == scratch:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_tempdir(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "agentkit.review._runner.tempfile.TemporaryDirectory", full_tempdir
+    )
+
+    calls_db = tmp_path / "calls.sqlite"
+    host = host_config_writer(
+        calls_database=calls_db,
+        limits={
+            "memory_limit_mb": 0,
+            "staging_dir": tmp_path / "stage",
+            "scratch_dir": scratch,
+        },
+        retries=(0.0, 0.0),
+        profiles={"builtin": ("claude", "m-claude"), "custom": ("fake", "m1")},
+        panel={
+            "finders": [["builtin", "custom"]],
+            "deduper": "custom",
+            "voters": [["builtin", "custom"]],
+        },
+        sandbox=False,
+    )
+    fallback = scripted_runner(
+        by_stage={
+            "find": {"issues": [{"location": "hello.py:1", "problem": "bug"}]},
+            "vote": lambda req: {
+                "votes": [
+                    {"id": item["id"], "verdict": "nit", "reason": "minor"}
+                    for item in scripted_runner.finding_lines(req.prompt)
+                ]
+            },
+        }
+    )
+    res = review(
+        git_repo.target(),
+        host_config=host,
+        runner_override=fallback.override("fake"),
+    )
+    assert res.status == "ok"
+    assert [f.finding.problem for f in res.findings] == ["bug"]
+    assert [(f.stage, f.seat) for f in res.step_failures] == [
+        ("find", "builtin"),
+        ("vote", "builtin"),
+    ]
+    assert all(
+        "setup_failed" in f.error and "No space left on device" in f.error
+        for f in res.step_failures
+    )
+    builtin_records = [
+        rec
+        for cid in res.call_ids
+        if (rec := read_call(cid, ledger_path=calls_db)) is not None
+        and rec.tags["seat"] == "builtin"
+    ]
+    assert len(builtin_records) == 2
+    assert all(
+        rec.error_kind == "setup_failed" and rec.workspace_kind == "host"
+        for rec in builtin_records
+    )
 
 
 def test_ask_first_stops_fallback_chain_after_cancellation(
