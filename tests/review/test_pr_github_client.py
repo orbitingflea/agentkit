@@ -540,13 +540,15 @@ def test_execute_pr_review_preserves_symlinked_repo_and_host_owned_paths(
     runner_py.write_text(
         "from agentkit.review import SeatResult\n"
         "def run(req):\n"
-        '    return SeatResult(reply=\'{"issues": []}\')\n',
+        "    return SeatResult(reply='{\"issues\": []}')\n",
         encoding="utf-8",
     )
 
     auth_holder = _holder("agentkit-review-pr-repo-auth")
     auth_file = auth_holder / "creds.json"
-    auth_file.write_text('{"token": "secret-token-value-1234567890"}\n', encoding="utf-8")
+    auth_file.write_text(
+        '{"token": "secret-token-value-1234567890"}\n', encoding="utf-8"
+    )
 
     host_holder = _holder("agentkit-review-pr-repo-hostlink")
     real_host = host_config_writer(
@@ -565,7 +567,7 @@ def test_execute_pr_review_preserves_symlinked_repo_and_host_owned_paths(
     class _CheckingLinkClient(FakeGitHubClient):
         def ensure_pr_repo(
             self,
-            pr_meta: Any,
+            pr: Any,
             *,
             dest_dir: Path,
             local_repo: Path | None = None,
@@ -574,7 +576,7 @@ def test_execute_pr_review_preserves_symlinked_repo_and_host_owned_paths(
             assert local_repo == repo_link
             assert repo_link.is_symlink() and repo_link.exists()
             return super().ensure_pr_repo(
-                pr_meta, dest_dir=dest_dir, local_repo=local_repo, extra_revs=extra_revs
+                pr, dest_dir=dest_dir, local_repo=local_repo, extra_revs=extra_revs
             )
 
     res = execute_pr_review(

@@ -382,6 +382,7 @@ def _execute(
         staging_dir=host.limits.staging_dir,
         max_bytes=host.limits.max_bytes,
         defer_git_code=True,
+        protected_paths=(*host.stage_protected_paths(), *project.host_paths),
     ) as ws:
         config_files, run_step = prepare_step(ws)
         if load_cached is not None:

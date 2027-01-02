@@ -943,7 +943,9 @@ def test_push_gate_preserves_linked_worktree_local_destination_and_host_owned_pa
     )
     auth_holder = _holder("agentkit-review-push-gate-auth")
     auth_file = auth_holder / "creds.json"
-    auth_file.write_text('{"token": "secret-token-value-1234567890"}\n', encoding="utf-8")
+    auth_file.write_text(
+        '{"token": "secret-token-value-1234567890"}\n', encoding="utf-8"
+    )
 
     host_toml = host_config_writer(
         "push_host.toml",
@@ -974,7 +976,20 @@ def test_push_gate_preserves_linked_worktree_local_destination_and_host_owned_pa
     assert runner_py.is_file()
     assert auth_file.is_file()
 
-    # Also protect file:// and relative local destination paths.
+    wt_git_dir = Path(
+        git(linked_wt, "rev-parse", "--path-format=absolute", "--git-dir")
+    )
+    err_gdir = io.StringIO()
+    rc_gdir = run_git_push_gate(
+        [f"--git-dir={wt_git_dir}", "push", "origin", "feat"],
+        host_config=host_toml,
+        cwd=tmp_path,
+        stderr=err_gdir,
+    )
+    assert rc_gdir == 0, err_gdir.getvalue()
+    assert wip_file.read_text(encoding="utf-8") == "unsaved local work\n"
+    assert (dest_bare / "HEAD").is_file()
+
     file_uri_dest_holder = _holder("agentkit-review-push-gate-fileuri")
     file_uri_bare = init_bare(file_uri_dest_holder / "dest.git")
     err_uri = io.StringIO()
@@ -997,3 +1012,54 @@ def test_push_gate_preserves_linked_worktree_local_destination_and_host_owned_pa
     )
     assert rc_rel == 0, err_rel.getvalue()
     assert (rel_bare / "HEAD").is_file()
+
+
+def test_local_remote_path_and_global_opt_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentkit.review._egress.git_push_args import (
+        global_opt_paths,
+        local_remote_path,
+    )
+
+    assert local_remote_path("/tmp/dest.git") == Path("/tmp/dest.git")
+    assert local_remote_path("../dest.git") == Path("../dest.git")
+    assert local_remote_path("/tmp/dir:1/dest.git") == Path("/tmp/dir:1/dest.git")
+    assert local_remote_path("./dir:1/dest.git") == Path("./dir:1/dest.git")
+    assert local_remote_path("file:///tmp/a%20b/dest.git") == Path("/tmp/a b/dest.git")
+    assert local_remote_path("file://localhost/tmp/dest.git") == Path("/tmp/dest.git")
+    assert local_remote_path("FILE:///tmp/dest.git") == Path("/tmp/dest.git")
+    for non_local in (
+        "",
+        "https://github.com/org/repo.git",
+        "ssh://git@github.com/org/repo.git",
+        "git@github.com:org/repo.git",
+        "cred-broker::https://github.com/org/repo.git",
+        "file://remotehost/share/dest.git",
+    ):
+        assert local_remote_path(non_local) is None, non_local
+
+    monkeypatch.setenv("GIT_DIR", "env.git")
+    monkeypatch.setenv("GIT_WORK_TREE", "env-wt")
+    eff_cwd, opt_paths = global_opt_paths(
+        [
+            "-c",
+            "core.sshCommand=-C",
+            "-C",
+            "a",
+            "-Cb",
+            "--git-dir",
+            "g1.git",
+            "--work-tree=wt1",
+        ],
+        tmp_path,
+    )
+    expected_cwd = tmp_path / "a" / "b"
+    assert eff_cwd == expected_cwd
+    assert tmp_path in opt_paths
+    assert tmp_path / "a" in opt_paths
+    assert expected_cwd in opt_paths
+    assert expected_cwd / "g1.git" in opt_paths
+    assert expected_cwd / "wt1" in opt_paths
+    assert expected_cwd / "env.git" in opt_paths
+    assert expected_cwd / "env-wt" in opt_paths

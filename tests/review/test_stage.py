@@ -857,11 +857,13 @@ def test_review_preserves_host_owned_paths_in_sentinel_stages(
     runner_py.write_text(
         "from agentkit.review import SeatResult\n"
         "def run(req):\n"
-        '    return SeatResult(reply=\'{"issues": []}\')\n',
+        "    return SeatResult(reply='{\"issues\": []}')\n",
         encoding="utf-8",
     )
     auth_file = _make_stage(staging, f"{_P}auth") / "creds.json"
-    auth_file.write_text('{"token": "secret-token-value-1234567890"}\n', encoding="utf-8")
+    auth_file.write_text(
+        '{"token": "secret-token-value-1234567890"}\n', encoding="utf-8"
+    )
 
     host = host_config_writer(
         "stage_host.toml",
@@ -874,7 +876,8 @@ def test_review_preserves_host_owned_paths_in_sentinel_stages(
         extra_toml=f'[harnesses.claude]\nauth_files = ["{auth_file.as_posix()}"]\n',
     )
     target = _plain_target(tmp_path)
-    (target.project_file).write_text("[code_review]\n", encoding="utf-8")
+    assert target.project_file is not None
+    target.project_file.write_text("[code_review]\n", encoding="utf-8")
 
     res = review(target, host_config=host)
     assert res.status == "ok"
@@ -884,3 +887,71 @@ def test_review_preserves_host_owned_paths_in_sentinel_stages(
     assert calls_db.is_file()
     assert runner_py.is_file()
     assert auth_file.is_file()
+
+
+def test_privacy_check_and_recheck_preserve_host_owned_paths(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    from agentkit.review import privacy_check, privacy_recheck
+
+    staging = _make_dir(tmp_path, "staging")
+    stale = _make_stage(staging, f"{_P}stale", files={"old.txt": "old\n"})
+    runs_db = _make_stage(staging, f"{_P}runsdb") / "runs.sqlite"
+    calls_db = _make_stage(staging, f"{_P}callsdb") / "calls.sqlite"
+    runner_py = _make_stage(staging, f"{_P}runner") / "privacy_runner.py"
+    runner_py.write_text(
+        "from agentkit.review import SeatResult\n"
+        "def run(req):\n"
+        '    choice = "clean" if req.seat.model == "m-strong" else "leak"\n'
+        '    return SeatResult(reply=f\'{{"choice": "{choice}", "reason": "ok"}}\')\n',
+        encoding="utf-8",
+    )
+    auth_file = _make_stage(staging, f"{_P}auth") / "creds.json"
+    auth_file.write_text(
+        '{"token": "secret-token-value-1234567890"}\n', encoding="utf-8"
+    )
+    real_rule = tmp_path / "real_rule.md"
+    real_rule.write_text("No leaks.\n", encoding="utf-8")
+    rule_link = _make_stage(staging, f"{_P}rulelink") / "rule.md"
+    os.symlink(real_rule, rule_link)
+
+    host = host_config_writer(
+        "privacy_stage_host.toml",
+        limits={"staging_dir": staging},
+        runs_database=runs_db,
+        calls_database=calls_db,
+        runners={"custom": (runner_py, "run")},
+        profiles={"fast": ("custom", "m-fast"), "strong": ("custom", "m-strong")},
+        panel={"finders": ["fast"], "voters": ["fast"], "classifier": "fast"},
+        extra_toml=(
+            f'[harnesses.claude]\nauth_files = ["{auth_file.as_posix()}"]\n'
+            "[privacy_check]\n"
+            'classifier = "fast"\n'
+            'recheck_classifier = "strong"\n'
+            f'rules = ["{rule_link.as_posix()}"]\n'
+        ),
+    )
+    src_dir = _make_dir(tmp_path, "src_input")
+    (src_dir / "a.txt").write_text("hello\n", encoding="utf-8")
+
+    first = privacy_check(PathTarget(path=src_dir), host_config=host)
+    assert first.status == "ok"
+    assert first.choice == "leak"
+    assert first.verdict_id is not None
+    assert not stale.exists()
+    assert runs_db.is_file()
+    assert calls_db.is_file()
+    assert runner_py.is_file()
+    assert auth_file.is_file()
+    assert rule_link.is_symlink()
+
+    stale2 = _make_stage(staging, f"{_P}stale2", files={"old2.txt": "old2\n"})
+    second = privacy_recheck(verdict_id=first.verdict_id, host_config=host)
+    assert second.status == "ok"
+    assert second.choice == "clean"
+    assert not stale2.exists()
+    assert runs_db.is_file()
+    assert calls_db.is_file()
+    assert runner_py.is_file()
+    assert auth_file.is_file()
+    assert rule_link.is_symlink()

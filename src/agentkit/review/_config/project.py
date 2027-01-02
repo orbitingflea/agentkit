@@ -136,6 +136,7 @@ def _load_fs_rule_files(
         return "", [], set()
     real_base = Path(os.path.realpath(base_dir))
     seen: set[Path] = set()
+    paths: set[Path] = set()
     chunks: list[str] = []
     digests: list[ConfigFileDigest] = []
     for i, raw_entry in enumerate(entries):
@@ -170,6 +171,8 @@ def _load_fs_rule_files(
                     )
         hint = _WILDCARD_HINT if _has_wildcard(raw_entry) else ""
         data, digest, real_h = _read_host_file(cand, entry_where, missing_hint=hint)
+        paths.add(cand)
+        paths.add(real_h)
         if real_h in seen:
             continue
         text = _decode_rule(data, entry_where, real_h)
@@ -177,7 +180,7 @@ def _load_fs_rule_files(
         digests.append(digest)
         if text:
             chunks.append(text)
-    return "\n\n".join(chunks), digests, seen
+    return "\n\n".join(chunks), digests, paths
 
 
 def _parse_choices(raw_choices: object, where: str) -> tuple[ClassifyChoice, ...]:
@@ -421,6 +424,7 @@ def _load_project_config_impl(
     host_paths: set[Path] = set()
     if isinstance(source, Path):
         raw, config_digest, real_file = _read_host_file(source, str(source))
+        host_paths.add(Path(os.path.abspath(source)))
         host_paths.add(real_file)
         label = str(real_file)
 
