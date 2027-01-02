@@ -251,17 +251,18 @@ def test_failing_clip_does_not_starve_other_meetings_and_wake_retry_deduplicates
         adapter.join_meeting(URL)
         adapter.join_meeting(URL)
         adapter.handle_audio_frame(speech("p_alice", "bot_1"))
+        adapter.handle_audio_frame(speech("p_carol", "bot_1"))
         adapter.handle_audio_frame(speech("p_bob", "bot_2"))
 
         real_ingest = router.ingest_message
         real_wake = router.wake
         wake_calls = 0
 
-        def ingest_with_corrupt_bot1(
+        def ingest_with_bad_alice(
             project: str, key: str, text: str, *args: Any, **kwargs: Any
         ) -> Any:
-            if key == "bot_1":
-                raise ValueError("corrupt message log")
+            if key == "bot_1" and "p_alice" in text:
+                raise ValueError("attachment too large")
             return real_ingest(project, key, text, *args, **kwargs)
 
         def flaky_wake(*args: Any, **kwargs: Any) -> None:
@@ -271,17 +272,22 @@ def test_failing_clip_does_not_starve_other_meetings_and_wake_retry_deduplicates
                 raise OSError("temporary wake failure")
             real_wake(*args, **kwargs)
 
-        monkeypatch.setattr(router, "ingest_message", ingest_with_corrupt_bot1)
+        monkeypatch.setattr(router, "ingest_message", ingest_with_bad_alice)
         monkeypatch.setattr(router, "wake", flaky_wake)
         adapter.tick(now=time.monotonic() + 10.0)
         adapter.tick(now=time.monotonic() + 20.0)
 
         assert wake_calls == 2
         assert sum("[voice]" in text for text in texts(core, "bot_2")) == 1
-        with pytest.raises(ValueError, match="corrupt message log"):
+        with pytest.raises(ValueError, match="attachment too large"):
             adapter.handle_webhook(ended("bot_1"))
         bot1 = core.find_thread_by_key("meeting", "bot_1")
         assert bot1 is not None and bot1.status == "open"
+
+        adapter.handle_webhook(ended("bot_1"))
+        bot1 = core.find_thread_by_key("meeting", "bot_1")
+        assert bot1 is not None and bot1.status == "done"
+        assert sum("p_carol" in text for text in texts(core, "bot_1")) == 1
 
 
 def test_close_error_after_store_marks_done_prevents_reopening(
