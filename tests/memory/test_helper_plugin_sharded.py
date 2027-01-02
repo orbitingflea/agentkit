@@ -11,6 +11,7 @@ from agentkit.memory import (
     Pool,
     load_session_context,
 )
+from agentkit.memory._delivery import DEFAULT_RESURFACE_AFTER_ROUNDS
 from agentkit.memory.helper_plugin import handle, requests
 from tests.memory._support import (
     BatchResult,
@@ -239,3 +240,34 @@ def test_scans_leave_out_the_items_that_the_session_already_has(tmp_path: Path) 
     _write_item(synced, member[0], summary="Corrected summary")
     revised = _shown(_run("sess-a", "Fourth")[0])
     assert revised == {**remaining, "channel:backend": member}
+
+
+def test_a_delivered_item_comes_back_after_turns_with_nothing_to_scan(
+    tmp_path: Path,
+) -> None:
+    cfg, synced, _, _ = write_paths_config(tmp_path)
+    item_id = synced_id(1)
+    _write_item(synced, item_id)
+    _write_channel(synced, "global", "Global rules", [item_id], scan="always")
+
+    def _ctx(prompt: str) -> SelectorCtx:
+        event = {
+            "event": "PromptSubmit",
+            "session_id": "sess-a",
+            "cwd": str(tmp_path),
+            "prompt": prompt,
+        }
+        return SelectorCtx((event,), None, {"host_config": str(cfg)})
+
+    ctx = _ctx("Turn 0")
+    (scan,) = requests(ctx)
+    picks = json.dumps({"picks": [item_id]})
+    (post,) = handle_checked(ctx, (BatchResult(scan.key, _ok_record(picks)),))
+    post.on_delivered()
+
+    quiet = DEFAULT_RESURFACE_AFTER_ROUNDS - 1
+    for turn in range(1, quiet + 1):
+        assert requests(_ctx(f"Turn {turn}")) == ()
+        # A retry of the same batch does not count as another turn.
+        assert requests(_ctx(f"Turn {turn}")) == ()
+    assert [r.key for r in requests(_ctx("Later"))] == [scan.key]
