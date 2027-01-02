@@ -64,6 +64,7 @@ def _finish_dns(job: _DnsJob | None) -> None:
 def _dns_worker() -> None:
     global _DNS_IDLE, _DNS_TOTAL
     last_job: _DnsJob | None = None
+    counted = True
     try:
         while True:
             with _DNS_COND:
@@ -73,6 +74,8 @@ def _dns_worker() -> None:
                 while not _DNS_PENDING:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0.0:
+                        _DNS_TOTAL -= 1
+                        counted = False
                         return
                     _DNS_IDLE += 1
                     try:
@@ -90,9 +93,10 @@ def _dns_worker() -> None:
             except (OSError, TypeError, ValueError) as exc:
                 job.error = exc
     finally:
-        with _DNS_COND:
-            _finish_dns(last_job)
-            _DNS_TOTAL -= 1
+        if counted:
+            with _DNS_COND:
+                _finish_dns(last_job)
+                _DNS_TOTAL -= 1
 
 
 def _remaining_timeout(deadline: float) -> float:
