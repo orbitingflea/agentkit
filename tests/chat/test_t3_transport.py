@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import base64
+import importlib.util
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+from types import TracebackType
 from typing import Any
 
 import pytest
@@ -23,6 +26,7 @@ from websockets.exceptions import (
 )
 from websockets.sync.server import ServerConnection, serve
 
+from agentkit.chat import _t3_transport
 from agentkit.chat._t3_transport import CloseTracker
 from agentkit.chat._zoom_web_cdp import CdpClient, CdpError
 
@@ -254,6 +258,8 @@ def test_close_aborts_stalled_dns_resolution(
         return real_getaddrinfo(host, port, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", stalled_getaddrinfo)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
 
     if mode == "cdp":
         cdp = CdpClient("http://localhost:9222")
@@ -281,7 +287,7 @@ def test_close_aborts_stalled_dns_resolution(
         assert len(errors) == 1
         return
 
-    tracker = CloseTracker()
+    tracker = CloseTracker(urllib.request.ProxyHandler({}))
 
     def _close_once_entered() -> None:
         if entered.wait(5.0):
@@ -393,6 +399,83 @@ def test_dns_resolver_reuses_idle_worker_thread(
         tracker.close()
     assert len(worker_ids) == 10
     assert len(set(worker_ids)) <= before
+
+
+def test_dns_worker_idle_exit_does_not_strand_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_getaddrinfo = socket.getaddrinfo
+    resolved = real_getaddrinfo("127.0.0.1", 80, 0, socket.SOCK_STREAM)
+    main_thread = threading.current_thread()
+    first_worker: threading.Thread | None = None
+    worker_threads: set[threading.Thread] = set()
+    worker_released_cond = threading.Event()
+    resume_worker = threading.Event()
+    paused_once = False
+    starting_second = False
+
+    class _HookedCondition(threading.Condition):
+        def __exit__(
+            self,
+            exc_type: type[BaseException] | None,
+            exc_val: BaseException | None,
+            exc_tb: TracebackType | None,
+        ) -> None:
+            nonlocal paused_once
+            super().__exit__(exc_type, exc_val, exc_tb)
+            current = threading.current_thread()
+            if current is first_worker and not paused_once:
+                paused_once = True
+                worker_released_cond.set()
+                resume_worker.wait(5.0)
+            elif current is main_thread and starting_second:
+                resume_worker.set()
+
+    def fake_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal first_worker
+        if host == "first.invalid":
+            first_worker = threading.current_thread()
+            worker_threads.add(first_worker)
+            return resolved
+        if host == "second.invalid":
+            worker_threads.add(threading.current_thread())
+            return resolved
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    spec = importlib.util.spec_from_file_location(
+        "_isolated_t3_transport", _t3_transport.__file__
+    )
+    assert spec is not None and spec.loader is not None
+    isolated: Any = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = isolated
+    try:
+        spec.loader.exec_module(isolated)
+    finally:
+        sys.modules.pop(spec.name, None)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    isolated._DNS_COND = _HookedCondition()
+    isolated._DNS_MAX_WORKERS = 1
+    isolated._DNS_IDLE_TIMEOUT = 0.0
+
+    tracker = isolated.CloseTracker()
+    try:
+        assert (
+            tracker._resolve_host("first.invalid", 80, time.monotonic() + 2.0)
+            == resolved
+        )
+        assert worker_released_cond.wait(2.0)
+        starting_second = True
+        assert (
+            tracker._resolve_host("second.invalid", 80, time.monotonic() + 0.5)
+            == resolved
+        )
+    finally:
+        resume_worker.set()
+        for worker in list(worker_threads):
+            worker.join(timeout=2.0)
+        tracker.close()
+    assert isolated._DNS_TOTAL == 0
 
 
 def test_connect_ws_through_http_proxy_with_auth_and_close_abort() -> None:
