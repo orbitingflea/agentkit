@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
-from agentkit._source_hash import SourceRef
+from agentkit._source_hash import SourceRef, excerpt_digest
 from agentkit._store_access._client import StoreClient, resolve_client_config_path
 from agentkit._store_access._transcript import (
     JSONL_TRANSCRIPT_CONTENT_TYPE,
+    T3_ARCHIVE_CONTENT_TYPE,
     T3_TRANSCRIPT_CONTENT_TYPE,
     decode_stored_transcript,
 )
@@ -34,11 +35,13 @@ from agentkit.agent import (
 _T3_TRACE = "t3-trace"
 _NATIVE_TRACE = "native-trace"
 _T3_ARCHIVE = "t3thread1"
+_T3_SPACES = (_T3_TRACE, "t3", _T3_ARCHIVE)
+_T3_CONTENT_TYPES = (T3_TRANSCRIPT_CONTENT_TYPE, T3_ARCHIVE_CONTENT_TYPE)
 
 
 def list_t3_aliases(thread_id: str) -> list[str]:
     """Return the names that a stored T3 thread can have, current copies first."""
-    return [f"{space}:{thread_id}" for space in (_T3_TRACE, "t3", _T3_ARCHIVE)]
+    return [f"{space}:{thread_id}" for space in _T3_SPACES]
 
 
 def list_native_aliases(session_id: str, provider: str | None = None) -> list[str]:
@@ -92,6 +95,17 @@ def upload_session(target: SessionTarget) -> None:
     raise StoreValidationError(f"not a native session transcript: {target.path}")
 
 
+def _t3_thread_id(decoded: SessionView, media_type: str) -> str | None:
+    thread = decoded.thread
+    if not isinstance(thread, Mapping):
+        return None
+    if media_type == T3_ARCHIVE_CONTENT_TYPE:
+        raw = thread.get("thread_id")
+        return raw if isinstance(raw, str) and raw else None
+    raw = thread.get("threadId")
+    return raw.strip() or None if isinstance(raw, str) else None
+
+
 def read_stored_session(
     aliases: Sequence[str],
     *,
@@ -99,11 +113,20 @@ def read_stored_session(
     limit: int | None,
     start_line: int = 1,
     end_line: int | None = None,
+    thread_id: str | None = None,
+    provider: str | None = None,
 ) -> SessionView | None:
-    """Return the view of the first alias that the store has, if any."""
+    """Return the view of the first matching alias that the store has, if any."""
     try:
-        for _, data, content_type in _iter_stored(aliases):
-            return decode_stored_transcript(
+        for alias, data, content_type in _iter_stored(aliases):
+            media_type = content_type.split(";", 1)[0].strip().lower()
+            is_t3_alias = alias.split(":", 1)[0] in _T3_SPACES
+            if is_t3_alias:
+                if media_type not in _T3_CONTENT_TYPES:
+                    continue
+            elif media_type != JSONL_TRANSCRIPT_CONTENT_TYPE:
+                continue
+            decoded = decode_stored_transcript(
                 data,
                 content_type,
                 view=view,
@@ -111,6 +134,21 @@ def read_stored_session(
                 start_line=start_line,
                 end_line=end_line,
             )
+            if is_t3_alias:
+                if (
+                    thread_id is not None
+                    and _t3_thread_id(decoded, media_type) != thread_id
+                ):
+                    continue
+            elif provider is not None:
+                actual = decoded.provider
+                if actual is None and (start_line != 1 or end_line is not None):
+                    actual = decode_stored_transcript(
+                        data, content_type, view="trace", limit=1
+                    ).provider
+                if actual != provider:
+                    continue
+            return decoded
     except (OSError, StoreError) as exc:
         raise SessionViewError(f"could not read the artifact store: {exc}") from exc
     return None
@@ -122,14 +160,22 @@ def fetch_session_excerpt(ref: SourceRef) -> ResolvedSessionExcerpt:
         return ResolvedSessionExcerpt(found=False, reason="source_not_found")
     list_aliases = list_t3_aliases if ref.kind == "t3" else list_native_aliases
     reason = "source_not_in_store"
+    fallback: ResolvedSessionExcerpt | None = None
     try:
         for alias, data, _ in _iter_stored(list_aliases(ref.session_id)):
             reason = "excerpt_not_in_store"
             excerpt = excerpt_exported_session(ref, data)
-            if excerpt is not None:
-                return ResolvedSessionExcerpt(
-                    found=True, excerpt=excerpt, resolved_path=f"store:{alias}"
-                )
+            if excerpt is None:
+                continue
+            found = ResolvedSessionExcerpt(
+                found=True, excerpt=excerpt, resolved_path=f"store:{alias}"
+            )
+            if excerpt_digest(excerpt) == ref.sha12:
+                return found
+            if fallback is None:
+                fallback = found
     except (OSError, SessionViewError, StoreError):
         return ResolvedSessionExcerpt(found=False, reason="store_unavailable")
+    if fallback is not None:
+        return fallback
     return ResolvedSessionExcerpt(found=False, reason=reason)

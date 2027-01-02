@@ -27,6 +27,7 @@ from agentkit.agent._view_archive_config import (
     ArchiveMatch,
     resolve_archive_config,
     validate_archive_inputs,
+    view_provider_name,
 )
 from agentkit.agent._view_archive_index import read_index
 from agentkit.agent._view_archive_t3 import read_t3_archive
@@ -253,12 +254,20 @@ def _read_stored_thread(
     if not store.is_store_configured():
         return None
     aliases = store.list_t3_aliases(thread_id)
+    provider: str | None = None
     if keys is None:
         aliases = [*store.list_native_aliases(thread_id), *aliases]
     elif len(keys.sessions) == 1:
-        ((provider, uid),) = keys.sessions
-        aliases += store.list_native_aliases(uid, provider)
-    found = store.read_stored_session(aliases, view=view, limit=limit)
+        ((mapped_provider, uid),) = keys.sessions
+        aliases += store.list_native_aliases(uid, mapped_provider)
+        provider = view_provider_name(mapped_provider)
+    found = store.read_stored_session(
+        aliases,
+        view=view,
+        limit=limit,
+        thread_id=thread_id,
+        provider=provider,
+    )
     if found is None and keys is not None and keys.mode == "mapped":
         raise SessionViewError({"thread_id": thread_id, "not in store": keys.sessions})
     return found
@@ -284,6 +293,7 @@ def _read_stored_file(
         limit=limit,
         start_line=start_line,
         end_line=end_line,
+        provider=view_provider_name(provider),
     )
 
 
