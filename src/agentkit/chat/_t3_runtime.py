@@ -152,6 +152,10 @@ class T3Runtime:
         """Underlying T3 HTTP/WebSocket transport client."""
         return self._client
 
+    def close(self) -> None:
+        """Abort in-flight T3 requests and reject new ones."""
+        self._client.close()
+
     @property
     def can_start(self) -> bool:
         """Return whether this runtime is configured to create new T3 threads."""

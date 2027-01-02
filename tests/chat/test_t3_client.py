@@ -328,7 +328,7 @@ def test_t3_client_close_aborts_in_flight_calls_and_rejects_new_ones(
     runtime = make_t3_runtime(
         fake,
         timeout=10.0,
-        retry_delays=(10.0,) if stage == "retry" else (0.0,),
+        retry_delays=(5.0,) if stage == "retry" else (0.0,),
     )
     thread_id = runtime.start("")
     if stage == "rpc":

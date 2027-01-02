@@ -177,9 +177,12 @@ class ZoomWebAdapter:
             self._room = room
             has_left = self._in_meeting and not state.in_meeting
             self._in_meeting = state.in_meeting
+            is_live = self._saw_history
             if has_left or old_room[0] != room[0]:
                 self._keep_clips(self._segmenter.flush_all(), old_room)
                 self._saw_history = self._opened_chat = False
+                if old_room[0] != room[0] or not state.has_ended:
+                    is_live = False
             self._shown_own_name = _plain_name(state.self_name) or self._shown_own_name
             if speaker := " ".join(state.active_speaker.split()):
                 self._speaker_id = normalize_speaker_id(speaker)
@@ -187,16 +190,16 @@ class ZoomWebAdapter:
                 self._segmenter.set_speaker_name(self._speaker_id, speaker)
         if state.in_meeting and not self._opened_chat:
             self._opened_chat = state.chat_input_ready or self._try_open_chat()
-        if state.in_meeting or not self._require_in_meeting:
+        if state.in_meeting or state.has_ended or not self._require_in_meeting:
             self._waiting.append(
                 partial(
                     self._store_chat,
                     state.chat_messages,
                     room,
-                    is_live=self._saw_history,
+                    is_live=is_live,
                 )
             )
-            if state.chat_messages or state.chat_input_ready:
+            if not state.has_ended and (state.chat_messages or state.chat_input_ready):
                 self._saw_history = True
         return state
 

@@ -49,6 +49,7 @@ _FORBIDDEN_T3_CLI_MODULES = (
     "agentkit.chat._t3_client",
     "agentkit.chat._t3_failures",
     "agentkit.chat._t3_runtime",
+    "agentkit.chat._t3_transport",
     "agentkit.chat._t3_voice",
     "agentkit.chat._t3_watcher",
     "http.client",

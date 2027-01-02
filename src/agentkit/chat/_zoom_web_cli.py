@@ -267,6 +267,7 @@ def run(argv: Sequence[str] | None = None) -> int:
                     logger.warning(
                         "Attach mode (--cdp-url) without audio_sink_name: audio capture disabled"
                     )
+            chrome: VisibleChromeProcess | None = None
             if cdp_url is None:
                 chrome = stack.enter_context(
                     VisibleChromeProcess(
@@ -287,10 +288,9 @@ def run(argv: Sequence[str] | None = None) -> int:
                 ).start()
             numeric_key = extract_meeting_id_key(meeting_url)
             url_hint = numeric_key.removeprefix("zoom-") if numeric_key else ""
+            cdp = stack.enter_context(CdpClient(cdp_url, target_url_hint=url_hint))
             adapter = ZoomWebAdapter(
-                dom=ZoomWebDom(
-                    stack.enter_context(CdpClient(cdp_url, target_url_hint=url_hint))
-                ),
+                dom=ZoomWebDom(cdp),
                 project=config.project,
                 meeting_key=meeting_key,
                 meeting_title=meeting_title,
@@ -313,6 +313,10 @@ def run(argv: Sequence[str] | None = None) -> int:
                     voice_prompt=meeting_call_prompt(config.socket_path),
                 )
             )
+            if chrome is not None:
+                stack.callback(chrome.close)
+            stack.callback(runtime.close)
+            stack.callback(cdp.close)
             if session_id is not None:
                 t3.router.bind_thread(
                     config.project, meeting_key, session_id, title=meeting_title

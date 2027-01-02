@@ -219,6 +219,7 @@ class CdpClient:
         self._cdp_url = validate_cdp_url(cdp_url)
         self._target_url_hint = target_url_hint.strip().lower()
         self._lock = threading.Lock()
+        self._closed = False
         self._ws: Any = None
         self._target_ws_url = ""
         self._cmd_id = 0
@@ -246,6 +247,8 @@ class CdpClient:
         return max(pages[here:] + pages[:here], key=lambda page: page[0])[1]
 
     def _ensure_connected_locked(self, tab: str = "") -> Any:
+        if self._closed:
+            raise CdpError("CDP client is closed")
         if self._ws is not None:
             return self._ws
         from websockets.exceptions import WebSocketException
@@ -360,6 +363,7 @@ class CdpClient:
     def close(self) -> None:
         """Close any open CDP WebSocket connection."""
         with self._lock:
+            self._closed = True
             self._drop_locked()
 
     def __enter__(self) -> Self:

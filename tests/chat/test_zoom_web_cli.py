@@ -10,7 +10,7 @@ import signal
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from support.cli import bridge_config, stop_at_voice, write_config
@@ -254,7 +254,7 @@ def test_stalled_delivery_does_not_keep_chrome_or_connector_alive_past_timeout(
             def __init__(self, **_kwargs: Any) -> None:
                 self.cdp_url = cdp.cdp_url
 
-            def __enter__(self) -> FakeChrome:
+            def __enter__(self) -> Self:
                 return self
 
             def __exit__(self, *_: object) -> None:
@@ -283,3 +283,13 @@ def test_stalled_delivery_does_not_keep_chrome_or_connector_alive_past_timeout(
         assert rc == 0
         assert chrome_closed.is_set()
         assert elapsed < 3.0
+        from agentkit.chat._core import Core
+        from agentkit.chat.testing import MockAdapter
+
+        with Core(data_dir=cfg["data_dir"], adapter=MockAdapter()) as core:
+            saved = [
+                m
+                for thread in core.list_threads("zoom-web")
+                for m in core.list_messages("zoom-web", thread.key)
+            ]
+        assert any("final message before stall" in m.text for m in saved)

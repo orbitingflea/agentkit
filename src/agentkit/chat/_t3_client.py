@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import logging
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, TypeVar
 
 from agentkit.chat._attachments import Attachment
+from agentkit.chat._t3_transport import CloseTracker
 from agentkit.chat._types import SessionInvalidError
 from agentkit.chat._validate import check_seconds, check_str
 
@@ -130,23 +132,36 @@ class T3Client:
         if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned_token):
             raise ValueError("token must not contain control characters")
         self._token = cleaned_token
+        self._tracker = CloseTracker(_RejectRedirects())
 
     @property
     def timeout(self) -> float:
         return self._timeout
 
+    @property
+    def closed(self) -> bool:
+        """Return whether `close()` has been called."""
+        return self._tracker.closed
+
+    def close(self) -> None:
+        """Abort in-flight T3 HTTP and WebSocket calls and reject new ones."""
+        self._tracker.close()
+
     def with_retries(self, attempt: Callable[[float], _R]) -> _R:
         """Run `attempt(deadline)` retrying transient transport errors until timeout."""
+        self._tracker.check_open()
         # One deadline covers every attempt, so `timeout` caps the whole call.
         deadline = time.monotonic() + self._timeout
         for delay in self._retry_delays:
             try:
                 return attempt(deadline)
             except _TransientT3Error as exc:
+                self._tracker.check_open()
                 if deadline - time.monotonic() <= delay:
                     raise
                 logger.warning("T3 request failed; retrying in %.1fs: %s", delay, exc)
-                time.sleep(delay)
+                self._tracker.wait(delay)
+        self._tracker.check_open()
         return attempt(deadline)
 
     def _auth_headers(self) -> dict[str, str]:
@@ -248,15 +263,16 @@ class T3Client:
             self._base_url + path, data=data, headers=headers, method="POST"
         )
         try:
-            with NO_REDIRECT_OPENER.open(
-                request, timeout=_remaining(deadline)
-            ) as response:
-                body = response.read(_HTTP_MAX_BYTES + 1)
+            body = self._tracker.open_http(
+                request, _remaining(deadline), _HTTP_MAX_BYTES + 1
+            )
         except urllib.error.HTTPError as exc:
             exc.close()
+            self._tracker.check_open()
             error = _TransientT3Error if 500 <= exc.code < 600 else RuntimeError
             raise error(f"T3 {label} request failed: HTTP {exc.code}") from exc
-        except OSError as exc:
+        except (OSError, http.client.HTTPException) as exc:
+            self._tracker.check_open()
             raise _TransientT3Error(f"T3 {label} request failed: {exc}") from exc
         if len(body) > _HTTP_MAX_BYTES:
             raise RuntimeError(f"T3 {label} response is too large")
@@ -264,6 +280,7 @@ class T3Client:
 
     def connect(self, deadline: float | None = None) -> ClientConnection:
         """Open a WebSocket RPC connection to T3 Code."""
+        self._tracker.check_open()
         try:
             from websockets.exceptions import WebSocketException
             from websockets.sync.client import connect
@@ -283,8 +300,10 @@ class T3Client:
                 open_timeout=_remaining(limit),
                 close_timeout=2.0,
                 max_size=_WS_MAX_BYTES,
+                create_connection=self._tracker.ws_connection_type(),
             )
         except (OSError, WebSocketException) as exc:
+            self._tracker.check_open()
             raise _ws_error("T3 websocket connection failed", exc) from None
 
 

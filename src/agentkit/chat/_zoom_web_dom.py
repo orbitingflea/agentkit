@@ -246,7 +246,7 @@ class ZoomWebDom:
         if not isinstance(raw, Mapping):
             return {}
         if raw.get("hasEnded") and tab != self._live_tab:
-            return {**raw, "inMeeting": False, "hasEnded": False}
+            return {}
         if raw.get("inMeeting"):
             self._live_tab = tab
         return raw
