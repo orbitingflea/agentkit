@@ -3,7 +3,6 @@
 //! below the audio size limit, but Codex starts the `compact` hooks for it all the same
 //! (<https://github.com/openai/codex/issues/71658>).
 
-use crate::shapes::normalize_lone_surrogates_in_json;
 use crate::transcript::open_transcript;
 use serde::Deserialize;
 use std::fs::File;
@@ -31,7 +30,7 @@ struct HistoryCheckpoint {
 
 #[derive(Deserialize)]
 struct HistoryItem {
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type")]
     kind: String,
     role: Option<String>,
 }
@@ -172,11 +171,8 @@ fn scan_top_level_type(bytes: &[u8]) -> TypeScan {
     i += 1;
     loop {
         skip_ws(bytes, &mut i);
-        match bytes.get(i) {
-            None => return TypeScan::MaybeCompacted,
-            Some(&b'}') => return TypeScan::Other,
-            Some(&b'"') => {}
-            _ => return TypeScan::MaybeCompacted,
+        if bytes.get(i) != Some(&b'"') {
+            return TypeScan::MaybeCompacted;
         }
         let PlainString::Closed(key) = scan_plain_string(bytes, &mut i) else {
             return TypeScan::MaybeCompacted;
@@ -205,11 +201,10 @@ fn scan_top_level_type(bytes: &[u8]) -> TypeScan {
             return TypeScan::MaybeCompacted;
         }
         skip_ws(bytes, &mut i);
-        match bytes.get(i) {
-            Some(&b',') => i += 1,
-            Some(&b'}') => return TypeScan::Other,
-            _ => return TypeScan::MaybeCompacted,
+        if bytes.get(i) != Some(&b',') {
+            return TypeScan::MaybeCompacted;
         }
+        i += 1;
     }
 }
 
@@ -299,17 +294,6 @@ impl ReverseLines {
     }
 }
 
-fn parse_rollout_record(line: &[u8]) -> Result<RolloutRecord, String> {
-    match serde_json::from_slice(line) {
-        Ok(record) => Ok(record),
-        Err(_) => {
-            let text = String::from_utf8_lossy(line);
-            let normalized = normalize_lone_surrogates_in_json(&text);
-            serde_json::from_str(&normalized).map_err(|e| e.to_string())
-        }
-    }
-}
-
 /// Whether the newest `compacted` record of a rollout is an audio eviction.
 pub(super) fn newest_compaction_is_audio_eviction(path: Option<&str>) -> Result<bool, String> {
     let Some(path) = path else {
@@ -340,7 +324,7 @@ pub(super) fn newest_compaction_is_audio_eviction(path: Option<&str>) -> Result<
         if scan_top_level_type(line) == TypeScan::Other {
             continue;
         }
-        let record = parse_rollout_record(line)?;
+        let record: RolloutRecord = serde_json::from_slice(line).map_err(|e| e.to_string())?;
         if record.kind == "compacted" {
             return Ok(record.payload.is_audio_eviction());
         }
@@ -429,8 +413,9 @@ mod tests {
         );
         assert_eq!(
             scan_top_level_type(br#"{"timestamp":"t"}"#),
-            TypeScan::Other
+            TypeScan::MaybeCompacted
         );
+        assert_eq!(scan_top_level_type(br#"{}"#), TypeScan::MaybeCompacted);
         assert_eq!(
             scan_top_level_type(br#"not json"#),
             TypeScan::MaybeCompacted
