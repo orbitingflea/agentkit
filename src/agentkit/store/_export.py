@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import shutil
 import tempfile
@@ -13,12 +14,23 @@ from typing import TYPE_CHECKING
 
 from agentkit._store_access._types import ArtifactNotFoundError, StoreError
 from agentkit.store._archive import blob_relpath
-from agentkit.store._sync import sha256_file
 
 if TYPE_CHECKING:
     from agentkit.store._storage import LocalStore
 
 EXPORT_BATCH_BYTES = 1 << 30
+_COPY_BUFFER_BYTES = 256 * 1024
+
+
+def _copy_and_hash(src_path: Path, dst_path: Path, buf: bytearray) -> str:
+    digest = hashlib.sha256()
+    view = memoryview(buf)
+    with src_path.open("rb") as src, dst_path.open("wb") as dst:
+        while size := src.readinto(buf):
+            chunk = view[:size]
+            digest.update(chunk)
+            dst.write(chunk)
+    return digest.hexdigest()
 
 
 def remove_leftovers(tmp_dir: Path, *patterns: str) -> None:
@@ -103,10 +115,11 @@ def _exported(
             if store.cold_archive is None:
                 raise StoreError(f"local blob not found: {min(cold)}")
             store.cold_archive.restore(cold, staged)
+        buf = bytearray(_COPY_BUFFER_BYTES)
         for artifact_id, sha256 in content.items():
+            src_path = staged / blob_relpath(sha256)
             copy = exported / artifact_id
-            shutil.copyfile(staged / blob_relpath(sha256), copy)
-            if sha256_file(copy) != sha256:
+            if _copy_and_hash(src_path, copy, buf) != sha256:
                 raise StoreError(f"blob integrity mismatch for {sha256}")
         shutil.rmtree(staged)
         yield exported
