@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
@@ -25,6 +26,7 @@ from agentkit.memory._selector_snapshot import (
     format_conflict_group,
     format_note,
 )
+from agentkit.memory._session_state import format_read_cmd
 
 # The hook runner rejects a hook that prints more than 1 MiB.
 _MAX_HOOK_REPLY_BYTES = 1_000_000
@@ -52,6 +54,7 @@ def plan_replay(
     session_id: str,
     read_map: Mapping[str, Mapping[str, Any]],
     unsent: Mapping[str, int],
+    host_config: Path | None = None,
 ) -> ReplayPlan:
     """Plan the replay of the items in `read_map` and of `unsent` items with their grades.
 
@@ -115,7 +118,8 @@ def plan_replay(
             )
         )
 
-    header = render("memory/catalog#replay", session=session_id)
+    read_cmd = format_read_cmd(session_id, host_config=host_config)
+    header = render("memory/catalog#replay", session=session_id, command=read_cmd)
 
     def _text(units: Sequence[_RankedUnit]) -> str:
         return "\n".join([header, *(u.rendered for u in units)]) if units else ""

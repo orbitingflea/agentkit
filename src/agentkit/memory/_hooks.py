@@ -126,6 +126,7 @@ def _dispatch(
                 session=session,
                 state_dir=host_paths.state_dir,
                 target=session_target,
+                host_config=host_config,
             )
             rendered = plan.text
         else:

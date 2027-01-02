@@ -1,5 +1,5 @@
 <!-- replay -->
-[agentkit-memory] Replayed memory notes after compaction (session `${session}`):
+[agentkit-memory] Replayed memory notes after compaction (session `${session}`; read others via `${command}`):
 
 <!-- snapshot -->
   * ${id} [${date}; ${tag}]: ${line} (sources: ${sources})

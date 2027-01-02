@@ -20,7 +20,7 @@ Each item under `<pool>/v3/items/<id>.md` carries:
 - `sources`: anchored pointers to verbatim primary sources (transcripts, repository files, URLs, or issues).
 - `body`: one atomic fact (`1..800` chars).
 
-Items are filed into `1..2` topic channels under `<pool>/v3/channels/*.md` (including always-scanned `global`), while unfiled items surface immediately in the derived L0 buffer. `agentkit memory list` prints one line per item:
+Items are filed into `1..2` topic channels under `<pool>/v3/channels/*.md` (including always-scanned `global`), while unfiled items surface immediately in the derived L0 buffer. Catalog lines appear as:
 
 `- <id> [<as_of>]: <keywords> | <summary>` (or `[new <as_of>]` for buffered items).
 

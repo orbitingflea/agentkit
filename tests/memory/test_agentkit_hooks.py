@@ -259,6 +259,19 @@ def test_hook_notices_include_custom_host_config(env: _Env, tmp_path: Path) -> N
         f"agentkit memory read <id> --session {session} --host '{custom_host}'" in fresh
     )
 
+    replayed = _context(
+        handle_agentkit_hook_payload(
+            {"event": "PostCompact", "session_id": session},
+            env.paths,
+            host_config=custom_host,
+            spawn_on_stop=False,
+        )
+    )
+    assert (
+        f"agentkit memory read <id> --session {session} --host '{custom_host}'"
+        in replayed
+    )
+
 
 def test_a_card_that_cannot_be_checked_is_logged(env: _Env) -> None:
     read_item(env.synced, env.local, S1, session="s1", state_dir=env.state)

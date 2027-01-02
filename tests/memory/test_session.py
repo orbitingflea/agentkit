@@ -279,7 +279,7 @@ def test_replay_session_clears_read_prunes_deleted_and_returns_live_catalog(
 
     plan = replay_session(synced, local, session="s-compact", state_dir=state)
     assert {m.id for m in plan.replayed_items} == {S1, L1}
-    assert "(session `s-compact`)" in plan.text
+    assert "--session s-compact" in plan.text
     assert f"- {S1} [2026-12-13]: Synced v2. Body 1 updated." in plan.text
     assert f"- {L1} [2026-12-13]: Local v1. Local body 1." in plan.text
     assert S2 not in plan.text
@@ -415,4 +415,12 @@ def test_format_read_cmd_and_notices_include_quoted_host_config(tmp_path: Path) 
     assert (
         f"agentkit memory read <id> --session sess-h --host '{spaced_cfg}'"
         in fresh_text
+    )
+
+    replay_plan = replay_session(
+        synced, None, session="sess-h", state_dir=state, host_config=spaced_cfg
+    )
+    assert (
+        f"agentkit memory read <id> --session sess-h --host '{spaced_cfg}'"
+        in replay_plan.text
     )

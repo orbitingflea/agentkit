@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -63,12 +63,9 @@ class ChannelSignal:
 
 
 def _iter_jsonl_since(
-    path: Path,
-    cutoff: float,
-    *,
-    raw_filter: Callable[[bytes], bool] | None = None,
+    path: Path, cutoff: float
 ) -> Iterator[tuple[float, dict[str, Any]]]:
-    for row in iter_jsonl(path, reverse=True, raw_filter=raw_filter):
+    for row in iter_jsonl(path, reverse=True):
         ts = parse_iso_epoch(row.get("ts"))
         if ts is None:
             continue
@@ -76,6 +73,26 @@ def _iter_jsonl_since(
             break
         if ts >= cutoff:
             yield ts, row
+
+
+def _logged_deliveries(
+    state_dir: Path, *, reverse: bool = True
+) -> Iterator[tuple[float, str, list[str]]]:
+    """Yield the time, session and item IDs of each delivery in the selector log."""
+    for row in iter_jsonl(
+        state_dir / _SELECTOR_LOG_FILENAME,
+        reverse=reverse,
+        raw_filter=_may_have_newly_injected,
+    ):
+        ts = parse_iso_epoch(row.get("ts"))
+        sid, raw_new = row.get("session"), row.get("newly_injected")
+        if (
+            row.get("status") == "ok"
+            and ts is not None
+            and isinstance(sid, str)
+            and isinstance(raw_new, list)
+        ):
+            yield ts, sid, [iid for iid in raw_new if isinstance(iid, str)]
 
 
 def _selector_deliveries(
@@ -91,28 +108,9 @@ def _selector_deliveries(
             remaining[key] = read_ts
     if not remaining:
         return {}
-    needed_sessions = {sid for sid, _ in remaining}
     delivered: dict[tuple[str, str], float] = {}
-    for row in iter_jsonl(
-        state_dir / _SELECTOR_LOG_FILENAME,
-        reverse=True,
-        raw_filter=_may_have_newly_injected,
-    ):
-        if row.get("status") != "ok":
-            continue
-        sid, raw_new = row.get("session"), row.get("newly_injected")
-        if (
-            not isinstance(sid, str)
-            or sid not in needed_sessions
-            or not isinstance(raw_new, list)
-        ):
-            continue
-        ts = parse_iso_epoch(row.get("ts"))
-        if ts is None:
-            continue
-        for iid in raw_new:
-            if not isinstance(iid, str):
-                continue
+    for ts, sid, item_ids in _logged_deliveries(state_dir):
+        for iid in item_ids:
             key = (sid, iid)
             min_read_ts = remaining.get(key)
             if min_read_ts is None:
@@ -169,31 +167,16 @@ def find_delivered_session_items(
         remaining.difference_update(found)
     if not remaining:
         return delivered
-    needed_sessions = {sid for sid, _ in remaining}
-    for row in iter_jsonl(
-        state_dir / _SELECTOR_LOG_FILENAME,
-        reverse=True,
-        raw_filter=_may_have_newly_injected,
-    ):
-        sid, raw_new = row.get("session"), row.get("newly_injected")
-        if (
-            row.get("status") != "ok"
-            or not isinstance(sid, str)
-            or sid not in needed_sessions
-            or not isinstance(raw_new, list)
-        ):
-            continue
-        for iid in raw_new:
-            if isinstance(iid, str) and (sid, iid) in remaining:
-                delivered.add((sid, iid))
-                remaining.discard((sid, iid))
+    for _ts, sid, item_ids in _logged_deliveries(state_dir):
+        found = remaining.intersection((sid, iid) for iid in item_ids)
+        delivered.update(found)
+        remaining.difference_update(found)
         if not remaining:
             break
     return delivered
 
 
-def _row_pool_id(row: Mapping[str, Any], pool: Pool) -> str | None:
-    iid = row.get("id")
+def _pool_id(iid: object, pool: Pool) -> str | None:
     if not isinstance(iid, str) or not iid:
         return None
     try:
@@ -225,21 +208,25 @@ def compute_channel_signals(
     min_age_s = _WINDOW_DAYS * 86400.0
     cutoff = cur_now - min_age_s
     telemetry_path = state_dir / _TELEMETRY_FILENAME
-    earliest_ts = next(
-        (
-            ts
-            for row in iter_jsonl(telemetry_path)
-            if (ts := parse_iso_epoch(row.get("ts"))) is not None
-            and _row_pool_id(row, routing.pool) is not None
-        ),
-        None,
+    # A delivery shows the full body, so it counts as a read.
+    first_read = (
+        ts
+        for row in iter_jsonl(telemetry_path)
+        if (ts := parse_iso_epoch(row.get("ts"))) is not None
+        and _pool_id(row.get("id"), routing.pool) is not None
     )
+    first_delivery = (
+        ts
+        for ts, _sid, item_ids in _logged_deliveries(state_dir, reverse=False)
+        if any(_pool_id(iid, routing.pool) is not None for iid in item_ids)
+    )
+    earliest_ts = min(next(first_read, cur_now), next(first_delivery, cur_now))
     used: set[str] = set()
     miss_by_item: Counter[str] = Counter()
     session_reads: list[tuple[str, str, float]] = []
     if target_members is None or target_members:
         for ts, row in _iter_jsonl_since(telemetry_path, cutoff):
-            iid = _row_pool_id(row, routing.pool)
+            iid = _pool_id(row.get("id"), routing.pool)
             if iid is None or (
                 target_members is not None and iid not in target_members
             ):
@@ -255,11 +242,7 @@ def compute_channel_signals(
             if _is_undelivered_read(delivered_ts, sid, iid, ts):
                 miss_by_item[iid] += 1
 
-    telemetry_span_days = (
-        int(max(0.0, (cur_now - earliest_ts) / 86400.0))
-        if earliest_ts is not None
-        else 0
-    )
+    telemetry_span_days = int((cur_now - earliest_ts) / 86400.0)
     zero_read_ready = telemetry_span_days >= _WINDOW_DAYS
 
     redisc_items: set[str] = set()
@@ -275,14 +258,11 @@ def compute_channel_signals(
                     and (target_members is None or i in target_members)
                 )
 
-    # A delivery shows the full body, so it counts as a read.
     if zero_read_ready:
-        for _ts, row in _iter_jsonl_since(
-            state_dir / _SELECTOR_LOG_FILENAME,
-            cutoff,
-            raw_filter=_may_have_newly_injected,
-        ):
-            used.update(row.get("newly_injected") or ())
+        for ts, _sid, item_ids in _logged_deliveries(state_dir):
+            if ts < cutoff - _REVERSE_CUTOFF_SLACK_S:
+                break
+            used.update(item_ids)
 
     def _is_aged_zero_read(item_id: str) -> bool:
         if not zero_read_ready or item_id in used:

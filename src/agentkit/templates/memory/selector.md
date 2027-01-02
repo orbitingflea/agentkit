@@ -89,10 +89,10 @@ New notes:
 - ${slug}: ${label}
 
 <!-- session -->
-[agentkit-memory] Relevant memory notes (session `${session}`):
+[agentkit-memory] Relevant memory notes (session `${session}`; read others via `${command}`):
 
 <!-- additional -->
-[agentkit-memory] Additional memory notes:
+[agentkit-memory] Additional memory notes (read others via `${command}`):
 
 <!-- separator -->
 ---
