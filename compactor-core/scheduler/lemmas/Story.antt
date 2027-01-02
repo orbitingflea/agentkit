@@ -112,88 +112,88 @@ take_ids_in (suc n) (_ ∷ rest) id (inr ins) =
 
 -- Priority 1: Non-deferred due patrol preempts aged buffer, oversized channels, and high-count buffer.
 pub reserved_patrol_preempts_all
-  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now : ℕ) (decision : StageDecision)
-    → StageResult channels buffer clock policy now decision
+  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now created_now : ℕ) (decision : StageDecision)
+    → StageResult channels buffer clock policy now created_now decision
     → HasPatrolReady channels clock policy now
     → ¬ ShouldDeferPatrol clock policy
     → decision ≡ NeedPatrol
-reserved_patrol_preempts_all _ _ _ _ _ NeedPatrol _ _ _ = refl
-reserved_patrol_preempts_all _ _ _ _ _ (AgedBuffer _ _) (inl no_patrol, _, _, _, _, _, _, _, _) ready _ = absurd (no_patrol ready)
-reserved_patrol_preempts_all _ _ _ _ _ (AgedBuffer _ _) (inr defer, _, _, _, _, _, _, _, _) _ no_defer = absurd (no_defer defer)
-reserved_patrol_preempts_all _ _ _ _ _ (StageOversized _ _) (inl no_patrol, _, _) ready _ = absurd (no_patrol ready)
-reserved_patrol_preempts_all _ _ _ _ _ (StageOversized _ _) (inr defer, _, _) _ no_defer = absurd (no_defer defer)
-reserved_patrol_preempts_all _ _ _ _ _ (HighBuffer _ _) (inl no_patrol, _, _, _, _, _, _, _) ready _ = absurd (no_patrol ready)
-reserved_patrol_preempts_all _ _ _ _ _ (HighBuffer _ _) (inr defer, _, _, _, _, _, _, _) _ no_defer = absurd (no_defer defer)
-reserved_patrol_preempts_all _ _ _ _ _ Idle (no_patrol, _, _, _) ready _ = absurd (no_patrol ready)
+reserved_patrol_preempts_all _ _ _ _ _ _ NeedPatrol _ _ _ = refl
+reserved_patrol_preempts_all _ _ _ _ _ _ (AgedBuffer _ _) (inl no_patrol, _, _, _, _, _, _, _, _) ready _ = absurd (no_patrol ready)
+reserved_patrol_preempts_all _ _ _ _ _ _ (AgedBuffer _ _) (inr defer, _, _, _, _, _, _, _, _) _ no_defer = absurd (no_defer defer)
+reserved_patrol_preempts_all _ _ _ _ _ _ (StageOversized _ _) (inl no_patrol, _, _) ready _ = absurd (no_patrol ready)
+reserved_patrol_preempts_all _ _ _ _ _ _ (StageOversized _ _) (inr defer, _, _) _ no_defer = absurd (no_defer defer)
+reserved_patrol_preempts_all _ _ _ _ _ _ (HighBuffer _ _) (inl no_patrol, _, _, _, _, _, _, _) ready _ = absurd (no_patrol ready)
+reserved_patrol_preempts_all _ _ _ _ _ _ (HighBuffer _ _) (inr defer, _, _, _, _, _, _, _) _ no_defer = absurd (no_defer defer)
+reserved_patrol_preempts_all _ _ _ _ _ _ Idle (no_patrol, _, _, _) ready _ = absurd (no_patrol ready)
 
 -- Priority 2: When patrol is deferred (or not due) and an eligible buffer item has reached max age,
 -- `decide_stage` must flush aged buffer (never starving L0 behind deferred patrol, oversized, or idle).
 pub aged_buffer_beats_deferred_patrol_and_oversized
-  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now : ℕ) (decision : StageDecision)
-    → StageResult channels buffer clock policy now decision
+  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now created_now : ℕ) (decision : StageDecision)
+    → StageResult channels buffer clock policy now created_now decision
     → (¬ HasPatrolReady channels clock policy now ⊎ ShouldDeferPatrol clock policy)
-    → (item : BufferItem) → In item buffer → BufferEligible item now → policy.buffer_max_age_us ≤ sat_sub now item.created_at
+    → (item : BufferItem) → In item buffer → BufferEligible item now → policy.buffer_max_age_us ≤ sat_sub created_now item.created_at
     → (batch : List Text) × (age : ℕ) × (decision ≡ AgedBuffer batch age)
-aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ NeedPatrol (inl (ready, no_defer)) (inl no_ready) _ _ _ _ =
+aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ _ NeedPatrol (inl (ready, no_defer)) (inl no_ready) _ _ _ _ =
   absurd (no_ready ready)
-aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ NeedPatrol (inl (_, no_defer)) (inr defer) _ _ _ _ =
+aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ _ NeedPatrol (inl (_, no_defer)) (inr defer) _ _ _ _ =
   absurd (no_defer defer)
-aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ NeedPatrol (inr (_, _, no_aged, _, _)) _ item inside elig aged =
+aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ _ NeedPatrol (inr (_, _, no_aged, _, _)) _ item inside elig aged =
   let lt = no_aged item inside elig in absurd omega
-aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ (AgedBuffer batch age) _ _ _ _ _ _ =
+aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ _ (AgedBuffer batch age) _ _ _ _ _ _ =
   (batch, age, refl)
-aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ (StageOversized _ _) (_, no_aged, _) _ item inside elig aged =
+aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ _ (StageOversized _ _) (_, no_aged, _) _ item inside elig aged =
   let lt = no_aged item inside elig in absurd omega
-aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ (HighBuffer _ _) (_, no_aged, _, _, _, _, _, _) _ item inside elig aged =
+aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ _ (HighBuffer _ _) (_, no_aged, _, _, _, _, _, _) _ item inside elig aged =
   let lt = no_aged item inside elig in absurd omega
-aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ Idle (_, no_aged, _, _) _ item inside elig aged =
+aged_buffer_beats_deferred_patrol_and_oversized _ _ _ _ _ _ Idle (_, no_aged, _, _) _ item inside elig aged =
   let lt = no_aged item inside elig in absurd omega
 
 -- Priority 3: When patrol is deferred (or not due) and no buffer item is aged, an eligible oversized channel
 -- preempts high-count buffer, deferred patrol, and idle.
 pub oversized_beats_high_buffer_and_deferred_patrol
-  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now : ℕ) (decision : StageDecision)
-    → StageResult channels buffer clock policy now decision
+  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now created_now : ℕ) (decision : StageDecision)
+    → StageResult channels buffer clock policy now created_now decision
     → (¬ HasPatrolReady channels clock policy now ⊎ ShouldDeferPatrol clock policy)
-    → NoAgedBuffer buffer policy now
+    → NoAgedBuffer buffer policy now created_now
     → (ch : ChannelInfo) → In ch channels → OversizedEligible ch policy.drawer_soft_max now
     → (slug : Text) × (count : ℕ) × (decision ≡ StageOversized slug count)
-oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ NeedPatrol (inl (ready, _)) (inl no_ready) _ _ _ _ =
+oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ _ NeedPatrol (inl (ready, _)) (inl no_ready) _ _ _ _ =
   absurd (no_ready ready)
-oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ NeedPatrol (inl (_, no_defer)) (inr defer) _ _ _ _ =
+oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ _ NeedPatrol (inl (_, no_defer)) (inr defer) _ _ _ _ =
   absurd (no_defer defer)
-oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ NeedPatrol (inr (_, _, _, no_over, _)) _ _ ch inside elig =
+oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ _ NeedPatrol (inr (_, _, _, no_over, _)) _ _ ch inside elig =
   absurd (no_over ch inside elig)
-oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ (AgedBuffer _ _) (_, sorted, (_, (_, from_sorted, _)), first, rest, is_cons, eq_age, ge_max, _) _ no_aged _ _ _ =
+oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ _ (AgedBuffer _ _) (_, sorted, (_, (_, from_sorted, _)), first, rest, is_cons, eq_age, ge_max, _) _ no_aged _ _ _ =
   let (in_buf, elig) = from_sorted first (subst (In first) (sym is_cons) (inl refl)) in
   let lt = no_aged first in_buf elig in
   absurd omega
-oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ (StageOversized slug count) _ _ _ _ _ _ =
+oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ _ (StageOversized slug count) _ _ _ _ _ _ =
   (slug, count, refl)
-oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ (HighBuffer _ _) (_, _, no_over, _, _, _, _, _) _ _ ch inside elig =
+oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ _ (HighBuffer _ _) (_, _, no_over, _, _, _, _, _) _ _ ch inside elig =
   absurd (no_over ch inside elig)
-oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ Idle (_, _, no_over, _) _ _ ch inside elig =
+oversized_beats_high_buffer_and_deferred_patrol _ _ _ _ _ _ Idle (_, _, no_over, _) _ _ ch inside elig =
   absurd (no_over ch inside elig)
 
 -- Priority 5: Deferred due patrol still runs as fallback when no aged buffer, oversized channel, or high-count buffer exists.
 pub deferred_patrol_falls_back_when_no_urgent_work
-  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now : ℕ) (decision : StageDecision)
-    → StageResult channels buffer clock policy now decision
+  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now created_now : ℕ) (decision : StageDecision)
+    → StageResult channels buffer clock policy now created_now decision
     → HasPatrolReady channels clock policy now
-    → NoAgedBuffer buffer policy now
+    → NoAgedBuffer buffer policy now created_now
     → PickedOversized channels policy.drawer_soft_max now None
     → NoHighBuffer buffer policy now
     → decision ≡ NeedPatrol
-deferred_patrol_falls_back_when_no_urgent_work _ _ _ _ _ NeedPatrol _ _ _ _ _ = refl
-deferred_patrol_falls_back_when_no_urgent_work _ _ _ _ _ (AgedBuffer _ _) (_, sorted, (_, (_, from_sorted, _)), first, _, is_cons, eq_age, ge_max, _) _ no_aged _ _ =
+deferred_patrol_falls_back_when_no_urgent_work _ _ _ _ _ _ NeedPatrol _ _ _ _ _ = refl
+deferred_patrol_falls_back_when_no_urgent_work _ _ _ _ _ _ (AgedBuffer _ _) (_, sorted, (_, (_, from_sorted, _)), first, _, is_cons, eq_age, ge_max, _) _ no_aged _ _ =
   let (in_buf, elig) = from_sorted first (subst (In first) (sym is_cons) (inl refl)) in
   let lt = no_aged first in_buf elig in
   absurd omega
-deferred_patrol_falls_back_when_no_urgent_work _ _ _ _ _ (StageOversized _ _) (_, _, (ch, inside, elig, _, _, _)) _ _ no_over _ =
+deferred_patrol_falls_back_when_no_urgent_work _ _ _ _ _ _ (StageOversized _ _) (_, _, (ch, inside, elig, _, _, _)) _ _ no_over _ =
   absurd (no_over ch inside elig)
-deferred_patrol_falls_back_when_no_urgent_work _ _ _ _ _ (HighBuffer _ _) (_, _, _, sorted, (_, (len_eq, _, _)), total_eq, ge_high, _) _ _ _ no_high =
+deferred_patrol_falls_back_when_no_urgent_work _ _ _ _ _ _ (HighBuffer _ _) (_, _, _, sorted, (_, (len_eq, _, _)), total_eq, ge_high, _) _ _ _ no_high =
   absurd omega
-deferred_patrol_falls_back_when_no_urgent_work _ _ _ _ _ Idle (no_patrol, _, _, _) ready _ _ _ =
+deferred_patrol_falls_back_when_no_urgent_work _ _ _ _ _ _ Idle (no_patrol, _, _, _) ready _ _ _ =
   absurd (no_patrol ready)
 
 -- An empty global channel is never patrol-eligible.
@@ -206,11 +206,11 @@ empty_global_never_patrol_eligible _ _ is_g is_0 (_, not_eg) = not_eg (is_g, is_
 
 -- Every batch produced by `AgedBuffer` or `HighBuffer` has length <= `buffer_batch_size` and contains only eligible items.
 pub aged_buffer_batch_safe
-  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now : ℕ) (batch : List Text) (age : ℕ)
-    → StageResult channels buffer clock policy now (AgedBuffer batch age)
+  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now created_now : ℕ) (batch : List Text) (age : ℕ)
+    → StageResult channels buffer clock policy now created_now (AgedBuffer batch age)
     → (length batch ≤ policy.buffer_batch_size)
       × ((id : Text) → In id batch → (item : BufferItem) × In item buffer × BufferEligible item now × (item.item_id ≡ id))
-aged_buffer_batch_safe _ _ _ policy _ batch _ (_, sorted, (_, (_, from_sorted, _)), _, _, _, _, _, batch_eq) =
+aged_buffer_batch_safe _ _ _ policy _ _ batch _ (_, sorted, (_, (_, from_sorted, _)), _, _, _, _, _, batch_eq) =
   ( subst (λ b. length b ≤ policy.buffer_batch_size) (sym batch_eq) (take_ids_len_le_max policy.buffer_batch_size sorted)
   , λ id ins.
       let (item, in_sorted, eq_id) = take_ids_in policy.buffer_batch_size sorted id (subst (In id) batch_eq ins) in
@@ -219,11 +219,11 @@ aged_buffer_batch_safe _ _ _ policy _ batch _ (_, sorted, (_, (_, from_sorted, _
   )
 
 pub high_buffer_batch_safe
-  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now : ℕ) (batch : List Text) (total : ℕ)
-    → StageResult channels buffer clock policy now (HighBuffer batch total)
+  : (channels : List ChannelInfo) (buffer : List BufferItem) (clock : ClockState) (policy : Policy) (now created_now : ℕ) (batch : List Text) (total : ℕ)
+    → StageResult channels buffer clock policy now created_now (HighBuffer batch total)
     → (length batch ≤ policy.buffer_batch_size)
       × ((id : Text) → In id batch → (item : BufferItem) × In item buffer × BufferEligible item now × (item.item_id ≡ id))
-high_buffer_batch_safe _ _ _ policy _ batch _ (_, _, _, sorted, (_, (_, from_sorted, _)), _, _, batch_eq) =
+high_buffer_batch_safe _ _ _ policy _ _ batch _ (_, _, _, sorted, (_, (_, from_sorted, _)), _, _, batch_eq) =
   ( subst (λ b. length b ≤ policy.buffer_batch_size) (sym batch_eq) (take_ids_len_le_max policy.buffer_batch_size sorted)
   , λ id ins.
       let (item, in_sorted, eq_id) = take_ids_in policy.buffer_batch_size sorted id (subst (In id) batch_eq ins) in

@@ -1,10 +1,15 @@
 from native.Bool use eqb, ltb
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, false, min, true, ℕ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≢◌, ◌⊎◌
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.std.specs.Collections.Hashed use Set, has
 from Rattle.backoff.types use ChannelProgress, ItemBackoff
 
 abbrev pub Text : Type 0
 Text = List ℕ
+
+abbrev pub has_text : Set Text → Text → Bool
+has_text set s = has set (text_eq s)
 
 abbrev pub In : {A : Type 0} → A → List A → Type 0
 In _ [] = ⊥

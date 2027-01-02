@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
 
 from agentkit.memory import AgentKitMemoryError, CompactorConfig, Pool, SeatProfile
+from agentkit.memory import _compactor_scheduler as compactor_scheduler
 from agentkit.memory._compactor_scheduler import (
     ChannelProgress,
     CompactorState,
@@ -288,3 +290,168 @@ def test_drainer_env_forwards_compactor_core_bin(
     assert _drainer_env()["AGENTKIT_COMPACTOR_CORE_BIN"] == (
         "/custom/agentkit-compactor-core"
     )
+
+
+def test_pre_1970_created_at_preserves_order_and_age() -> None:
+    # 1960-01-01 vs 1965-01-01: older pre-1970 item must flush first even when its ID sorts later.
+    ids = ("s-00000000001", "s-00000000002", "s-00000000003")
+    rt = pool_routing(channels={}, buffer_ids=ids)
+    created = {
+        "s-00000000001": 0.0,  # 1970-01-01
+        "s-00000000002": -157_766_400.0,  # 1965-01-01
+        "s-00000000003": -315_619_200.0,  # 1960-01-01
+    }
+    policy = _policy(buffer_batch_size=2, buffer_max_age_hours=24.0)
+
+    flush = select_flush_unit(rt, created, policy)
+    assert flush is not None
+    assert flush.buffer_ids == ("s-00000000003", "s-00000000002")
+
+    # Age spans across the 1970 epoch accurately: now = +3600s, created = -7200s => 3h >= 2h.
+    unit = next_unit(
+        rt,
+        CompactorState(last_patrol_at=3500.0),
+        _policy(
+            buffer_batch_size=2, buffer_max_age_hours=2.0, patrol_interval_hours=10.0
+        ),
+        now=3600.0,
+        buffer_created_at={
+            "s-00000000001": 3500.0,
+            "s-00000000002": -3600.0,
+            "s-00000000003": -7200.0,
+        },
+    )
+    assert unit is not None
+    assert unit.kind == "buffer"
+    assert unit.buffer_ids == ("s-00000000003", "s-00000000002")
+    assert "3.0h" in unit.reason
+
+
+def test_huge_finite_policy_durations_saturate_instead_of_zero() -> None:
+    now = 1_700_000_000.0
+    huge_policy = _policy(
+        buffer_max_age_hours=1e308,
+        patrol_interval_hours=1e308,
+        min_gap_minutes=1e308,
+        buffer_high=10,
+    )
+    ch = Channel("dev", Pool.SYNCED, "Dev", "matched", "2026-12-01", make_ids("s", 2))
+    rt = pool_routing(channels={"dev": ch}, buffer_ids=("s-00000000001",))
+    state = CompactorState(last_run_at=now - 3600.0, last_patrol_at=now - 3600.0)
+
+    assert is_within_min_gap(now - 3600.0, huge_policy, now)
+    assert (
+        next_unit(
+            rt,
+            state,
+            huge_policy,
+            now,
+            buffer_created_at={"s-00000000001": 0.0},
+        )
+        is None
+    )
+
+
+def test_next_unit_rejects_empty_aged_or_high_buffer_replies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rt = pool_routing(channels={}, buffer_ids=("s-00000000001",))
+    state = CompactorState()
+    policy = _policy()
+
+    for reply in ("ok\\taged_buffer\\t3600000000\\n", "ok\\thigh_buffer\\t5\\n"):
+        fake_bin = tmp_path / f"empty-{'aged' if 'aged' in reply else 'high'}"
+        fake_bin.write_text(f"#!/bin/sh\nprintf '{reply}'\n", encoding="utf-8")
+        fake_bin.chmod(0o755)
+        monkeypatch.setenv("AGENTKIT_COMPACTOR_CORE_BIN", str(fake_bin))
+        with pytest.raises(AgentKitMemoryError, match="unknown answer"):
+            next_unit(
+                rt, state, policy, 1000.0, buffer_created_at={"s-00000000001": 0.0}
+            )
+
+
+def test_stalled_core_subprocess_times_out_for_single_and_two_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(compactor_scheduler, "_CORE_TIMEOUT_SECONDS", 0.25)
+    ch = Channel("dev", Pool.SYNCED, "Dev", "matched", "2026-12-01", make_ids("s", 2))
+    rt = pool_routing(channels={"dev": ch}, buffer_ids=("s-00000000001",))
+    state = CompactorState()
+    policy = _policy()
+
+    # Single-shot stall (ignores stdin, sleeps)
+    hang_single = tmp_path / "hang-single"
+    hang_single.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+    hang_single.chmod(0o755)
+    monkeypatch.setenv("AGENTKIT_COMPACTOR_CORE_BIN", str(hang_single))
+    t0 = time.monotonic()
+    with pytest.raises(AgentKitMemoryError, match="timed out"):
+        is_within_min_gap(100.0, policy, 200.0)
+    assert time.monotonic() - t0 < 3.0
+
+    # Two-turn stall on turn 1 (waits for stdin EOF / never replies)
+    t1 = time.monotonic()
+    with pytest.raises(AgentKitMemoryError, match="timed out"):
+        next_unit(rt, state, policy, 500.0, buffer_created_at={"s-00000000001": 10.0})
+    assert time.monotonic() - t1 < 3.0
+
+    # Two-turn stall on turn 2 after requesting miss counts
+    hang_turn2 = tmp_path / "hang-turn2"
+    hang_turn2.write_text(
+        "#!/bin/sh\n"
+        'while IFS= read -r line; do [ "$line" = end ] && break; done\n'
+        "printf 'need_miss_counts\\n'\n"
+        "sleep 30\n",
+        encoding="utf-8",
+    )
+    hang_turn2.chmod(0o755)
+    monkeypatch.setenv("AGENTKIT_COMPACTOR_CORE_BIN", str(hang_turn2))
+    t2 = time.monotonic()
+    with pytest.raises(AgentKitMemoryError, match="timed out"):
+        next_unit(
+            rt,
+            state,
+            policy,
+            500.0,
+            miss_counts={"dev": 1},
+            buffer_created_at={"s-00000000001": 10.0},
+        )
+    assert time.monotonic() - t2 < 3.0
+
+    # Two-turn stall after sending reply (never closes stdout / exits)
+    hang_after_reply = tmp_path / "hang-after-reply"
+    hang_after_reply.write_text(
+        "#!/bin/sh\nprintf 'ok\\tidle\\n'\nsleep 30\n", encoding="utf-8"
+    )
+    hang_after_reply.chmod(0o755)
+    monkeypatch.setenv("AGENTKIT_COMPACTOR_CORE_BIN", str(hang_after_reply))
+    t3 = time.monotonic()
+    with pytest.raises(AgentKitMemoryError, match="timed out"):
+        next_unit(rt, state, policy, 500.0, buffer_created_at={"s-00000000001": 10.0})
+    assert time.monotonic() - t3 < 3.0
+
+
+def test_prune_large_state_completes_quickly() -> None:
+    live_ch = {
+        f"ch-{i}": Channel(
+            f"ch-{i}", Pool.SYNCED, f"Ch {i}", "matched", "2026-12-01", ()
+        )
+        for i in range(0, 2000, 2)
+    }
+    live_buf = tuple(f"s-{i:011d}" for i in range(0, 2000, 2))
+    rt = pool_routing(channels=live_ch, buffer_ids=live_buf)
+    state = CompactorState(
+        channels={f"ch-{i}": ChannelProgress(failures=1) for i in range(2000)},
+        buffer_items={f"s-{i:011d}": ItemBackoff(failures=1) for i in range(2000)},
+    )
+    t0 = time.monotonic()
+    prune_compactor_state(state, rt)
+    elapsed = time.monotonic() - t0
+    assert len(state.channels) == 1000
+    assert len(state.buffer_items) == 1000
+    assert "ch-0" in state.channels and "ch-1" not in state.channels
+    assert (
+        "s-00000000000" in state.buffer_items
+        and "s-00000000001" not in state.buffer_items
+    )
+    assert elapsed < 5.0

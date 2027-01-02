@@ -117,46 +117,46 @@ abbrev pub FlushSelection : List BufferItem → ℕ → List Text → Type 0
 FlushSelection items batch_size out =
   (sorted : List BufferItem) × BufferSorted sorted × Reorders items sorted × (out ≡ take_ids batch_size sorted)
 
-abbrev pub NoAgedBuffer : List BufferItem → Policy → ℕ → Type 0
-NoAgedBuffer buffer policy now =
-  (item : BufferItem) → In item buffer → BufferEligible item now → sat_sub now item.created_at < policy.buffer_max_age_us
+abbrev pub NoAgedBuffer : List BufferItem → Policy → ℕ → ℕ → Type 0
+NoAgedBuffer buffer policy now created_now =
+  (item : BufferItem) → In item buffer → BufferEligible item now → sat_sub created_now item.created_at < policy.buffer_max_age_us
 
 abbrev pub NoHighBuffer : List BufferItem → Policy → ℕ → Type 0
 NoHighBuffer buffer policy now = count_eligible buffer now < policy.buffer_high
 
-abbrev pub StageResult : List ChannelInfo → List BufferItem → ClockState → Policy → ℕ → StageDecision → Type 0
-StageResult channels buffer clock policy now NeedPatrol =
+abbrev pub StageResult : List ChannelInfo → List BufferItem → ClockState → Policy → ℕ → ℕ → StageDecision → Type 0
+StageResult channels buffer clock policy now created_now NeedPatrol =
   (HasPatrolReady channels clock policy now × ¬ ShouldDeferPatrol clock policy)
     ⊎ (HasPatrolReady channels clock policy now
         × ShouldDeferPatrol clock policy
-        × NoAgedBuffer buffer policy now
+        × NoAgedBuffer buffer policy now created_now
         × PickedOversized channels policy.drawer_soft_max now None
         × NoHighBuffer buffer policy now)
-StageResult channels buffer clock policy now (AgedBuffer batch oldest_age) =
+StageResult channels buffer clock policy now created_now (AgedBuffer batch oldest_age) =
   (¬ HasPatrolReady channels clock policy now ⊎ ShouldDeferPatrol clock policy)
     × (sorted : List BufferItem)
     × EligibleBufferSorted buffer now sorted
     × (first : BufferItem)
     × (rest : List BufferItem)
     × (sorted ≡ first ∷ rest)
-    × (oldest_age ≡ sat_sub now first.created_at)
+    × (oldest_age ≡ sat_sub created_now first.created_at)
     × (policy.buffer_max_age_us ≤ oldest_age)
     × (batch ≡ take_ids policy.buffer_batch_size sorted)
-StageResult channels buffer clock policy now (StageOversized slug count) =
+StageResult channels buffer clock policy now created_now (StageOversized slug count) =
   (¬ HasPatrolReady channels clock policy now ⊎ ShouldDeferPatrol clock policy)
-    × NoAgedBuffer buffer policy now
+    × NoAgedBuffer buffer policy now created_now
     × PickedOversized channels policy.drawer_soft_max now (Some (record { slug = slug; member_count = count }))
-StageResult channels buffer clock policy now (HighBuffer batch total_eligible) =
+StageResult channels buffer clock policy now created_now (HighBuffer batch total_eligible) =
   (¬ HasPatrolReady channels clock policy now ⊎ ShouldDeferPatrol clock policy)
-    × NoAgedBuffer buffer policy now
+    × NoAgedBuffer buffer policy now created_now
     × PickedOversized channels policy.drawer_soft_max now None
     × (sorted : List BufferItem)
     × EligibleBufferSorted buffer now sorted
     × (total_eligible ≡ length sorted)
     × (policy.buffer_high ≤ total_eligible)
     × (batch ≡ take_ids policy.buffer_batch_size sorted)
-StageResult channels buffer clock policy now Idle =
+StageResult channels buffer clock policy now created_now Idle =
   ¬ HasPatrolReady channels clock policy now
-    × NoAgedBuffer buffer policy now
+    × NoAgedBuffer buffer policy now created_now
     × PickedOversized channels policy.drawer_soft_max now None
     × NoHighBuffer buffer policy now

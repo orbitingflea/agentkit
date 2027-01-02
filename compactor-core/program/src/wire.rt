@@ -60,6 +60,20 @@ pub fn parse_u64(text: &str) -> Result<u64, String> {
     text.parse::<u64>().map_err(|_| format!("invalid u64: {text}"))
 }
 
+pub fn parse_i64(text: &str) -> Result<i64, String> {
+    text.parse::<i64>().map_err(|_| format!("invalid i64: {text}"))
+}
+
+const CREATED_EPOCH_BIAS_US: u64 = 1u64 << 63;
+
+pub fn bias_created_at(raw_us: i64) -> u64 {
+    (raw_us as u64) ^ CREATED_EPOCH_BIAS_US
+}
+
+pub fn bias_now(now_us: u64) -> u64 {
+    now_us.saturating_add(CREATED_EPOCH_BIAS_US)
+}
+
 pub fn parse_usize(text: &str) -> Result<usize, String> {
     text.parse::<usize>().map_err(|_| format!("invalid usize: {text}"))
 }
@@ -133,7 +147,7 @@ pub fn parse_buffer_item(fields: &[&str]) -> Result<BufferItem, String> {
     match fields {
         ["buf", item_id, created_at, pool_rank, flush_retry_after] => Ok(BufferItem {
             item_id: decode(item_id)?,
-            created_at: parse_u64(created_at)?,
+            created_at: bias_created_at(parse_i64(created_at)?),
             pool_rank: parse_u64(pool_rank)?,
             flush_retry_after: parse_u64(flush_retry_after)?,
         }),
@@ -363,5 +377,5 @@ pub fn decide_next_stage(
     policy: &Policy,
     now: u64,
 ) -> StageDecision {
-    decide_stage(channels, buffer, clock, policy, now)
+    decide_stage(channels, buffer, clock, policy, now, bias_now(now))
 }

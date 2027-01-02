@@ -6,9 +6,11 @@ import contextlib
 import json
 import math
 import os
+import selectors
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -32,8 +34,11 @@ from agentkit.memory._routing import PoolRouting
 UnitKind = Literal["patrol", "oversized", "buffer"]
 COMPACTOR_CORE_PROGRAM = "agentkit-compactor-core"
 _COMPACTOR_DIRNAME = "compactor"
+_CORE_TIMEOUT_SECONDS = 30.0
 _US = 1_000_000
 _U64_MAX = (1 << 64) - 1
+_I64_MIN = -(1 << 63)
+_I64_MAX = (1 << 63) - 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,11 +120,21 @@ def _unline(raw: bytes) -> list[str]:
 
 
 def _us(seconds: float) -> int:
-    if not math.isfinite(seconds) or seconds <= 0.0:
+    if math.isnan(seconds) or seconds <= 0.0:
         return 0
-    if seconds >= _U64_MAX / _US:
+    if math.isinf(seconds) or seconds >= _U64_MAX / _US:
         return _U64_MAX
     return min(_U64_MAX, max(1, round(seconds * _US)))
+
+
+def _signed_us(seconds: float) -> int:
+    if math.isnan(seconds):
+        return 0
+    if seconds >= _I64_MAX / _US:
+        return _I64_MAX
+    if seconds <= _I64_MIN / _US:
+        return _I64_MIN
+    return max(_I64_MIN, min(_I64_MAX, round(seconds * _US)))
 
 
 def _u(value: int) -> int:
@@ -142,6 +157,95 @@ def _nat(text: str, reply: Sequence[str]) -> int:
     return value
 
 
+def _timeout_error() -> AgentKitMemoryError:
+    return AgentKitMemoryError(
+        f"{COMPACTOR_CORE_PROGRAM} timed out after {_CORE_TIMEOUT_SECONDS:g}s"
+    )
+
+
+def _exchange_line(
+    stdin_fd: int,
+    stdout_fd: int,
+    payload: bytes,
+    read_buf: bytearray,
+    deadline: float,
+) -> tuple[bytes | None, bool]:
+    write_view = memoryview(payload)
+    written = 0
+    stdin_open = len(write_view) > 0
+    stdout_eof = False
+    with selectors.DefaultSelector() as sel:
+        if stdin_open:
+            sel.register(stdin_fd, selectors.EVENT_WRITE)
+        sel.register(stdout_fd, selectors.EVENT_READ)
+        while True:
+            nl = read_buf.find(b"\n")
+            if nl != -1 and (not stdin_open or written >= len(write_view)):
+                line = bytes(read_buf[: nl + 1])
+                del read_buf[: nl + 1]
+                return line, False
+            if stdout_eof and (not stdin_open or written >= len(write_view)):
+                if read_buf:
+                    line = bytes(read_buf)
+                    read_buf.clear()
+                    return line, True
+                return None, True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _timeout_error()
+            events = sel.select(remaining)
+            if not events:
+                raise _timeout_error()
+            for key, _ in events:
+                if key.fd == stdin_fd:
+                    try:
+                        n = os.write(stdin_fd, write_view[written:])
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        stdin_open = False
+                        sel.unregister(stdin_fd)
+                        continue
+                    written += n
+                    if written >= len(write_view):
+                        stdin_open = False
+                        sel.unregister(stdin_fd)
+                elif key.fd == stdout_fd:
+                    try:
+                        chunk = os.read(stdout_fd, 4096)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        stdout_eof = True
+                        sel.unregister(stdout_fd)
+                    else:
+                        read_buf.extend(chunk)
+
+
+def _drain_stdout(stdout_fd: int, read_buf: bytearray, deadline: float) -> bytes:
+    with selectors.DefaultSelector() as sel:
+        sel.register(stdout_fd, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise _timeout_error()
+            events = sel.select(remaining)
+            if not events:
+                raise _timeout_error()
+            try:
+                chunk = os.read(stdout_fd, 4096)
+            except BlockingIOError:
+                continue
+            except OSError:
+                break
+            if not chunk:
+                break
+            read_buf.extend(chunk)
+    return bytes(read_buf)
+
+
 def _ask(
     rows: Iterable[Sequence[_Field]],
     on_need_miss: Callable[[], Iterable[Sequence[_Field]]] | None = None,
@@ -150,8 +254,14 @@ def _ask(
     if on_need_miss is None:
         try:
             proc = subprocess.run(
-                [_core_bin()], input=payload, capture_output=True, check=False
+                [_core_bin()],
+                input=payload,
+                capture_output=True,
+                check=False,
+                timeout=_CORE_TIMEOUT_SECONDS,
             )
+        except subprocess.TimeoutExpired as exc:
+            raise _timeout_error() from exc
         except OSError as exc:
             raise AgentKitMemoryError(
                 f"could not run {COMPACTOR_CORE_PROGRAM}: {exc}"
@@ -167,6 +277,7 @@ def _ask(
         return [_unline(line) for line in raw_lines]
 
     with tempfile.TemporaryFile() as err_file:
+        deadline = time.monotonic() + _CORE_TIMEOUT_SECONDS
         try:
             pop = subprocess.Popen(
                 [_core_bin()],
@@ -180,25 +291,43 @@ def _ask(
             ) from exc
         with pop:
             assert pop.stdin and pop.stdout
+            stdin_fd = pop.stdin.fileno()
+            stdout_fd = pop.stdout.fileno()
+            os.set_blocking(stdin_fd, False)
+            os.set_blocking(stdout_fd, False)
             reply: list[str] | None = None
             trailing = b""
+            read_buf = bytearray()
             try:
-                pop.stdin.write(payload)
-                pop.stdin.flush()
-                first = pop.stdout.readline()
+                first, eof = _exchange_line(
+                    stdin_fd, stdout_fd, payload, read_buf, deadline
+                )
                 reply = _unline(first) if first else None
                 if reply == ["need_miss_counts"]:
-                    pop.stdin.write(b"".join(map(_line, on_need_miss())))
-                    pop.stdin.flush()
-                    second = pop.stdout.readline()
+                    miss_payload = b"".join(map(_line, on_need_miss()))
+                    second, eof = _exchange_line(
+                        stdin_fd, stdout_fd, miss_payload, read_buf, deadline
+                    )
                     reply = _unline(second) if second else None
-            except BrokenPipeError:
-                reply = None
-            finally:
                 with contextlib.suppress(OSError):
                     pop.stdin.close()
-            trailing = pop.stdout.read()
-            rc = pop.wait()
+                trailing = (
+                    bytes(read_buf)
+                    if eof
+                    else _drain_stdout(stdout_fd, read_buf, deadline)
+                )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise _timeout_error()
+                try:
+                    rc = pop.wait(timeout=remaining)
+                except subprocess.TimeoutExpired as exc:
+                    raise _timeout_error() from exc
+            except BaseException:
+                if pop.poll() is None:
+                    with contextlib.suppress(OSError):
+                        pop.kill()
+                raise
         err_file.seek(0)
         stderr = err_file.read()
     if rc != 0:
@@ -474,7 +603,7 @@ def _buf_rows(
         (
             "buf",
             iid,
-            _us(created_at[iid]),
+            _signed_us(created_at[iid]),
             item_sort_key(iid)[0],
             _us(b.flush_retry_after)
             if state is not None and (b := state.buffer_items.get(iid))
@@ -594,7 +723,7 @@ def next_unit(
                 f"reserved periodic patrol (checked={checked})",
                 channel=slug,
             )
-        case ["ok", "aged_buffer", age_us, *ids]:
+        case ["ok", "aged_buffer", age_us, *ids] if ids:
             age_h = _nat(age_us, reply) / (_US * 3600.0)
             return CompactorUnit(
                 "buffer",
@@ -609,7 +738,7 @@ def next_unit(
                 reason=f"oversized channel ({_nat(count, reply)} > {policy.drawer_soft_max})",
                 channel=slug,
             )
-        case ["ok", "high_buffer", total, *ids]:
+        case ["ok", "high_buffer", total, *ids] if ids:
             return CompactorUnit(
                 "buffer",
                 routing.pool,

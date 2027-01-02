@@ -10,6 +10,8 @@
 #![targets("x86_64-linux")]
 #![total]
 
+use std::collections::HashSet;
+
 pub const FAILURE_DELAY_0_US: u64 = 600_000_000;
 pub const FAILURE_DELAY_1_US: u64 = 1_800_000_000;
 pub const FAILURE_DELAY_2_US: u64 = 3_600_000_000;
@@ -169,23 +171,23 @@ pub fn record_buffer_failure(backoff: ItemBackoff, now: u64) -> ItemBackoff
     }
 }
 
-pub fn contains_text(haystack: &Vec<String>, needle: &String) -> bool
-    ensures { (result ≡ true) ↔ specs.In needle.now haystack.now }
+fn build_live_set(live: &Vec<String>) -> HashSet<String>
+    ensures { (s : specs.Text) → (specs.has_text result s ≡ true) ↔ specs.In s live.now }
 {
-    for item in haystack {
-        if *item == *needle {
-            return true;
-        }
+    let mut set = HashSet::with_capacity(live.len());
+    for item in live {
+        set.insert(item.clone());
     }
-    false
+    set
 }
 
 pub fn prune_channels(entries: &Vec<ChannelProgress>, live_slugs: &Vec<String>) -> Vec<ChannelProgress>
     ensures { specs.PrunedChannels entries.now live_slugs.now result }
 {
+    let live_set = build_live_set(live_slugs);
     let mut kept = Vec::new();
     for entry in entries {
-        if contains_text(live_slugs, &entry.slug) {
+        if live_set.contains(&entry.slug) {
             kept.push(entry.clone());
         }
     }
@@ -195,9 +197,10 @@ pub fn prune_channels(entries: &Vec<ChannelProgress>, live_slugs: &Vec<String>) 
 pub fn prune_buffer(entries: &Vec<ItemBackoff>, live_ids: &Vec<String>) -> Vec<ItemBackoff>
     ensures { specs.PrunedBuffer entries.now live_ids.now result }
 {
+    let live_set = build_live_set(live_ids);
     let mut kept = Vec::new();
     for entry in entries {
-        if contains_text(live_ids, &entry.item_id) {
+        if live_set.contains(&entry.item_id) {
             kept.push(entry.clone());
         }
     }
