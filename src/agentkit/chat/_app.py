@@ -162,6 +162,7 @@ def open_t3_stack(
                 system_prompt=system_prompt,
                 max_open_threads=max_open_threads,
                 externals=externals,
+                recover=False,
             )
         )
         stack.enter_context(
@@ -175,6 +176,7 @@ def open_t3_stack(
         stack.enter_context(T3FailureWatcher(router, runtime))
         if voice_prompt:
             stack.enter_context(T3Voice(router, runtime, prompt=voice_prompt))
+        router.start_recovery()
         yield T3Stack(core=core, router=router)
 
 

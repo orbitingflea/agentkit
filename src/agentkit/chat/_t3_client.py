@@ -131,6 +131,10 @@ class T3Client:
             raise ValueError("token must not contain control characters")
         self._token = cleaned_token
 
+    @property
+    def timeout(self) -> float:
+        return self._timeout
+
     def with_retries(self, attempt: Callable[[float], _R]) -> _R:
         """Run `attempt(deadline)` retrying transient transport errors until timeout."""
         # One deadline covers every attempt, so `timeout` caps the whole call.

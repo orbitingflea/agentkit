@@ -93,7 +93,9 @@ class FakeT3:
         self.shell: tuple[ServerConnection, str] | None = None
         self.shell_payloads: list[dict[str, Any]] = []
         self.has_calls = False
+        self.send_call_ready = True
         self.calls: dict[str, tuple[ServerConnection, str]] = {}
+        self.on_dispatch: Callable[[dict[str, Any]], None] | None = None
         self.acks = 0
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
@@ -332,13 +334,20 @@ class FakeT3:
                     with self.cond:
                         self.calls[msg["payload"]["threadId"]] = (ws, msg["id"])
                         self.cond.notify_all()
-                    self.call_send(msg["payload"]["threadId"], {"type": "ready"})
+                    if self.send_call_ready:
+                        self.call_send(msg["payload"]["threadId"], {"type": "ready"})
                     continue
                 if self.hang:
                     continue
                 ws.send(json.dumps({"_tag": "Ping"}))
                 pong = json.loads(ws.recv())
                 exit_ = self._exit_for(msg["tag"], msg["payload"])
+                if (
+                    msg["tag"] == DISPATCH_TAG
+                    and msg["payload"].get("type") == "message.dispatch"
+                    and (on_dispatch := self.on_dispatch) is not None
+                ):
+                    on_dispatch(msg["payload"])
                 with self.lock:
                     self.pongs.append(pong)
                     queued = self.actions.get(msg["tag"])

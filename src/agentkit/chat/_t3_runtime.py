@@ -6,7 +6,7 @@ import logging
 import threading
 import unicodedata
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from agentkit.chat._attachments import Attachment
@@ -49,6 +49,13 @@ def _voice_context(part: VoicePart | None, earlier: Sequence[str]) -> dict[str, 
         "payload": payload,
     }
     return {"version": 1, "records": [record]}
+
+
+def _has_message_id(messages: list[Any], message_id: str) -> bool:
+    return any(
+        isinstance(message, dict) and message.get("id") == message_id
+        for message in messages
+    )
 
 
 def _has_any(messages: list[Any], prompts: Sequence[str]) -> bool:
@@ -225,60 +232,93 @@ class T3Runtime:
         files: Sequence[Attachment] = (),
         voice_part: VoicePart | None = None,
     ) -> None:
-        with self._lock:
-            pending = self._pending_prompts.get(session_id, "")
-            sent = self._sent_prompts.get(session_id, "")
-            voice = self._voice
-        chat_thread_id = voice.join(session_id) if voice is not None else None
-        # Without a voice call the agent answers with `post`, which has its own prompt.
-        first, later = self._system_prompt or pending, self._reply_hint
-        known = (self._system_prompt, sent, later)
-        if voice is not None and chat_thread_id is not None:
-            first = later = voice.prompt
-            known = (later,)
         # Retries reuse both ids so T3 replays the first receipt instead of
         # delivering the message twice.
         command_id = str(uuid.uuid4())
         message_id = str(uuid.uuid4())
+        with self._lock:
+            pending = self._pending_prompts.get(session_id, "")
+            sent = self._sent_prompts.get(session_id, "")
+            voice = self._voice
+        initial_target = voice.target(session_id) if voice is not None else None
         attachments = [self._client.upload(file) for file in files]
-        context: dict[str, Any] | None = None
-        if chat_thread_id is not None:
-            context = _voice_context(
-                voice_part, self._earlier_parts(session_id, voice_part)
-            )
+        chat_thread_id = (
+            voice.join(session_id, initial_target)
+            if voice is not None and initial_target is not None
+            else None
+        )
+        # Without a voice call the agent answers with `post`, which has its own prompt.
+        plain_first, plain_later = self._system_prompt or pending, self._reply_hint
+        plain_known = (self._system_prompt, sent, plain_later)
+        earlier_parts = self._earlier_parts(session_id, voice_part)
+        dispatched_command: dict[str, Any] | None = None
+        dispatched_system_prompt = ""
+        used_voice = False
+        finish_voice: Callable[[bool], None] | None = None
+        accepted = False
 
         def attempt(deadline: float) -> None:
+            nonlocal dispatched_command, dispatched_system_prompt, used_voice
+            nonlocal finish_voice, accepted
             with self._client.connect(deadline) as ws:
                 _, messages = live_thread(ws, session_id, deadline)
-                # An empty T3 history means the agent has not seen the system
-                # prompt yet; explicit runtime prompt overrides Core's default.
-                prompt = "" if messages else first
-                sent_system_prompt = (
-                    prompt if chat_thread_id is None and "--after" in prompt else ""
+                if (
+                    dispatched_command is not None
+                    and used_voice
+                    and not _has_message_id(messages, message_id)
+                    and (
+                        voice is None
+                        or chat_thread_id is None
+                        or not voice.is_active(session_id, chat_thread_id)
+                    )
+                ):
+                    if finish_voice is not None:
+                        finish_voice(False)
+                        finish_voice = None
+                    dispatched_command = None
+                if dispatched_command is None:
+                    finish_voice = (
+                        voice.begin_dispatch(session_id, chat_thread_id)
+                        if voice is not None and chat_thread_id is not None
+                        else None
+                    )
+                    used_voice = finish_voice is not None
+                    first, later, known = (
+                        (voice.prompt, voice.prompt, (voice.prompt,))
+                        if used_voice and voice is not None
+                        else (plain_first, plain_later, plain_known)
+                    )
+                    # An empty T3 history means the agent has not seen the system
+                    # prompt yet; explicit runtime prompt overrides Core's default.
+                    prompt = "" if messages else first
+                    dispatched_system_prompt = (
+                        prompt if not used_voice and "--after" in prompt else ""
+                    )
+                    if messages and later and not _has_any(messages, known):
+                        prompt = later
+                    text = f"{prompt}\n\n{input_text}" if prompt else input_text
+                    command: dict[str, Any] = {
+                        "type": "message.dispatch",
+                        "commandId": command_id,
+                        "threadId": session_id,
+                        "messageId": message_id,
+                        "text": text,
+                        "attachments": attachments,
+                        "dispatchMode": {"type": "start_immediately"},
+                        "deliveryIntent": "auto",
+                        "createdBy": "user",
+                        "creationSource": "web",
+                    }
+                    if used_voice:
+                        command["context"] = _voice_context(voice_part, earlier_parts)
+                    dispatched_command = command
+                result = rpc(
+                    ws, "orchestration.dispatchCommand", dispatched_command, deadline
                 )
-                if messages and later and not _has_any(messages, known):
-                    prompt = later
-                text = f"{prompt}\n\n{input_text}" if prompt else input_text
-                command: dict[str, Any] = {
-                    "type": "message.dispatch",
-                    "commandId": command_id,
-                    "threadId": session_id,
-                    "messageId": message_id,
-                    "text": text,
-                    "attachments": attachments,
-                    "dispatchMode": {"type": "start_immediately"},
-                    "deliveryIntent": "auto",
-                    "createdBy": "user",
-                    "creationSource": "web",
-                }
-                if context is not None:
-                    command["context"] = context
-                result = rpc(ws, "orchestration.dispatchCommand", command, deadline)
-                if voice is not None and chat_thread_id is not None:
-                    voice.speak_in(session_id, chat_thread_id)
-                if sent_system_prompt:
+                accepted = True
+                if dispatched_system_prompt:
                     with self._lock:
-                        self._sent_prompts[session_id] = sent_system_prompt
+                        self._sent_prompts[session_id] = dispatched_system_prompt
                 if isinstance(result, dict) and is_int_seq(
                     seq := result.get("sequence")
                 ):
@@ -292,8 +332,11 @@ class T3Runtime:
                 self._sent_prompts.pop(session_id, None)
                 self._pending_dispatches.pop(session_id, None)
             raise
+        finally:
+            if finish_voice is not None:
+                finish_voice(accepted)
         self._drop_pending(session_id)
-        if context is not None and voice_part is not None:
+        if used_voice and voice_part is not None:
             self._note_part(session_id, voice_part, message_id)
 
     def attach_voice(self, voice: T3Voice) -> None:
