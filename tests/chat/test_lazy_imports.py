@@ -38,6 +38,7 @@ _FORBIDDEN_CHAT_CLI_MODULES = (
     "agentkit.chat._session",
     "agentkit.chat._store",
     "agentkit.chat._store_cache",
+    "agentkit.chat._store_meta",
     "agentkit.chat._subprocess",
     "agentkit.chat.testing",
     "asyncio",

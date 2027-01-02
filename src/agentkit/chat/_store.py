@@ -22,13 +22,8 @@ from agentkit.chat._attachments import (
     staged_attachments,
 )
 from agentkit.chat._fsio import atomic_write_text, fsync_dir
-from agentkit.chat._store_cache import (
-    CachedLog,
-    LogCache,
-    MetaCache,
-    StatSig,
-    stat_sig,
-)
+from agentkit.chat._store_cache import CachedLog, LogCache, StatSig, stat_sig
+from agentkit.chat._store_meta import MetaCache
 from agentkit.chat._types import (
     LogEntry,
     Message,
@@ -79,7 +74,7 @@ class ThreadStore:
         self._root = Path(data_dir)
         self._meta_lock = threading.Lock()
         self._cache_lock = threading.RLock()
-        self._meta_cache = MetaCache(_read_thread_with_sig)
+        self._meta_cache = MetaCache(_read_thread_with_sig, self._root)
         self._log_cache = LogCache()
 
     def locked(self) -> AbstractContextManager[bool]:
@@ -286,13 +281,13 @@ class ThreadStore:
         with self._cache_lock:
             if not self._meta_cache.has_exact(p, tid, d):
                 return None
-            return self._meta_cache.load(p, tid, Path(d, f"{tid}.json"))
+            return self._meta_cache.load(p, tid, f"{d}/{tid}.json")
 
     def find_by_id(self, tid: str) -> list[tuple[str, Thread]]:
-        if not is_valid_segment(tid) or tid[0] == "." or not self._root.is_dir():
+        if not is_valid_segment(tid) or tid[0] == ".":
             return []
-        projects = sorted(filter(is_valid_segment, os.listdir(self._root)))
-        return [(p, t) for p in projects if (t := self.load_exact(p, tid))]
+        with self._cache_lock:
+            return self._meta_cache.find_by_id(tid)
 
     def append_message(
         self,
