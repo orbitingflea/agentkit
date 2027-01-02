@@ -503,15 +503,30 @@ def _scan_pool_safe(
     if not directory.is_dir():
         return {}, []
     from agentkit.memory._ids import item_sort_key
+    from agentkit.memory._store import load_item
+
+    with os.scandir(directory) as entries:
+        md_entries = [
+            (entry.name[:-3], entry.name, entry.path)
+            for entry in entries
+            if entry.name.endswith(".md") and entry.name != ".md"
+        ]
+    md_entries.sort(key=lambda triple: item_sort_key(triple[0]))
 
     valid: dict[str, CatalogEntry] = {}
     warnings: list[str] = []
-    md_paths = sorted(
-        (p for p in directory.iterdir() if p.suffix == ".md"),
-        key=lambda p: item_sort_key(p.stem),
-    )
-    for path in md_paths:
-        entry = _load_entry(path, pool, warnings)
-        if entry is not None:
-            valid[entry.id] = entry
+    for stem, name, raw_path in md_entries:
+        try:
+            item = load_item(Path(raw_path), pool=pool, expected_id=stem)
+        except ValidationError as exc:
+            warnings.append(f"{pool.value}/{name}: {exc}")
+            continue
+        valid[item.id] = CatalogEntry(
+            id=item.id,
+            pool=pool,
+            keywords=item.keywords,
+            summary=item.summary,
+            as_of=item.as_of,
+            revision=item.revision,
+        )
     return valid, warnings
