@@ -13,6 +13,7 @@ from agentkit.agent._view_archive_config import UUID_RE, canonical_provider
 
 _SCAN_CHUNK_BYTES = 1 << 20
 _BACKWARD_INITIAL_BYTES = 4096
+_MAX_PREFILTER_NEEDLES = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,29 +115,24 @@ def _record_other_owner(
 
 def _line_bounds(data: bytes, pos: int) -> tuple[int, int]:
     nl = data.rfind(b"\n", 0, pos)
-    cr = data.rfind(b"\r", 0, pos)
-    start = max(nl, cr) + 1
+    cr = data.rfind(b"\r", nl + 1, pos)
+    start = (cr if cr != -1 else nl) + 1
     end_nl = data.find(b"\n", pos)
-    end_cr = data.find(b"\r", pos)
-    if end_nl == -1:
-        end = len(data) if end_cr == -1 else end_cr
-    elif end_cr == -1:
-        end = end_nl
-    else:
-        end = min(end_nl, end_cr)
-    return start, end
+    end_limit = len(data) if end_nl == -1 else end_nl
+    end_cr = data.find(b"\r", pos, end_limit)
+    return start, end_limit if end_cr == -1 else end_cr
 
 
 def _split_complete_lines(buf: bytes) -> tuple[bytes, bytes]:
     nl = buf.rfind(b"\n")
-    cr = buf.rfind(b"\r")
-    last_br = max(nl, cr)
+    cr = buf.rfind(b"\r", nl + 1)
+    last_br = cr if cr != -1 else nl
     if last_br == -1:
         return b"", buf
     if last_br == len(buf) - 1 and buf[last_br] == 13:
         prev_nl = buf.rfind(b"\n", 0, last_br)
-        prev_cr = buf.rfind(b"\r", 0, last_br)
-        last_br = max(prev_nl, prev_cr)
+        prev_cr = buf.rfind(b"\r", prev_nl + 1, last_br)
+        last_br = prev_cr if prev_cr != -1 else prev_nl
         if last_br == -1:
             return b"", buf
     scan_end = last_br + 1
@@ -182,11 +178,11 @@ def _find_first_t3_owner(
             break
         if raw_start > 0:
             nl = buf.find(b"\n")
-            cr = buf.find(b"\r")
+            cr = buf.find(b"\r", 0, len(buf) if nl == -1 else nl)
             if nl == -1 and cr == -1:
                 chunk_size *= 4
                 continue
-            cut = nl if cr == -1 else (cr if nl == -1 else min(nl, cr))
+            cut = cr if cr != -1 else nl
             if buf[cut] == 13 and cut + 1 < len(buf) and buf[cut + 1] == 10:
                 cut += 2
             else:
@@ -253,7 +249,10 @@ def _build_prefilter_needles(
         else:
             if encoded_needle.lower() not in ci_dedup:
                 exact.append(encoded_needle)
-    return tuple(dict.fromkeys(exact)), ci_dedup
+    exact_dedup = tuple(dict.fromkeys(exact))
+    if len(exact_dedup) + len(ci_dedup) > _MAX_PREFILTER_NEEDLES:
+        return None
+    return exact_dedup, ci_dedup
 
 
 def _collect_hits(

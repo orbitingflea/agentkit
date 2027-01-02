@@ -208,3 +208,19 @@ def test_pread_fallback_preserves_forward_scan(
     (alias,) = matches.rows(T3_CHILD, "t3")
     assert matches.other_owners == {alias}
     assert [row.rel for row in matches.rows(PACK_NATIVE, None)] == ["after_alias"]
+
+
+def test_many_session_ids_fallback_keeps_exact_matches(tmp_path: Path) -> None:
+    index = tmp_path / "index.tsv"
+    uuids = tuple(f"aaaa1111-1111-4111-8111-11111111{i:04x}" for i in range(20))
+    index.write_text(
+        "".join(
+            f"k{i}\tclaude\t{uid.upper()}\th\tdone\trel-{i}\n"
+            for i, uid in enumerate(uuids)
+        ),
+        encoding="utf-8",
+    )
+    matches = read_index(index, uuids)
+    assert [matches.rows(uid, None)[0].rel for uid in uuids] == [
+        f"rel-{i}" for i in range(20)
+    ]
