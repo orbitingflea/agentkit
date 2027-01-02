@@ -1,0 +1,36 @@
+-- Cross-crate bridge connecting `backoff` state transitions to `scheduler` eligibility predicates.
+from RattleGenerated.Prelude use Bool, Option, ℕ
+from Rattle.backoff.specs.Base use Text, after_buffer_failure, after_channel_completed, after_channel_failure
+from Rattle.backoff.types use ChannelProgress, ItemBackoff
+from Rattle.scheduler.types use BufferItem, ChannelInfo
+
+abbrev pub with_channel_progress : ChannelInfo → ChannelProgress → ChannelInfo
+with_channel_progress ch prog = record {
+  slug = ch.slug;
+  checked = ch.checked;
+  member_count = ch.member_count;
+  is_global = ch.is_global;
+  retry_after = prog.retry_after;
+  no_progress_until = prog.no_progress_until;
+}
+
+abbrev pub with_buffer_backoff : BufferItem → ItemBackoff → BufferItem
+with_buffer_backoff item backoff = record {
+  item_id = item.item_id;
+  created_at = item.created_at;
+  pool_rank = item.pool_rank;
+  flush_retry_after = backoff.flush_retry_after;
+}
+
+abbrev pub channel_after_failure : ChannelInfo → ChannelProgress → ℕ → Option Text → ChannelInfo
+channel_after_failure ch prog now cursor =
+  with_channel_progress ch (after_channel_failure prog now cursor)
+
+abbrev pub channel_after_completed
+  : ChannelInfo → ChannelProgress → Bool → ℕ → ℕ → ℕ → ℕ → Bool → ChannelInfo
+channel_after_completed ch prog is_global count soft_min soft_max now was_oversized =
+  with_channel_progress ch (after_channel_completed prog is_global count soft_min soft_max now was_oversized)
+
+abbrev pub buffer_after_failure : BufferItem → ItemBackoff → ℕ → BufferItem
+buffer_after_failure item backoff now =
+  with_buffer_backoff item (after_buffer_failure backoff now)

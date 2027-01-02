@@ -1,0 +1,488 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, length, refl, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.backoff.specs.Base use In
+from Rattle.backoff.specs.Lemmas.Story use in-pushed, pushed-in
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from Rattle.core.specs.Lemmas.Traits.Cmp use
+    at_most_itself, at_most_unless_less, less_then_at_most
+from Rattle.core.specs.Traits.Cmp use IsAtMost, Less
+from Rattle.scheduler.crate.needs use
+    decide_stage-returns-goal, decide_stage-returns-in-Some-goal,
+    decide_stage-returns-then-has_patrol-goal, decide_stage-returns-then-len-buffer_high-goal,
+    eligible_buffer_sorted-returns-goal, eligible_patrol_channels-loop-ch-preserved-goal,
+    filter_eligible_buffer-loop-item-preserved-goal, pick_oversized_channel-loop-ch-preserved-2-goal,
+    pick_patrol_channel-loop-cand-preserved-goal, select_flush_batch-returns-goal,
+    sort_buffer_items-returns-clause-sorted-goal
+from Rattle.scheduler.specs use
+    BufferEligible, BufferSorted, EligibleBufferSorted, HasPatrolReady, NoAgedBuffer, NoHighBuffer,
+    OversizedEligible, PatrolEligible, PickedOversized, ShouldDeferPatrol,
+    buffer_cmp, count_eligible, oversized_cmp, patrol_cmp, sat_sub
+from Rattle.scheduler.specs.Lemmas.Story use
+    buffer_total, oversized_total, patrol_total, perm-in-fwd, perm-length, perm-sym,
+    sorted-head-created-le
+from Rattle.scheduler.types use BufferItem, ChannelInfo, ClockState, OversizedPick, PatrolCandidate, Policy
+from native.List use length-append as lengths
+from std.List use Permᴰ, append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (with_lists, append-nil, append_assoc)
+
+-- ---- eligible_patrol_channels ----
+
+pub eligible_patrol_channels-loop-ch-preserved {𝓁} : eligible_patrol_channels-loop-ch-preserved-goal {𝓁}
+eligible_patrol_channels-loop-ch-preserved known =
+  let ch = known.in-Some.field-0.now in
+  let front : known.loop-ch.ch-iterator ≡ ch ∷ known.borrow-next.new
+    = grind only (known.next.ensures.value, known.in-Some.is) in
+  let (inv-iter, inv-kept, inv-all) = known.loop-ch.invariant in
+  let ch-in : In ch known.args.channels.now
+    = inv-iter ch (subst (In ch) (sym front) (inl refl)) in
+  elim known.if-channel_patrol_eligible.branch [
+    | inl way ↦
+      let elig-ch = (known.channel_patrol_eligible.ensures.value).0 way.if-channel_patrol_eligible.is in
+      let pushed : known.loop-ch.kept ++ [ ch ] ≡ known.if-channel_patrol_eligible.kept
+        = grind only (way.kept-is, way.push.ensures.value, way.clone.ensures.value) in
+      ( λ c ins. inv-iter c (subst (In c) (sym front) (inr ins))
+      , λ c ins. elim (in-pushed known.loop-ch.kept ch c (subst (In c) (sym pushed) ins)) [
+          | inl old ↦ inv-kept c old
+          | inr eq ↦ (subst (λ x. In x known.args.channels.now) (sym eq) ch-in, subst (λ x. PatrolEligible x known.args.now) (sym eq) elig-ch)
+        ]
+      , λ c ins elig. elim (inv-all c ins elig) [
+          | inl old ↦ inl (subst (In c) pushed (pushed-in known.loop-ch.kept ch c (inl old)))
+          | inr rem ↦ elim (subst (In c) front rem) [
+              | inl eq ↦ inl (subst (In c) pushed (pushed-in known.loop-ch.kept ch c (inr eq)))
+              | inr rest ↦ inr rest
+            ]
+        ]
+      )
+    | inr way ↦
+      ( λ c ins. inv-iter c (subst (In c) (sym front) (inr ins))
+      , λ c ins. inv-kept c (subst (In c) way.kept-is ins)
+      , λ c ins elig. elim (inv-all c ins elig) [
+          | inl old ↦ inl (subst (In c) (sym way.kept-is) old)
+          | inr rem ↦ elim (subst (In c) front rem) [
+              | inl eq ↦
+                let ch-elig = subst (λ x. PatrolEligible x known.args.now) eq elig in
+                let is-true = (known.channel_patrol_eligible.ensures.value).1 ch-elig in
+                absurd (grind only (is-true, way.if-channel_patrol_eligible.is))
+              | inr rest ↦ inr rest
+            ]
+        ]
+      )
+  ]
+
+-- ---- pick_patrol_channel ----
+
+abbrev patrol-best-inv : List PatrolCandidate → List PatrolCandidate → Option PatrolCandidate → Type 0
+patrol-best-inv candidates rem best =
+  elim best [
+    | None ↦ (c : PatrolCandidate) → In c candidates → In c rem
+    | Some b ↦
+      In b candidates
+        × ((other : PatrolCandidate) → In other candidates → IsAtMost patrol_cmp b other ⊎ In other rem)
+  ]
+
+pub pick_patrol_channel-loop-cand-preserved {𝓁} : pick_patrol_channel-loop-cand-preserved-goal {𝓁}
+pick_patrol_channel-loop-cand-preserved known =
+  let cand = known.in-Some.field-0.now in
+  let front : known.loop-cand.cand-iterator ≡ cand ∷ known.borrow-next.new
+    = grind only (known.next.ensures.value, known.in-Some.is) in
+  let (inv-iter, inv-best) = known.loop-cand.invariant in
+  let cand-in : In cand known.args.candidates.now
+    = inv-iter cand (subst (In cand) (sym front) (inl refl)) in
+  ( λ c ins. inv-iter c (subst (In c) (sym front) (inr ins))
+  , elim known.match-best.branch [
+      | inl mway ↦
+        let none-inv : (c : PatrolCandidate) → In c known.args.candidates.now → In c known.loop-cand.cand-iterator
+          = subst (patrol-best-inv known.args.candidates.now known.loop-cand.cand-iterator) mway.in-None.is inv-best in
+        elim known.if-take.branch [
+          | inl tway ↦
+            let new-is : known.if-take.best ≡ Some cand
+              = grind only (tway.best-is, tway.clone.ensures.value) in
+            let body : patrol-best-inv known.args.candidates.now known.borrow-next.new (Some cand) =
+              ( cand-in
+              , λ other ins. elim (subst (In other) front (none-inv other ins)) [
+                  | inl eq ↦ inl (subst (IsAtMost patrol_cmp cand) (sym eq) (at_most_itself patrol_total cand))
+                  | inr rest ↦ inr rest
+                ]
+              ) in
+            subst (patrol-best-inv known.args.candidates.now known.borrow-next.new) (sym new-is) body
+          | inr tway ↦ absurd (grind only (mway.take-is, tway.if-take.is))
+        ]
+      | inr mway ↦
+        let current = mway.in-Some-best.field-0 in
+        let (cur-in, cur-best)
+          : In current known.args.candidates.now
+            × ((other : PatrolCandidate) → In other known.args.candidates.now → IsAtMost patrol_cmp current other ⊎ In other known.loop-cand.cand-iterator)
+          = subst (patrol-best-inv known.args.candidates.now known.loop-cand.cand-iterator) mway.in-Some-best.is inv-best in
+        elim known.if-take.branch [
+          | inl tway ↦
+            let cmp-lt : patrol_cmp cand current ≡ Less
+              = grind only (mway.compare_patrol.ensures.value, mway.eq-take.ensures.value, mway.take-is, tway.if-take.is) in
+            let new-is : known.if-take.best ≡ Some cand
+              = grind only (tway.best-is, tway.clone.ensures.value) in
+            let body : patrol-best-inv known.args.candidates.now known.borrow-next.new (Some cand) =
+              ( cand-in
+              , λ other ins. elim (cur-best other ins) [
+                  | inl le-cur ↦
+                    let lt-other = less_then_at_most patrol_total cand current other cmp-lt le-cur in
+                    inl (λ gt. grind only (lt-other, gt))
+                  | inr rem ↦ elim (subst (In other) front rem) [
+                      | inl eq ↦ inl (subst (IsAtMost patrol_cmp cand) (sym eq) (at_most_itself patrol_total cand))
+                      | inr rest ↦ inr rest
+                    ]
+                ]
+              ) in
+            subst (patrol-best-inv known.args.candidates.now known.borrow-next.new) (sym new-is) body
+          | inr tway ↦
+            let not-lt : ¬ (patrol_cmp cand current ≡ Less)
+              = λ is-lt. absurd (grind only (is-lt, mway.compare_patrol.ensures.value, mway.eq-take.ensures.value, mway.take-is, tway.if-take.is)) in
+            let cur-le-cand : IsAtMost patrol_cmp current cand
+              = at_most_unless_less patrol_total current cand not-lt in
+            let new-is : known.if-take.best ≡ Some current
+              = tway.best-is ∙ mway.in-Some-best.is in
+            let body : patrol-best-inv known.args.candidates.now known.borrow-next.new (Some current) =
+              ( cur-in
+              , λ other ins. elim (cur-best other ins) [
+                  | inl le-cur ↦ inl le-cur
+                  | inr rem ↦ elim (subst (In other) front rem) [
+                      | inl eq ↦ inl (subst (IsAtMost patrol_cmp current) (sym eq) cur-le-cand)
+                      | inr rest ↦ inr rest
+                    ]
+                ]
+              ) in
+            subst (patrol-best-inv known.args.candidates.now known.borrow-next.new) (sym new-is) body
+        ]
+    ]
+  )
+
+-- ---- pick_oversized_channel ----
+
+abbrev oversized-best-inv : List ChannelInfo → ℕ → ℕ → List ChannelInfo → Option ChannelInfo → Type 0
+oversized-best-inv channels soft_max now rem best =
+  elim best [
+    | None ↦ (c : ChannelInfo) → In c channels → OversizedEligible c soft_max now → In c rem
+    | Some b ↦
+      In b channels
+        × OversizedEligible b soft_max now
+        × ((other : ChannelInfo) → In other channels → OversizedEligible other soft_max now → IsAtMost oversized_cmp b other ⊎ In other rem)
+  ]
+
+pub pick_oversized_channel-loop-ch-preserved-2 {𝓁} : pick_oversized_channel-loop-ch-preserved-2-goal {𝓁}
+pick_oversized_channel-loop-ch-preserved-2 known =
+  let ch = known.in-Some.field-0.now in
+  let front : known.loop-ch.ch-iterator ≡ ch ∷ known.borrow-next.new
+    = grind only (known.next.ensures.value, known.in-Some.is) in
+  let (inv-iter, inv-best) = known.loop-ch.invariant in
+  let ch-in : In ch known.args.channels.now
+    = inv-iter ch (subst (In ch) (sym front) (inl refl)) in
+  let ch-elig : OversizedEligible ch known.args.drawer_soft_max known.args.now
+    = (known.channel_oversized_eligible.ensures.value).0 known.if-not-channel_oversized_eligible.is in
+  ( λ c ins. inv-iter c (subst (In c) (sym front) (inr ins))
+  , elim known.match-best.branch [
+      | inl mway ↦
+        let none-inv : (c : ChannelInfo) → In c known.args.channels.now → OversizedEligible c known.args.drawer_soft_max known.args.now → In c known.loop-ch.ch-iterator
+          = subst (oversized-best-inv known.args.channels.now known.args.drawer_soft_max known.args.now known.loop-ch.ch-iterator) mway.in-None.is inv-best in
+        elim known.if-take.branch [
+          | inl tway ↦
+            let new-is : known.if-take.best ≡ Some ch
+              = grind only (tway.best-is, tway.clone.ensures.value) in
+            let body : oversized-best-inv known.args.channels.now known.args.drawer_soft_max known.args.now known.borrow-next.new (Some ch) =
+              ( ch-in
+              , ch-elig
+              , λ other ins elig. elim (subst (In other) front (none-inv other ins elig)) [
+                  | inl eq ↦ inl (subst (IsAtMost oversized_cmp ch) (sym eq) (at_most_itself oversized_total ch))
+                  | inr rest ↦ inr rest
+                ]
+              ) in
+            subst (oversized-best-inv known.args.channels.now known.args.drawer_soft_max known.args.now known.borrow-next.new) (sym new-is) body
+          | inr tway ↦ absurd (grind only (mway.take-is, tway.if-take.is))
+        ]
+      | inr mway ↦
+        let current = mway.in-Some-best.field-0 in
+        let (cur-in, cur-elig, cur-best)
+          : In current known.args.channels.now
+            × OversizedEligible current known.args.drawer_soft_max known.args.now
+            × ((other : ChannelInfo) → In other known.args.channels.now → OversizedEligible other known.args.drawer_soft_max known.args.now → IsAtMost oversized_cmp current other ⊎ In other known.loop-ch.ch-iterator)
+          = subst (oversized-best-inv known.args.channels.now known.args.drawer_soft_max known.args.now known.loop-ch.ch-iterator) mway.in-Some-best.is inv-best in
+        elim known.if-take.branch [
+          | inl tway ↦
+            let cmp-lt : oversized_cmp ch current ≡ Less
+              = grind only (mway.compare_oversized.ensures.value, mway.eq-take.ensures.value, mway.take-is, tway.if-take.is) in
+            let new-is : known.if-take.best ≡ Some ch
+              = grind only (tway.best-is, tway.clone.ensures.value) in
+            let body : oversized-best-inv known.args.channels.now known.args.drawer_soft_max known.args.now known.borrow-next.new (Some ch) =
+              ( ch-in
+              , ch-elig
+              , λ other ins elig. elim (cur-best other ins elig) [
+                  | inl le-cur ↦
+                    let lt-other = less_then_at_most oversized_total ch current other cmp-lt le-cur in
+                    inl (λ gt. grind only (lt-other, gt))
+                  | inr rem ↦ elim (subst (In other) front rem) [
+                      | inl eq ↦ inl (subst (IsAtMost oversized_cmp ch) (sym eq) (at_most_itself oversized_total ch))
+                      | inr rest ↦ inr rest
+                    ]
+                ]
+              ) in
+            subst (oversized-best-inv known.args.channels.now known.args.drawer_soft_max known.args.now known.borrow-next.new) (sym new-is) body
+          | inr tway ↦
+            let not-lt : ¬ (oversized_cmp ch current ≡ Less)
+              = λ is-lt. absurd (grind only (is-lt, mway.compare_oversized.ensures.value, mway.eq-take.ensures.value, mway.take-is, tway.if-take.is)) in
+            let cur-le-ch : IsAtMost oversized_cmp current ch
+              = at_most_unless_less oversized_total current ch not-lt in
+            let new-is : known.if-take.best ≡ Some current
+              = tway.best-is ∙ mway.in-Some-best.is in
+            let body : oversized-best-inv known.args.channels.now known.args.drawer_soft_max known.args.now known.borrow-next.new (Some current) =
+              ( cur-in
+              , cur-elig
+              , λ other ins elig. elim (cur-best other ins elig) [
+                  | inl le-cur ↦ inl le-cur
+                  | inr rem ↦ elim (subst (In other) front rem) [
+                      | inl eq ↦ inl (subst (IsAtMost oversized_cmp current) (sym eq) cur-le-ch)
+                      | inr rest ↦ inr rest
+                    ]
+                ]
+              ) in
+            subst (oversized-best-inv known.args.channels.now known.args.drawer_soft_max known.args.now known.borrow-next.new) (sym new-is) body
+        ]
+    ]
+  )
+
+-- ---- sort_buffer_items ----
+
+pub sort_buffer_items-returns-clause-sorted {𝓁} : sort_buffer_items-returns-clause-sorted-goal {𝓁}
+sort_buffer_items-returns-clause-sorted known =
+  let sorted = (known.sort_by.ensures.sorts buffer_cmp (buffer_total, λ _ _ _ _ _ is. grind only (is))).0 in
+  subst BufferSorted known.deref_mut.ensures.after sorted
+
+-- ---- filter_eligible_buffer ----
+
+pub filter_eligible_buffer-loop-item-preserved {𝓁} : filter_eligible_buffer-loop-item-preserved-goal {𝓁}
+filter_eligible_buffer-loop-item-preserved known =
+  let item = known.in-Some.field-0.now in
+  let front : known.loop-item.item-iterator ≡ item ∷ known.borrow-next.new
+    = grind only (known.next.ensures.value, known.in-Some.is) in
+  let (inv-cnt, inv-iter, inv-kept, inv-all) = known.loop-item.invariant in
+  let item-in : In item known.args.items.now
+    = inv-iter item (subst (In item) (sym front) (inl refl)) in
+  let cnt-step : count_eligible known.loop-item.item-iterator known.args.now ≡ count_eligible (item ∷ known.borrow-next.new) known.args.now
+    = ap (λ xs. count_eligible xs known.args.now) front in
+  elim known.if-buffer_item_eligible.branch [
+    | inl way ↦
+      let elig-item : BufferEligible item known.args.now
+        = (known.buffer_item_eligible.ensures.value).0 way.if-buffer_item_eligible.is in
+      let pushed : known.loop-item.kept ++ [ item ] ≡ known.if-buffer_item_eligible.kept
+        = grind only (way.kept-is, way.push.ensures.value, way.clone.ensures.value) in
+      let len-push : length known.if-buffer_item_eligible.kept ≡ length known.loop-item.kept + 1
+        = sym (ap length pushed) ∙ lengths known.loop-item.kept [ item ] in
+      let cnt-eq : count_eligible (item ∷ known.borrow-next.new) known.args.now ≡ suc (count_eligible known.borrow-next.new known.args.now)
+        = grind_qf in
+      ( omega
+      , λ b ins. inv-iter b (subst (In b) (sym front) (inr ins))
+      , λ b ins. elim (in-pushed known.loop-item.kept item b (subst (In b) (sym pushed) ins)) [
+          | inl old ↦ inv-kept b old
+          | inr eq ↦ (subst (λ x. In x known.args.items.now) (sym eq) item-in, subst (λ x. BufferEligible x known.args.now) (sym eq) elig-item)
+        ]
+      , λ b ins elig. elim (inv-all b ins elig) [
+          | inl old ↦ inl (subst (In b) pushed (pushed-in known.loop-item.kept item b (inl old)))
+          | inr rem ↦ elim (subst (In b) front rem) [
+              | inl eq ↦ inl (subst (In b) pushed (pushed-in known.loop-item.kept item b (inr eq)))
+              | inr rest ↦ inr rest
+            ]
+        ]
+      )
+    | inr way ↦
+      let not-elig : ¬ (BufferEligible item known.args.now)
+        = λ e. absurd (grind only ((known.buffer_item_eligible.ensures.value).1 e, way.if-buffer_item_eligible.is)) in
+      let cnt-eq : count_eligible (item ∷ known.borrow-next.new) known.args.now ≡ count_eligible known.borrow-next.new known.args.now
+        = grind_qf in
+      let len-same : length known.if-buffer_item_eligible.kept ≡ length known.loop-item.kept
+        = ap length way.kept-is in
+      ( omega
+      , λ b ins. inv-iter b (subst (In b) (sym front) (inr ins))
+      , λ b ins. inv-kept b (subst (In b) way.kept-is ins)
+      , λ b ins elig. elim (inv-all b ins elig) [
+          | inl old ↦ inl (subst (In b) (sym way.kept-is) old)
+          | inr rem ↦ elim (subst (In b) front rem) [
+              | inl eq ↦ absurd (not-elig (subst (λ x. BufferEligible x known.args.now) eq elig))
+              | inr rest ↦ inr rest
+            ]
+        ]
+      )
+  ]
+
+-- ---- eligible_buffer_sorted ----
+
+pub eligible_buffer_sorted-returns {𝓁} : eligible_buffer_sorted-returns-goal {𝓁}
+eligible_buffer_sorted-returns known =
+  let (len-eq, from-kept, to-kept) = known.filter_eligible_buffer-kept.ensures.value in
+  let perm = known.sort_buffer_items.ensures.perm in
+  let back = perm-sym perm in
+  ( known.sort_buffer_items.ensures.sorted
+  , ( sym (perm-length perm) ∙ len-eq
+    , λ item ins. from-kept item (perm-in-fwd back item ins)
+    , λ item ins elig. perm-in-fwd perm item (to-kept item ins elig)
+    )
+  )
+
+-- ---- select_flush_batch ----
+
+pub select_flush_batch-returns {𝓁} : select_flush_batch-returns-goal {𝓁}
+select_flush_batch-returns known =
+  ( known.borrow-sort_buffer_items.new
+  , known.sort_buffer_items.ensures.sorted
+  , known.sort_buffer_items.ensures.perm
+  , known.take_batch_ids.ensures.value
+  )
+
+-- ---- decide_stage ----
+
+no-aged-from-empty
+  : (buffer sorted : List BufferItem) (policy : Policy) (now : ℕ)
+    → EligibleBufferSorted buffer now sorted
+    → length sorted ≡ 0
+    → NoAgedBuffer buffer policy now
+no-aged-from-empty _ [] _ _ (_, (_, _, to-kept)) _ item ins elig = absurd (to-kept item ins elig)
+no-aged-from-empty _ (_ ∷ _) _ _ _ zero_len _ _ _ = absurd omega
+
+no-aged-from-head
+  : (buffer sorted rest : List BufferItem) (first : BufferItem) (policy : Policy) (now : ℕ)
+    → EligibleBufferSorted buffer now sorted
+    → sorted ≡ first ∷ rest
+    → sat_sub now first.created_at < policy.buffer_max_age_us
+    → NoAgedBuffer buffer policy now
+no-aged-from-head _ sorted rest first _ now (is_sorted, (_, _, to-kept)) is_cons head_fresh item ins elig =
+  let in_cons = subst (In item) is_cons (to-kept item ins elig) in
+  let sorted_cons = subst BufferSorted is_cons is_sorted in
+  let le = sorted-head-created-le first rest sorted_cons item in_cons in
+  omega
+
+pub decide_stage-returns-in-Some {𝓁} : decide_stage-returns-in-Some-goal {𝓁}
+decide_stage-returns-in-Some known =
+  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now =
+    elim known.after-match-split_first.branch [
+      | inl way ↦
+        let eq_cons : known.eligible_buffer_sorted-eligible_buf.result ≡ way.in-Some.field-0.0.now ∷ way.in-Some.field-0.1.now
+          = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-Some.is) in
+        let head_fresh : sat_sub known.args.now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
+          = grind only (way.saturating_sub-oldest_age_us.ensures.value, way.if-oldest_age_us-buffer_max_age_us.is) in
+        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
+      | inr way ↦
+        let len0 : length known.eligible_buffer_sorted-eligible_buf.result ≡ 0
+          = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-None.is) in
+        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
+    ] in
+  let gate : ¬ HasPatrolReady known.args.channels.now known.args.clock.now known.args.policy.now known.args.now ⊎ ShouldDeferPatrol known.args.clock.now known.args.policy.now =
+    elim known.not-then-has_patrol.branch [
+      | inl way ↦ inl (λ (due, has). elim known.after-if-due.branch [
+          | inl dway ↦ absurd (grind only (way.if-has_patrol.is, dway.has_patrol-is))
+          | inr dway ↦ elim dway.not-then-due.branch [
+              | inl nway ↦ absurd (grind only ((known.patrol_due-due.ensures.value).1 due, nway.if-due.is))
+              | inr nway ↦ absurd (grind only ((nway.has_eligible_patrol.ensures.value).1 has, nway.if-has_eligible_patrol.is))
+            ]
+        ])
+      | inr way ↦ inr ((known.should_defer_patrol-defer.ensures.value).0 way.if-not-defer.is)
+    ] in
+  let picked = subst (PickedOversized known.args.channels.now known.args.policy.now.drawer_soft_max known.args.now) known.in-Some-pick_oversized_channel.is known.pick_oversized_channel.ensures.value in
+  (gate, no_aged, picked)
+
+pub decide_stage-returns-then-len-buffer_high {𝓁} : decide_stage-returns-then-len-buffer_high-goal {𝓁}
+decide_stage-returns-then-len-buffer_high known =
+  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now =
+    elim known.after-match-split_first.branch [
+      | inl way ↦
+        let eq_cons : known.eligible_buffer_sorted-eligible_buf.result ≡ way.in-Some.field-0.0.now ∷ way.in-Some.field-0.1.now
+          = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-Some.is) in
+        let head_fresh : sat_sub known.args.now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
+          = grind only (way.saturating_sub-oldest_age_us.ensures.value, way.if-oldest_age_us-buffer_max_age_us.is) in
+        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
+      | inr way ↦
+        let len0 : length known.eligible_buffer_sorted-eligible_buf.result ≡ 0
+          = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-None.is) in
+        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
+    ] in
+  let gate : ¬ HasPatrolReady known.args.channels.now known.args.clock.now known.args.policy.now known.args.now ⊎ ShouldDeferPatrol known.args.clock.now known.args.policy.now =
+    elim known.not-then-has_patrol.branch [
+      | inl way ↦ inl (λ (due, has). elim known.after-if-due.branch [
+          | inl dway ↦ absurd (grind only (way.if-has_patrol.is, dway.has_patrol-is))
+          | inr dway ↦ elim dway.not-then-due.branch [
+              | inl nway ↦ absurd (grind only ((known.patrol_due-due.ensures.value).1 due, nway.if-due.is))
+              | inr nway ↦ absurd (grind only ((nway.has_eligible_patrol.ensures.value).1 has, nway.if-has_eligible_patrol.is))
+            ]
+        ])
+      | inr way ↦ inr ((known.should_defer_patrol-defer.ensures.value).0 way.if-not-defer.is)
+    ] in
+  let no_over = subst (PickedOversized known.args.channels.now known.args.policy.now.drawer_soft_max known.args.now) known.in-None-pick_oversized_channel.is known.pick_oversized_channel.ensures.value in
+  ( gate
+  , no_aged
+  , no_over
+  , known.eligible_buffer_sorted-eligible_buf.result
+  , known.eligible_buffer_sorted-eligible_buf.ensures.value
+  , known.len-then-len-buffer_high.ensures.value
+  , grind only (known.len.ensures.value, known.len-then-len-buffer_high.ensures.value, known.if-len-buffer_high.is)
+  , known.take_batch_ids-batch-then-len-buffer_high.ensures.value
+  )
+
+pub decide_stage-returns-then-has_patrol {𝓁} : decide_stage-returns-then-has_patrol-goal {𝓁}
+decide_stage-returns-then-has_patrol known =
+  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now =
+    elim known.after-match-split_first.branch [
+      | inl way ↦
+        let eq_cons : known.eligible_buffer_sorted-eligible_buf.result ≡ way.in-Some.field-0.0.now ∷ way.in-Some.field-0.1.now
+          = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-Some.is) in
+        let head_fresh : sat_sub known.args.now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
+          = grind only (way.saturating_sub-oldest_age_us.ensures.value, way.if-oldest_age_us-buffer_max_age_us.is) in
+        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
+      | inr way ↦
+        let len0 : length known.eligible_buffer_sorted-eligible_buf.result ≡ 0
+          = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-None.is) in
+        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
+    ] in
+  let ready : HasPatrolReady known.args.channels.now known.args.clock.now known.args.policy.now known.args.now =
+    elim known.after-if-due.branch [
+      | inl dway ↦ ((known.patrol_due-due.ensures.value).0 dway.if-due.is, (dway.has_eligible_patrol.ensures.value).0 dway.if-has_eligible_patrol.is)
+      | inr dway ↦ absurd (grind only (dway.has_patrol-is, known.if-has_patrol-2.is))
+    ] in
+  let defer : ShouldDeferPatrol known.args.clock.now known.args.policy.now =
+    elim known.not-then-has_patrol.branch [
+      | inl way ↦ absurd (grind only (way.if-has_patrol.is, known.if-has_patrol-2.is))
+      | inr way ↦ (known.should_defer_patrol-defer.ensures.value).0 way.if-not-defer.is
+    ] in
+  let no_over = subst (PickedOversized known.args.channels.now known.args.policy.now.drawer_soft_max known.args.now) known.in-None-pick_oversized_channel.is known.pick_oversized_channel.ensures.value in
+  let (_, (len_eq, _, _)) = known.eligible_buffer_sorted-eligible_buf.ensures.value in
+  let no_high : NoHighBuffer known.args.buffer.now known.args.policy.now known.args.now =
+    grind only (len_eq, known.len.ensures.value, known.if-len-buffer_high.is) in
+  inr (ready, defer, no_aged, no_over, no_high)
+
+pub decide_stage-returns {𝓁} : decide_stage-returns-goal {𝓁}
+decide_stage-returns known =
+  let no_aged : NoAgedBuffer known.args.buffer.now known.args.policy.now known.args.now =
+    elim known.after-match-split_first.branch [
+      | inl way ↦
+        let eq_cons : known.eligible_buffer_sorted-eligible_buf.result ≡ way.in-Some.field-0.0.now ∷ way.in-Some.field-0.1.now
+          = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-Some.is) in
+        let head_fresh : sat_sub known.args.now way.in-Some.field-0.0.now.created_at < known.args.policy.now.buffer_max_age_us
+          = grind only (way.saturating_sub-oldest_age_us.ensures.value, way.if-oldest_age_us-buffer_max_age_us.is) in
+        no-aged-from-head known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result way.in-Some.field-0.1.now way.in-Some.field-0.0.now known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value eq_cons head_fresh
+      | inr way ↦
+        let len0 : length known.eligible_buffer_sorted-eligible_buf.result ≡ 0
+          = grind only (known.deref.ensures.value, known.split_first.ensures.value, way.in-None.is) in
+        no-aged-from-empty known.args.buffer.now known.eligible_buffer_sorted-eligible_buf.result known.args.policy.now known.args.now known.eligible_buffer_sorted-eligible_buf.ensures.value len0
+    ] in
+  let no_patrol : ¬ HasPatrolReady known.args.channels.now known.args.clock.now known.args.policy.now known.args.now =
+    λ (due, has). elim known.after-if-due.branch [
+      | inl dway ↦ absurd (grind only (known.if-has_patrol-2.is, dway.has_patrol-is))
+      | inr dway ↦ elim dway.not-then-due.branch [
+          | inl nway ↦ absurd (grind only ((known.patrol_due-due.ensures.value).1 due, nway.if-due.is))
+          | inr nway ↦ absurd (grind only ((nway.has_eligible_patrol.ensures.value).1 has, nway.if-has_eligible_patrol.is))
+        ]
+    ] in
+  let no_over = subst (PickedOversized known.args.channels.now known.args.policy.now.drawer_soft_max known.args.now) known.in-None-pick_oversized_channel.is known.pick_oversized_channel.ensures.value in
+  let (_, (len_eq, _, _)) = known.eligible_buffer_sorted-eligible_buf.ensures.value in
+  let no_high : NoHighBuffer known.args.buffer.now known.args.policy.now known.args.now =
+    grind only (len_eq, known.len.ensures.value, known.if-len-buffer_high.is) in
+  (no_patrol, no_aged, no_over, no_high)

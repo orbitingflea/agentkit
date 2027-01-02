@@ -1,0 +1,367 @@
+//! Percent-encoding and tab-delimited line codec for `agentkit-compactor-core`.
+
+use std::collections::HashMap;
+
+use backoff::{
+    ChannelProgress, ItemBackoff, is_within_min_gap, prune_buffer, prune_channels,
+    record_buffer_failure, record_channel_completed, record_channel_failure,
+    record_channel_page_progress,
+};
+use scheduler::{
+    BufferItem, ChannelInfo, ClockState, PatrolCandidate, Policy, StageDecision, decide_stage,
+    eligible_patrol_channels, pick_patrol_channel, select_flush_batch,
+};
+
+pub fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '\t' => out.push_str("%09"),
+            '\n' => out.push_str("%0A"),
+            '\r' => out.push_str("%0D"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn hex_val(byte: u8) -> Result<u8, String> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(format!("invalid hex digit in escape: {}", byte as char)),
+    }
+}
+
+pub fn decode(text: &str) -> Result<String, String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("truncated percent escape".to_string());
+            }
+            let hi = hex_val(bytes[i + 1])?;
+            let lo = hex_val(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|err| format!("invalid utf-8: {err}"))
+}
+
+pub fn parse_u64(text: &str) -> Result<u64, String> {
+    text.parse::<u64>().map_err(|_| format!("invalid u64: {text}"))
+}
+
+pub fn parse_usize(text: &str) -> Result<usize, String> {
+    text.parse::<usize>().map_err(|_| format!("invalid usize: {text}"))
+}
+
+pub fn parse_flag(text: &str) -> Result<bool, String> {
+    match text {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("invalid flag: {text}")),
+    }
+}
+
+fn parse_channel_progress(fields: &[&str]) -> Result<ChannelProgress, String> {
+    match fields {
+        [slug, retry_after, failures, np_until, np_count, cursor, small_streak] => {
+            Ok(ChannelProgress {
+                slug: decode(slug)?,
+                retry_after: parse_u64(retry_after)?,
+                failures: parse_u64(failures)?,
+                no_progress_until: parse_u64(np_until)?,
+                no_progress_count: parse_u64(np_count)?,
+                cursor_item_id: decode(cursor)?,
+                small_streak: parse_u64(small_streak)?,
+            })
+        }
+        _ => Err("expected 7 channel progress fields".to_string()),
+    }
+}
+
+fn format_channel_progress(prog: &ChannelProgress) -> String {
+    format!(
+        "channel\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        encode(&prog.slug),
+        prog.retry_after,
+        prog.failures,
+        prog.no_progress_until,
+        prog.no_progress_count,
+        encode(&prog.cursor_item_id),
+        prog.small_streak,
+    )
+}
+
+fn format_item_backoff(backoff: &ItemBackoff) -> String {
+    format!(
+        "buffer\t{}\t{}\t{}\n",
+        encode(&backoff.item_id),
+        backoff.flush_retry_after,
+        backoff.failures,
+    )
+}
+
+pub fn parse_channel_info(fields: &[&str]) -> Result<ChannelInfo, String> {
+    match fields {
+        ["ch", slug, checked, member_count, retry_after, no_progress_until] => {
+            let slug = decode(slug)?;
+            let is_global = slug == "global";
+            Ok(ChannelInfo {
+                slug,
+                checked: decode(checked)?,
+                member_count: parse_u64(member_count)?,
+                is_global,
+                retry_after: parse_u64(retry_after)?,
+                no_progress_until: parse_u64(no_progress_until)?,
+            })
+        }
+        _ => Err("expected ch line with 6 fields".to_string()),
+    }
+}
+
+pub fn parse_buffer_item(fields: &[&str]) -> Result<BufferItem, String> {
+    match fields {
+        ["buf", item_id, created_at, pool_rank, flush_retry_after] => Ok(BufferItem {
+            item_id: decode(item_id)?,
+            created_at: parse_u64(created_at)?,
+            pool_rank: parse_u64(pool_rank)?,
+            flush_retry_after: parse_u64(flush_retry_after)?,
+        }),
+        _ => Err("expected buf line with 5 fields".to_string()),
+    }
+}
+
+pub fn parse_next_unit_header(fields: &[&str]) -> Result<(u64, ClockState, Policy), String> {
+    match fields {
+        [
+            "next_unit",
+            now,
+            last_run_at,
+            last_patrol_at,
+            min_gap_us,
+            patrol_interval_us,
+            buffer_max_age_us,
+            buffer_high,
+            buffer_batch_size,
+            drawer_soft_max,
+        ] => Ok((
+            parse_u64(now)?,
+            ClockState {
+                last_run_at: parse_u64(last_run_at)?,
+                last_patrol_at: parse_u64(last_patrol_at)?,
+            },
+            Policy {
+                min_gap_us: parse_u64(min_gap_us)?,
+                patrol_interval_us: parse_u64(patrol_interval_us)?,
+                buffer_max_age_us: parse_u64(buffer_max_age_us)?,
+                buffer_high: parse_usize(buffer_high)?,
+                buffer_batch_size: parse_usize(buffer_batch_size)?,
+                drawer_soft_max: parse_u64(drawer_soft_max)?,
+            },
+        )),
+        _ => Err("expected next_unit header with 10 fields".to_string()),
+    }
+}
+
+pub fn format_batch_ids(prefix: &str, ids: &[String]) -> String {
+    let mut out = prefix.to_string();
+    for id in ids {
+        out.push('\t');
+        out.push_str(&encode(id));
+    }
+    out.push('\n');
+    out
+}
+
+pub fn resolve_patrol_pick(
+    channels: &Vec<ChannelInfo>,
+    now: u64,
+    miss_counts: &HashMap<String, u64>,
+) -> String {
+    let eligible = eligible_patrol_channels(channels, now);
+    let mut candidates = Vec::new();
+    for ch in eligible {
+        let miss_count = miss_counts.get(&ch.slug).copied().unwrap_or(0);
+        candidates.push(PatrolCandidate {
+            slug: ch.slug,
+            checked: ch.checked,
+            miss_count,
+        });
+    }
+    match pick_patrol_channel(&candidates) {
+        Some(pick) => format!("ok\tpatrol\t{}\t{}\n", encode(&pick.slug), encode(&pick.checked)),
+        None => "ok\tidle\n".to_string(),
+    }
+}
+
+pub fn format_stage_decision(decision: StageDecision) -> Option<String> {
+    match decision {
+        StageDecision::NeedPatrol => None,
+        StageDecision::AgedBuffer(batch, oldest_age_us) => {
+            Some(format_batch_ids(&format!("ok\taged_buffer\t{oldest_age_us}"), &batch))
+        }
+        StageDecision::Oversized(slug, count) => {
+            Some(format!("ok\toversized\t{}\t{count}\n", encode(&slug)))
+        }
+        StageDecision::HighBuffer(batch, total) => {
+            Some(format_batch_ids(&format!("ok\thigh_buffer\t{total}"), &batch))
+        }
+        StageDecision::Idle => Some("ok\tidle\n".to_string()),
+    }
+}
+
+pub fn answer_single_shot(header: &str, rest_lines: &[&str]) -> Result<String, String> {
+    let fields: Vec<&str> = header.split('\t').collect();
+    match fields.as_slice() {
+        ["is_within_min_gap", last_at, min_gap_us, now] => {
+            if !rest_lines.is_empty() {
+                return Err("unexpected extra lines".to_string());
+            }
+            let within = is_within_min_gap(parse_u64(last_at)?, parse_u64(min_gap_us)?, parse_u64(now)?);
+            Ok(if within { "1\n".to_string() } else { "0\n".to_string() })
+        }
+        ["record_channel_failure", p0, p1, p2, p3, p4, p5, p6, now, has_cursor, cursor] => {
+            if !rest_lines.is_empty() {
+                return Err("unexpected extra lines".to_string());
+            }
+            let prog = parse_channel_progress(&[p0, p1, p2, p3, p4, p5, p6])?;
+            let opt_cursor = if parse_flag(has_cursor)? {
+                Some(decode(cursor)?)
+            } else {
+                None
+            };
+            let next = record_channel_failure(prog, parse_u64(now)?, opt_cursor);
+            Ok(format_channel_progress(&next))
+        }
+        ["record_channel_page_progress", p0, p1, p2, p3, p4, p5, p6, new_cursor] => {
+            if !rest_lines.is_empty() {
+                return Err("unexpected extra lines".to_string());
+            }
+            let prog = parse_channel_progress(&[p0, p1, p2, p3, p4, p5, p6])?;
+            let next = record_channel_page_progress(prog, decode(new_cursor)?);
+            Ok(format_channel_progress(&next))
+        }
+        ["record_channel_completed", p0, p1, p2, p3, p4, p5, p6, member_count, soft_min, soft_max, now, was_oversized] => {
+            if !rest_lines.is_empty() {
+                return Err("unexpected extra lines".to_string());
+            }
+            let prog = parse_channel_progress(&[p0, p1, p2, p3, p4, p5, p6])?;
+            let is_global = prog.slug == "global";
+            let next = record_channel_completed(
+                prog,
+                is_global,
+                parse_u64(member_count)?,
+                parse_u64(soft_min)?,
+                parse_u64(soft_max)?,
+                parse_u64(now)?,
+                parse_flag(was_oversized)?,
+            );
+            Ok(format_channel_progress(&next))
+        }
+        ["record_buffer_failure", item_id, flush_retry_after, failures, now] => {
+            if !rest_lines.is_empty() {
+                return Err("unexpected extra lines".to_string());
+            }
+            let backoff = ItemBackoff {
+                item_id: decode(item_id)?,
+                flush_retry_after: parse_u64(flush_retry_after)?,
+                failures: parse_u64(failures)?,
+            };
+            let next = record_buffer_failure(backoff, parse_u64(now)?);
+            Ok(format_item_backoff(&next))
+        }
+        ["prune"] => {
+            let mut channels = Vec::new();
+            let mut live_channels = Vec::new();
+            let mut buffer = Vec::new();
+            let mut live_buffer = Vec::new();
+            for line in rest_lines {
+                if line.is_empty() {
+                    continue;
+                }
+                let parts: Vec<&str> = line.split('\t').collect();
+                match parts.as_slice() {
+                    ["channel", rest @ ..] => channels.push(parse_channel_progress(rest)?),
+                    ["live_channel", slug] => live_channels.push(decode(slug)?),
+                    ["buffer", item_id, flush_retry_after, failures] => buffer.push(ItemBackoff {
+                        item_id: decode(item_id)?,
+                        flush_retry_after: parse_u64(flush_retry_after)?,
+                        failures: parse_u64(failures)?,
+                    }),
+                    ["live_buffer", item_id] => live_buffer.push(decode(item_id)?),
+                    _ => return Err(format!("unknown prune line: {line}")),
+                }
+            }
+            let kept_channels = prune_channels(&channels, &live_channels);
+            let kept_buffer = prune_buffer(&buffer, &live_buffer);
+            let mut out = String::new();
+            for ch in kept_channels {
+                out.push_str(&format!("channel\t{}\n", encode(&ch.slug)));
+            }
+            for item in kept_buffer {
+                out.push_str(&format!("buffer\t{}\n", encode(&item.item_id)));
+            }
+            out.push_str("done\n");
+            Ok(out)
+        }
+        ["select_flush", batch_size] => {
+            let batch_size = parse_usize(batch_size)?;
+            let mut items = Vec::new();
+            for line in rest_lines {
+                if line.is_empty() {
+                    continue;
+                }
+                let parts: Vec<&str> = line.split('\t').collect();
+                items.push(parse_buffer_item(&parts)?);
+            }
+            let batch = select_flush_batch(items, batch_size);
+            if batch.is_empty() {
+                Ok("ok\tidle\n".to_string())
+            } else {
+                Ok(format_batch_ids("ok\tbatch", &batch))
+            }
+        }
+        ["select_patrol"] => {
+            let mut candidates = Vec::new();
+            for line in rest_lines {
+                if line.is_empty() {
+                    continue;
+                }
+                let parts: Vec<&str> = line.split('\t').collect();
+                match parts.as_slice() {
+                    ["cand", slug, checked, miss_count] => candidates.push(PatrolCandidate {
+                        slug: decode(slug)?,
+                        checked: decode(checked)?,
+                        miss_count: parse_u64(miss_count)?,
+                    }),
+                    _ => return Err(format!("expected cand line: {line}")),
+                }
+            }
+            match pick_patrol_channel(&candidates) {
+                Some(pick) => Ok(format!("ok\tpatrol\t{}\t{}\n", encode(&pick.slug), encode(&pick.checked))),
+                None => Ok("ok\tidle\n".to_string()),
+            }
+        }
+        _ => Err(format!("unknown command: {header}")),
+    }
+}
+
+pub fn decide_next_stage(
+    channels: &Vec<ChannelInfo>,
+    buffer: &Vec<BufferItem>,
+    clock: &ClockState,
+    policy: &Policy,
+    now: u64,
+) -> StageDecision {
+    decide_stage(channels, buffer, clock, policy, now)
+}

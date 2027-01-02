@@ -1,0 +1,205 @@
+//! Per-pool compactor backoff schedules, state transitions, min-gap gating, and pruning.
+//!
+//! All timestamps and durations are expressed in integer microseconds (`u64`) to preserve exact
+//! arithmetic over monotonic clocks and fractional-second policies.
+//!
+//! External assumptions (not checkable inside this module):
+//! 1. The caller holds the compactor lock and persists returned state atomically.
+//! 2. Timestamps fit well below `u64::MAX - 86_400_000_000` (584,000+ years in microseconds).
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub const FAILURE_DELAY_0_US: u64 = 600_000_000;
+pub const FAILURE_DELAY_1_US: u64 = 1_800_000_000;
+pub const FAILURE_DELAY_2_US: u64 = 3_600_000_000;
+pub const FAILURE_DELAY_3_US: u64 = 7_200_000_000;
+pub const FAILURE_DELAY_4_US: u64 = 21_600_000_000;
+
+pub const NO_PROGRESS_DELAY_0_US: u64 = 3_600_000_000;
+pub const NO_PROGRESS_DELAY_1_US: u64 = 7_200_000_000;
+pub const NO_PROGRESS_DELAY_2_US: u64 = 14_400_000_000;
+pub const NO_PROGRESS_DELAY_3_US: u64 = 28_800_000_000;
+pub const NO_PROGRESS_DELAY_4_US: u64 = 86_400_000_000;
+
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct ChannelProgress {
+    pub slug: String,
+    pub retry_after: u64,
+    pub failures: u64,
+    pub no_progress_until: u64,
+    pub no_progress_count: u64,
+    pub cursor_item_id: String,
+    pub small_streak: u64,
+}
+
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct ItemBackoff {
+    pub item_id: String,
+    pub flush_retry_after: u64,
+    pub failures: u64,
+}
+
+pub fn failure_delay_us(failures: u64) -> u64
+    ensures { result ≡ specs.failure_delay failures }
+{
+    match failures {
+        0 => FAILURE_DELAY_0_US,
+        1 => FAILURE_DELAY_1_US,
+        2 => FAILURE_DELAY_2_US,
+        3 => FAILURE_DELAY_3_US,
+        _ => FAILURE_DELAY_4_US,
+    }
+}
+
+pub fn no_progress_delay_us(count: u64) -> u64
+    ensures { result ≡ specs.no_progress_delay count }
+{
+    match count {
+        0 => NO_PROGRESS_DELAY_0_US,
+        1 => NO_PROGRESS_DELAY_1_US,
+        2 => NO_PROGRESS_DELAY_2_US,
+        3 => NO_PROGRESS_DELAY_3_US,
+        _ => NO_PROGRESS_DELAY_4_US,
+    }
+}
+
+pub fn is_within_min_gap(last_at: u64, min_gap_us: u64, now: u64) -> bool
+    ensures { (result ≡ true) ↔ specs.WithinMinGap last_at min_gap_us now }
+{
+    if last_at == 0 {
+        return false;
+    }
+    if now < last_at {
+        return true;
+    }
+    (now - last_at) < min_gap_us
+}
+
+pub fn is_oversized(member_count: u64, drawer_soft_max: u64) -> bool
+    ensures { (result ≡ true) ↔ specs.Oversized member_count drawer_soft_max }
+{
+    member_count > drawer_soft_max
+}
+
+pub fn is_undersized(is_global: bool, member_count: u64, drawer_soft_min: u64) -> bool
+    ensures { (result ≡ true) ↔ specs.Undersized is_global member_count drawer_soft_min }
+{
+    !is_global && member_count < drawer_soft_min
+}
+
+pub fn record_channel_failure(prog: ChannelProgress, now: u64, cursor: Option<String>) -> ChannelProgress
+    ensures { result ≡ specs.after_channel_failure prog now cursor }
+{
+    let delay = failure_delay_us(prog.failures);
+    let next_cursor = match cursor {
+        Some(c) => c,
+        None => prog.cursor_item_id,
+    };
+    ChannelProgress {
+        slug: prog.slug,
+        retry_after: now.saturating_add(delay),
+        failures: prog.failures.saturating_add(1),
+        no_progress_until: prog.no_progress_until,
+        no_progress_count: prog.no_progress_count,
+        cursor_item_id: next_cursor,
+        small_streak: prog.small_streak,
+    }
+}
+
+pub fn record_channel_page_progress(prog: ChannelProgress, cursor: String) -> ChannelProgress
+    ensures { result ≡ specs.after_page_progress prog cursor }
+{
+    ChannelProgress {
+        slug: prog.slug,
+        retry_after: 0,
+        failures: 0,
+        no_progress_until: prog.no_progress_until,
+        no_progress_count: prog.no_progress_count,
+        cursor_item_id: cursor,
+        small_streak: prog.small_streak,
+    }
+}
+
+pub fn record_channel_completed(
+    prog: ChannelProgress,
+    is_global: bool,
+    member_count: u64,
+    soft_min: u64,
+    soft_max: u64,
+    now: u64,
+    was_oversized: bool,
+) -> ChannelProgress
+    ensures { result ≡ specs.after_channel_completed prog is_global member_count soft_min soft_max now was_oversized }
+{
+    let next_small = if is_undersized(is_global, member_count, soft_min) {
+        prog.small_streak.saturating_add(1)
+    } else {
+        0
+    };
+    let (next_np_until, next_np_count) = if !is_oversized(member_count, soft_max) {
+        (0, 0)
+    } else if was_oversized {
+        (
+            now.saturating_add(no_progress_delay_us(prog.no_progress_count)),
+            prog.no_progress_count.saturating_add(1),
+        )
+    } else {
+        (prog.no_progress_until, prog.no_progress_count)
+    };
+    ChannelProgress {
+        slug: prog.slug,
+        retry_after: 0,
+        failures: 0,
+        no_progress_until: next_np_until,
+        no_progress_count: next_np_count,
+        cursor_item_id: String::new(),
+        small_streak: next_small,
+    }
+}
+
+pub fn record_buffer_failure(backoff: ItemBackoff, now: u64) -> ItemBackoff
+    ensures { result ≡ specs.after_buffer_failure backoff now }
+{
+    let delay = failure_delay_us(backoff.failures);
+    ItemBackoff {
+        item_id: backoff.item_id,
+        flush_retry_after: now.saturating_add(delay),
+        failures: backoff.failures.saturating_add(1),
+    }
+}
+
+pub fn contains_text(haystack: &Vec<String>, needle: &String) -> bool
+    ensures { (result ≡ true) ↔ specs.In needle.now haystack.now }
+{
+    for item in haystack {
+        if *item == *needle {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn prune_channels(entries: &Vec<ChannelProgress>, live_slugs: &Vec<String>) -> Vec<ChannelProgress>
+    ensures { specs.PrunedChannels entries.now live_slugs.now result }
+{
+    let mut kept = Vec::new();
+    for entry in entries {
+        if contains_text(live_slugs, &entry.slug) {
+            kept.push(entry.clone());
+        }
+    }
+    kept
+}
+
+pub fn prune_buffer(entries: &Vec<ItemBackoff>, live_ids: &Vec<String>) -> Vec<ItemBackoff>
+    ensures { specs.PrunedBuffer entries.now live_ids.now result }
+{
+    let mut kept = Vec::new();
+    for entry in entries {
+        if contains_text(live_ids, &entry.item_id) {
+            kept.push(entry.clone());
+        }
+    }
+    kept
+}

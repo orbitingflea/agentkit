@@ -1,0 +1,162 @@
+from Prim.Native.Nat use suc, zero
+from native.Bool use leb
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, length, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≢◌, ◌⊎◌
+from Rattle.backoff.specs.Base use In, Oversized as IsOversized, Text
+from Rattle.core.specs.Traits.Cmp use IsAtMost, IsSorted, Ordering, and_then, nat_cmp, text_cmp
+from std.List use Permᴰ
+from Rattle.scheduler.types use
+    AgedBuffer, BufferItem, ChannelInfo, ClockState, HighBuffer, Idle, NeedPatrol,
+    Oversized as StageOversized, OversizedPick, PatrolCandidate, PatrolPick, Policy, StageDecision
+
+abbrev pub sat_sub : ℕ → ℕ → ℕ
+sat_sub a b = a - b
+
+abbrev pub PatrolDue : ℕ → ℕ → ℕ → Type 0
+PatrolDue last_patrol_at patrol_interval_us now =
+  (last_patrol_at ≤ now) × (patrol_interval_us ≤ now - last_patrol_at)
+
+abbrev pub ShouldDeferPatrol : ClockState → Policy → Type 0
+ShouldDeferPatrol clock policy =
+  (0 < policy.min_gap_us)
+    × (policy.patrol_interval_us ≤ policy.min_gap_us)
+    × (0 < clock.last_patrol_at)
+    × (clock.last_run_at ≤ clock.last_patrol_at)
+
+abbrev pub PatrolEligible : ChannelInfo → ℕ → Type 0
+PatrolEligible ch now =
+  (ch.retry_after ≤ now) × ¬ ((ch.is_global ≡ true) × (ch.member_count ≡ 0))
+
+abbrev pub OversizedEligible : ChannelInfo → ℕ → ℕ → Type 0
+OversizedEligible ch drawer_soft_max now =
+  IsOversized ch.member_count drawer_soft_max
+    × (ch.retry_after ≤ now)
+    × (ch.no_progress_until ≤ now)
+
+abbrev pub BufferEligible : BufferItem → ℕ → Type 0
+BufferEligible item now = item.flush_retry_after ≤ now
+
+abbrev pub HasPatrolCandidate : List ChannelInfo → ℕ → Type 0
+HasPatrolCandidate channels now =
+  (ch : ChannelInfo) × In ch channels × PatrolEligible ch now
+
+abbrev pub HasPatrolReady : List ChannelInfo → ClockState → Policy → ℕ → Type 0
+HasPatrolReady channels clock policy now =
+  PatrolDue clock.last_patrol_at policy.patrol_interval_us now
+    × HasPatrolCandidate channels now
+
+abbrev pub EligiblePatrolList : List ChannelInfo → ℕ → List ChannelInfo → Type 0
+EligiblePatrolList channels now kept =
+  ((c : ChannelInfo) → In c kept → In c channels × PatrolEligible c now)
+    × ((c : ChannelInfo) → In c channels → PatrolEligible c now → In c kept)
+
+abbrev pub patrol_cmp : PatrolCandidate → PatrolCandidate → Ordering
+patrol_cmp a b =
+  and_then (and_then (text_cmp a.checked b.checked) (nat_cmp b.miss_count a.miss_count))
+    (text_cmp a.slug b.slug)
+
+abbrev pub PickedPatrol : List PatrolCandidate → Option PatrolPick → Type 0
+PickedPatrol candidates None = (c : PatrolCandidate) → In c candidates → ⊥
+PickedPatrol candidates (Some pick) =
+  (c : PatrolCandidate)
+    × In c candidates
+    × (c.slug ≡ pick.slug)
+    × (c.checked ≡ pick.checked)
+    × ((other : PatrolCandidate) → In other candidates → IsAtMost patrol_cmp c other)
+
+abbrev pub oversized_cmp : ChannelInfo → ChannelInfo → Ordering
+oversized_cmp a b =
+  and_then (nat_cmp b.member_count a.member_count) (text_cmp a.slug b.slug)
+
+abbrev pub PickedOversized : List ChannelInfo → ℕ → ℕ → Option OversizedPick → Type 0
+PickedOversized channels soft_max now None =
+  (ch : ChannelInfo) → In ch channels → OversizedEligible ch soft_max now → ⊥
+PickedOversized channels soft_max now (Some pick) =
+  (ch : ChannelInfo)
+    × In ch channels
+    × OversizedEligible ch soft_max now
+    × (ch.slug ≡ pick.slug)
+    × (ch.member_count ≡ pick.member_count)
+    × ((other : ChannelInfo) → In other channels → OversizedEligible other soft_max now → IsAtMost oversized_cmp ch other)
+
+abbrev pub buffer_cmp : BufferItem → BufferItem → Ordering
+buffer_cmp a b =
+  and_then (and_then (nat_cmp a.created_at b.created_at) (nat_cmp a.pool_rank b.pool_rank))
+    (text_cmp a.item_id b.item_id)
+
+abbrev pub BufferSorted : List BufferItem → Type 0
+BufferSorted = IsSorted buffer_cmp
+
+abbrev pub Reorders : List BufferItem → List BufferItem → Type 0
+Reorders = Permᴰ
+
+abbrev pub count_eligible : List BufferItem → ℕ → ℕ
+count_eligible [] _ = 0
+count_eligible (item ∷ rest) now =
+  cond (leb item.flush_retry_after now) (suc (count_eligible rest now)) (count_eligible rest now)
+
+abbrev pub FilteredBuffer : List BufferItem → ℕ → List BufferItem → Type 0
+FilteredBuffer items now kept =
+  (length kept ≡ count_eligible items now)
+    × ((item : BufferItem) → In item kept → In item items × BufferEligible item now)
+    × ((item : BufferItem) → In item items → BufferEligible item now → In item kept)
+
+abbrev pub EligibleBufferSorted : List BufferItem → ℕ → List BufferItem → Type 0
+EligibleBufferSorted items now sorted =
+  BufferSorted sorted × FilteredBuffer items now sorted
+
+abbrev pub take_ids : ℕ → List BufferItem → List Text
+take_ids zero _ = []
+take_ids (suc _) [] = []
+take_ids (suc n) (item ∷ rest) = item.item_id ∷ take_ids n rest
+
+abbrev pub BatchIds : List BufferItem → ℕ → List Text → Type 0
+BatchIds items max_len out = out ≡ take_ids max_len items
+
+abbrev pub FlushSelection : List BufferItem → ℕ → List Text → Type 0
+FlushSelection items batch_size out =
+  (sorted : List BufferItem) × BufferSorted sorted × Reorders items sorted × (out ≡ take_ids batch_size sorted)
+
+abbrev pub NoAgedBuffer : List BufferItem → Policy → ℕ → Type 0
+NoAgedBuffer buffer policy now =
+  (item : BufferItem) → In item buffer → BufferEligible item now → sat_sub now item.created_at < policy.buffer_max_age_us
+
+abbrev pub NoHighBuffer : List BufferItem → Policy → ℕ → Type 0
+NoHighBuffer buffer policy now = count_eligible buffer now < policy.buffer_high
+
+abbrev pub StageResult : List ChannelInfo → List BufferItem → ClockState → Policy → ℕ → StageDecision → Type 0
+StageResult channels buffer clock policy now NeedPatrol =
+  (HasPatrolReady channels clock policy now × ¬ ShouldDeferPatrol clock policy)
+    ⊎ (HasPatrolReady channels clock policy now
+        × ShouldDeferPatrol clock policy
+        × NoAgedBuffer buffer policy now
+        × PickedOversized channels policy.drawer_soft_max now None
+        × NoHighBuffer buffer policy now)
+StageResult channels buffer clock policy now (AgedBuffer batch oldest_age) =
+  (¬ HasPatrolReady channels clock policy now ⊎ ShouldDeferPatrol clock policy)
+    × (sorted : List BufferItem)
+    × EligibleBufferSorted buffer now sorted
+    × (first : BufferItem)
+    × (rest : List BufferItem)
+    × (sorted ≡ first ∷ rest)
+    × (oldest_age ≡ sat_sub now first.created_at)
+    × (policy.buffer_max_age_us ≤ oldest_age)
+    × (batch ≡ take_ids policy.buffer_batch_size sorted)
+StageResult channels buffer clock policy now (StageOversized slug count) =
+  (¬ HasPatrolReady channels clock policy now ⊎ ShouldDeferPatrol clock policy)
+    × NoAgedBuffer buffer policy now
+    × PickedOversized channels policy.drawer_soft_max now (Some (record { slug = slug; member_count = count }))
+StageResult channels buffer clock policy now (HighBuffer batch total_eligible) =
+  (¬ HasPatrolReady channels clock policy now ⊎ ShouldDeferPatrol clock policy)
+    × NoAgedBuffer buffer policy now
+    × PickedOversized channels policy.drawer_soft_max now None
+    × (sorted : List BufferItem)
+    × EligibleBufferSorted buffer now sorted
+    × (total_eligible ≡ length sorted)
+    × (policy.buffer_high ≤ total_eligible)
+    × (batch ≡ take_ids policy.buffer_batch_size sorted)
+StageResult channels buffer clock policy now Idle =
+  ¬ HasPatrolReady channels clock policy now
+    × NoAgedBuffer buffer policy now
+    × PickedOversized channels policy.drawer_soft_max now None
+    × NoHighBuffer buffer policy now

@@ -1,6 +1,6 @@
 ---
 name: verify-agentkit-invariants
-description: Formally verify stateful invariants in agentkit using Rattle and AnTT proof targets across memory-verify/, review-verify/, chat-verify/, helper-verify/, store-core/, delivery-core/, and session-reader/, plus lightweight Python boundary tests for store, chat, memory, review, helper, agent, and task. Use before merging or after editing store, chat router or WeCom bridge, memory conflict/H7/WAL/drainer, review gate/quorum/verdict, helper batch/root/stateful, session-reader, or task locking code.
+description: Formally verify stateful invariants in agentkit using Rattle and AnTT proof targets across memory-verify/, review-verify/, chat-verify/, helper-verify/, store-core/, delivery-core/, compactor-core/, and session-reader/, plus lightweight Python boundary tests for store, chat, memory, review, helper, agent, and task. Use before merging or after editing store, chat router or WeCom bridge, memory conflict/H7/WAL/drainer/compactor scheduler, review gate/quorum/verdict, helper batch/root/stateful, session-reader, or task locking code.
 ---
 
 # Verify agentkit invariants
@@ -18,10 +18,10 @@ Before trusting a clean pass on Python code that is modeled rather than compiled
 ```sh
 git diff --stat 48eb6bdf4c744a03e8e8652761d50f6a3e0e5cd9 -- \
   memory-verify/ review-verify/ chat-verify/ helper-verify/ \
-  store-core/ delivery-core/ session-reader/ src/agentkit/
+  store-core/ delivery-core/ compactor-core/ session-reader/ src/agentkit/
 git status --short -- \
   memory-verify/ review-verify/ chat-verify/ helper-verify/ \
-  store-core/ delivery-core/ session-reader/ src/agentkit/
+  store-core/ delivery-core/ compactor-core/ session-reader/ src/agentkit/
 ```
 
 Move `sync_commit` forward only after confirming that the Rattle models and specs still match the covered Python code at the new commit and every proof target passes fresh.
@@ -100,7 +100,14 @@ Move `sync_commit` forward only after confirming that the Rattle models and spec
 - **Python glue:** `src/agentkit/agent/_session_reader.py`, `src/agentkit/agent/_session_stream_file.py`, `src/agentkit/agent/_session_stream_t3.py`, `src/agentkit/helper/_batch.py`, `src/agentkit/helper/_transcript.py`.
 - **Rattle / AnTT proof:** `session-reader/bookmark/` (`//bookmark:bookmark`), `session-reader/pages/` (`//pages:pages`), `session-reader/settle/` (`//settle:settle`, `Story.antt:none-lost`), and `session-reader/reader/` (`//reader:reader`).
 
-### 11. Python boundary and glue invariants (`src/agentkit/{store,chat,memory,review,helper,agent,task}`)
+### 11. Memory compactor scheduler and pool backoff (`compactor-core/`)
+
+- **Property:** Per-channel and per-buffer exponential backoffs stay bounded and monotone (`[10m, 6h]` for failures, `[1h, 24h]` for oversized no-progress), immediately excluding a failed channel or buffer item from selection at `now`; completing a channel clears transient cursor/retry state, resets no-progress when `<= drawer_soft_max`, excludes unshrinkable oversized channels so L0 flushes can run, and never increments `small_streak` on `global`; pruning keeps every live entry and drops every stale entry; `decide_stage` obeys R6 priority order (non-deferred due patrol > aged eligible L0 buffer > eligible oversized channel > high-count eligible L0 buffer > deferred due patrol fallback > idle) with total-order tie-breaking, bounded eligible batches, and empty-`global` exclusion.
+- **Harm if broken:** Failing channels or buffer items starve healthy peers via head-of-line blocking, an unshrinkable oversized channel starves L0 buffer flushes, deferred patrol starves urgent work or stops running altogether, or stale backoff state leaks forever.
+- **Python glue:** `src/agentkit/memory/_compactor_scheduler.py`, `src/agentkit/memory/_compactor.py` (`select_unit`).
+- **Rattle / AnTT proof:** `compactor-core/backoff/` (`//backoff:backoff`), `compactor-core/scheduler/` (`//scheduler:scheduler`), and `compactor-core/program/` (`//program:program`, `//program:program_test`).
+
+### 12. Python boundary and glue invariants (`src/agentkit/{store,chat,memory,review,helper,agent,task}`)
 
 - **Property:** Python wrappers honor locking, wire-protocol, redirect-cycle, git-push option/tag parsing, ambiguous save fail-closed handling, synchronous turn-prep locking, `Root.prune` TOCTOU safety, and file-locking duties assumed by the formal models or outside Rattle.
 - **Harm if broken:** Even with sound Rattle cores, a broken lock order, `--end-of-options` push-gate bypass, unpeeled nested tag, ambiguous save split-brain, `Root.prune` race, or missing file lock breaks safety at the OS or subprocess boundary.
@@ -119,6 +126,7 @@ Always verify the Rattle proof targets alone **before** running unit tests, so a
 (cd helper-verify && bazel build --jobs=2 //batch:batch && bazel shutdown) &&
 (cd store-core && bazel build --jobs=2 //catalog:catalog //reads:reads //sync:sync && bazel shutdown) &&
 (cd delivery-core && bazel build --jobs=2 //history:history //desk:desk //signs:signs && bazel shutdown) &&
+(cd compactor-core && bazel build --jobs=2 //backoff:backoff //scheduler:scheduler && bazel shutdown) &&
 (cd session-reader && bazel build --jobs=2 //bookmark:bookmark //pages:pages //settle:settle && bazel shutdown)
 ```
 
@@ -137,7 +145,7 @@ rg -n '\baxiom\b|\bunproved\b|proved\s*=\s*False|\bsorry\b|\bunsafe\b' \
   --glob '!session-reader/reader/src/command.rt' \
   --glob '!session-reader/reader/BUILD.bazel' \
   memory-verify/ review-verify/ chat-verify/ helper-verify/ \
-  store-core/ delivery-core/ session-reader/
+  store-core/ delivery-core/ compactor-core/ session-reader/
 ```
 
 Expected result: exit status `1` (zero matches).
@@ -147,6 +155,7 @@ Expected result: exit status `1` (zero matches).
 ```sh
 (cd store-core && bazel build --jobs=2 //program:program && install -D bazel-bin/program/program out/agentkit-store-core && bazel test --jobs=2 //program:program_test) &&
 (cd delivery-core && bazel build --jobs=2 //program:program && install -D bazel-bin/program/program out/agentkit-delivery-core && bazel test --jobs=2 //program:program_test) &&
+(cd compactor-core && bazel build --jobs=2 //program:program && install -D bazel-bin/program/program out/agentkit-compactor-core && bazel test --jobs=2 //program:program_test) &&
 (cd session-reader && bazel build --jobs=2 //reader:reader && install -D bazel-bin/reader/reader out/agentkit-session-reader && bazel test --jobs=2 //archive:archive_test //events:events_test //json:json_test //views:views_test //reader:reader_test)
 ```
 
@@ -154,12 +163,13 @@ Expected result: exit status `1` (zero matches).
 
 ### Step 3: Lightweight Python boundary and glue tests
 
-Point the Python tests at the freshly built `store-core`, `delivery-core`, and `session-reader` executables and unset `AGENT_LAUNCH_HOOK` so local launch hooks do not interfere with test subprocesses:
+Point the Python tests at the freshly built `store-core`, `delivery-core`, `compactor-core`, and `session-reader` executables and unset `AGENT_LAUNCH_HOOK` so local launch hooks do not interfere with test subprocesses:
 
 ```sh
 env -u AGENT_LAUNCH_HOOK \
   AGENTKIT_STORE_CORE_BIN="$PWD/store-core/out/agentkit-store-core" \
   AGENTKIT_DELIVERY_CORE_BIN="$PWD/delivery-core/out/agentkit-delivery-core" \
+  AGENTKIT_COMPACTOR_CORE_BIN="$PWD/compactor-core/out/agentkit-compactor-core" \
   AGENTKIT_SESSION_READER_BIN="$PWD/session-reader/out/agentkit-session-reader" \
   python -m pytest -q \
   tests/store/test_store_core.py \
@@ -169,6 +179,7 @@ env -u AGENT_LAUNCH_HOOK \
   tests/chat/test_store_invariants.py \
   tests/chat/test_wecom_history.py \
   tests/chat/test_wecom_history_e2e.py \
+  tests/memory/test_compactor_core.py \
   tests/memory/test_v3_cross_pool_cas_h7.py \
   tests/memory/test_v3_publish_and_git.py \
   tests/memory/test_v3_review_fixes_publish.py \
@@ -192,9 +203,9 @@ env -u AGENT_LAUNCH_HOOK \
 
 ## Bounds, assumptions, and exclusions
 
-- **Unbounded properties:** `memory-verify/journal` proves WAL crash-recovery atomicity and idempotence for arbitrary transaction lengths (`List JournalOp`), arbitrary key spaces (`ℕ`), and arbitrary crash counts; `memory-verify/conflicts` proves newest-match receipt lookup over arbitrary receipt list lengths (`List Receipt`); `memory-verify/drain`, `review-verify/verdicts`, `chat-verify/wecom`, `helper-verify/batch`, `store-core/`, `delivery-core/`, and `session-reader/` prove their `World`/`Run`/list theorems over arbitrary step sequences and unbounded seat/item lists.
+- **Unbounded properties:** `memory-verify/journal` proves WAL crash-recovery atomicity and idempotence for arbitrary transaction lengths (`List JournalOp`), arbitrary key spaces (`ℕ`), and arbitrary crash counts; `memory-verify/conflicts` proves newest-match receipt lookup over arbitrary receipt list lengths (`List Receipt`); `memory-verify/drain`, `review-verify/verdicts`, `chat-verify/wecom`, `helper-verify/batch`, `store-core/`, `delivery-core/`, `compactor-core/`, and `session-reader/` prove their `World`/`Run`/list theorems over arbitrary step sequences and unbounded seat/item lists.
 - **Assumptions outside the proofs:**
-  - Python callers faithfully translate pool files, SHA-256 digests, redirect tables, receipt logs, ledger rows, ballots, WeCom callbacks/history buckets, and helper state JSON into the modeled rules (`memory-verify/`, `review-verify/`, `chat-verify/`, `helper-verify/`), and faithfully execute subprocess decisions (`store-core/`, `delivery-core/`, `session-reader/`).
+  - Python callers faithfully translate pool files, SHA-256 digests, redirect tables, receipt logs, ledger rows, ballots, WeCom callbacks/history buckets, and helper state JSON into the modeled rules (`memory-verify/`, `review-verify/`, `chat-verify/`, `helper-verify/`), and faithfully execute subprocess decisions (`store-core/`, `delivery-core/`, `compactor-core/`, `session-reader/`).
   - `publish()` acquires `LOCK_EX` on the target pool (and `LOCK_SH` on `synced` in `synced -> local` order when `synced_root` is provided; local-only publishes with `synced_root=None` take no `synced` lock and fall back to recorded snapshot revisions), rejects duplicate `FileOp.rel_path`, and verifies CAS preconditions before writing `committed.json`.
   - `atomic_write_json` and `atomic_write_bytes` fsync temp file contents before atomic `os.replace`/`os.link`, and `apply_committed_journal_locked` fsyncs the journal directory before applying ops and every skipped or deleted op's parent directory before unlinking the journal (note `helper/_fs.py` fsyncs the temp file before rename without parent-directory `fsync`; process-crash safe, not sudden-power-loss durable), and no external writer mutates pool files concurrently during replay.
   - SQLite serializes per-key privacy/push verdict upserts, `Root.lock()` serializes helper workers and `Root.prune()`, and WeCom group updates are serialized per group.
@@ -220,6 +231,8 @@ When changing a spec, proof, or modeled rule, prove that the Rattle proof target
 5. **Review verdict & tie-break checks (`review-verify/`):** Save backups via `mktemp`. Make the `FastVerdict` arm of `save` ignore `Finish` in `review-verify/verdicts/src/lib.rt` (confirm `//verdicts:verdicts` fails), or change `pass > block` to `pass >= block` in `review-verify/quorum/src/lib.rt` (confirm `//quorum:quorum` fails). Restore and rebuild.
 6. **WeCom active-window check (`chat-verify/wecom`):** Save backups via `mktemp`. Remove `stamp <= end` from `history` in `chat-verify/wecom/src/lib.rt` (and also from `classify` in `chat-verify/wecom/specs/Base.antt`), run `(cd chat-verify && bazel build --jobs=2 //wecom:wecom)`, and confirm `outside` rejects the change. Restore and rebuild.
 7. **Helper receipt & watermark checks (`helper-verify/batch`):** Save backups via `mktemp`. Mutate `helper-verify/batch/src/lib.rt` (and `specs/Base.antt`) to preserve invalidated receipts on `round_covers == false` or leap `stateful_cursor_seen` past `mark.line` on rotation, or clear `delivered` before queue unlink in `specs/World.antt`, run `(cd helper-verify && bazel build --jobs=2 //batch:batch)`, and confirm rejection. Restore and rebuild.
+
+8. **Compactor scheduler & backoff checks (`compactor-core/`):** Save backups via `mktemp`. Drop `!defer` in `decide_stage` in `compactor-core/scheduler/src/lib.rt` (confirm `//scheduler:scheduler` rejects `StageResult`), or set `failure_delay` at `0` to `0` in both `compactor-core/backoff/src/lib.rt` and `compactor-core/backoff/specs/Base.antt` (confirm `//backoff:backoff` rejects `failure_delay_bounds` and `channel_failure_blocks_immediate_retry`). Restore and rebuild.
 
 After restoring the backup file, re-run Step 1 to confirm a clean pass.
 

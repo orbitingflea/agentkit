@@ -1,0 +1,68 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, None, Option, Some, length, ◌++◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.backoff.specs.Base use In
+from Rattle.core.specs.Traits.Cmp use IsAtMost
+from Rattle.scheduler.crate.given use
+    eligible_patrol_channels-given, filter_eligible_buffer-given, has_eligible_patrol-given,
+    pick_oversized_channel-given, pick_patrol_channel-given, take_batch_ids-given
+from Rattle.scheduler.specs use
+    BufferEligible, OversizedEligible, PatrolEligible, count_eligible, oversized_cmp, patrol_cmp, take_ids
+from Rattle.scheduler.types use BufferItem, ChannelInfo, PatrolCandidate
+
+abbrev pub has_eligible_patrol {𝓁} : has_eligible_patrol-given {𝓁, _}
+has_eligible_patrol = record {
+  loop-ch = λ now.
+    ((c : ChannelInfo) → In c now.ch-iterator → In c now.channels.now)
+      × ((c : ChannelInfo) → In c now.channels.now → PatrolEligible c now.now → In c now.ch-iterator);
+}
+
+abbrev pub eligible_patrol_channels {𝓁} : eligible_patrol_channels-given {𝓁, _}
+eligible_patrol_channels = record {
+  loop-ch = λ now.
+    ((c : ChannelInfo) → In c now.ch-iterator → In c now.channels.now)
+      × ((c : ChannelInfo) → In c now.kept → In c now.channels.now × PatrolEligible c now.now)
+      × ((c : ChannelInfo) → In c now.channels.now → PatrolEligible c now.now → In c now.kept ⊎ In c now.ch-iterator);
+}
+
+abbrev pub pick_patrol_channel {𝓁} : pick_patrol_channel-given {𝓁, _}
+pick_patrol_channel = record {
+  loop-cand = λ now.
+    ((c : PatrolCandidate) → In c now.cand-iterator → In c now.candidates.now)
+      × elim now.best [
+          | None ↦ (c : PatrolCandidate) → In c now.candidates.now → In c now.cand-iterator
+          | Some best ↦
+            In best now.candidates.now
+              × ((other : PatrolCandidate) → In other now.candidates.now → IsAtMost patrol_cmp best other ⊎ In other now.cand-iterator)
+        ];
+}
+
+abbrev pub pick_oversized_channel {𝓁} : pick_oversized_channel-given {𝓁, _}
+pick_oversized_channel = record {
+  loop-ch = λ now.
+    ((c : ChannelInfo) → In c now.ch-iterator → In c now.channels.now)
+      × elim now.best [
+          | None ↦ (c : ChannelInfo) → In c now.channels.now → OversizedEligible c now.drawer_soft_max now.now → In c now.ch-iterator
+          | Some best ↦
+            In best now.channels.now
+              × OversizedEligible best now.drawer_soft_max now.now
+              × ((other : ChannelInfo) → In other now.channels.now → OversizedEligible other now.drawer_soft_max now.now → IsAtMost oversized_cmp best other ⊎ In other now.ch-iterator)
+        ];
+}
+
+abbrev pub filter_eligible_buffer {𝓁} : filter_eligible_buffer-given {𝓁, _}
+filter_eligible_buffer = record {
+  loop-item = λ now.
+    (length now.kept + count_eligible now.item-iterator now.now ≡ count_eligible now.items.now now.now)
+      × ((item : BufferItem) → In item now.item-iterator → In item now.items.now)
+      × ((item : BufferItem) → In item now.kept → In item now.items.now × BufferEligible item now.now)
+      × ((item : BufferItem) → In item now.items.now → BufferEligible item now.now → In item now.kept ⊎ In item now.item-iterator);
+}
+
+abbrev pub take_batch_ids {𝓁} : take_batch_ids-given {𝓁, _}
+take_batch_ids = record {
+  loop-item = λ now.
+    (length now.out ≤ now.max_len)
+      × (now.out ++ take_ids (now.max_len - length now.out) now.item-iterator ≡ take_ids now.max_len now.sorted_items.now);
+}

@@ -1,0 +1,298 @@
+//! Starvation-free Compactor scheduler implementing the R6 priority ordering.
+//!
+//! All timestamps and intervals are integer microseconds (`u64`).
+//! `decide_stage` returns `StageDecision::NeedPatrol` if and only if patrol wins selection,
+//! allowing the caller to load 14-day miss counts lazily before calling `pick_patrol_channel`.
+//!
+//! External assumptions (not checkable inside this module):
+//! 1. Caller supplies consistent per-channel metadata and backoff timestamps for the same snapshot.
+//! 2. `pool_rank` matches canonical item pool ordering (0 = synced, 1 = local, 2 = other).
+
+#![targets("x86_64-linux")]
+#![total]
+
+use backoff::is_oversized;
+use core::cmp::Ordering;
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct Policy {
+    pub min_gap_us: u64,
+    pub patrol_interval_us: u64,
+    pub buffer_max_age_us: u64,
+    pub buffer_high: usize,
+    pub buffer_batch_size: usize,
+    pub drawer_soft_max: u64,
+}
+
+#[derive(Clone, Copy, Drop, PartialEq, Eq)]
+pub struct ClockState {
+    pub last_run_at: u64,
+    pub last_patrol_at: u64,
+}
+
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct ChannelInfo {
+    pub slug: String,
+    pub checked: String,
+    pub member_count: u64,
+    pub is_global: bool,
+    pub retry_after: u64,
+    pub no_progress_until: u64,
+}
+
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct PatrolCandidate {
+    pub slug: String,
+    pub checked: String,
+    pub miss_count: u64,
+}
+
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct BufferItem {
+    pub item_id: String,
+    pub created_at: u64,
+    pub pool_rank: u64,
+    pub flush_retry_after: u64,
+}
+
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct PatrolPick {
+    pub slug: String,
+    pub checked: String,
+}
+
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct OversizedPick {
+    pub slug: String,
+    pub member_count: u64,
+}
+
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub enum StageDecision {
+    NeedPatrol,
+    AgedBuffer(Vec<String>, u64),
+    Oversized(String, u64),
+    HighBuffer(Vec<String>, usize),
+    Idle,
+}
+
+pub fn patrol_due(last_patrol_at: u64, patrol_interval_us: u64, now: u64) -> bool
+    ensures { (result ≡ true) ↔ specs.PatrolDue last_patrol_at patrol_interval_us now }
+{
+    now >= last_patrol_at && (now - last_patrol_at) >= patrol_interval_us
+}
+
+pub fn should_defer_patrol(clock: &ClockState, policy: &Policy) -> bool
+    ensures { (result ≡ true) ↔ specs.ShouldDeferPatrol clock.now policy.now }
+{
+    policy.min_gap_us > 0
+        && policy.patrol_interval_us <= policy.min_gap_us
+        && clock.last_patrol_at > 0
+        && clock.last_patrol_at >= clock.last_run_at
+}
+
+pub fn channel_patrol_eligible(ch: &ChannelInfo, now: u64) -> bool
+    ensures { (result ≡ true) ↔ specs.PatrolEligible ch.now now }
+{
+    ch.retry_after <= now && !(ch.is_global && ch.member_count == 0)
+}
+
+pub fn channel_oversized_eligible(ch: &ChannelInfo, drawer_soft_max: u64, now: u64) -> bool
+    ensures { (result ≡ true) ↔ specs.OversizedEligible ch.now drawer_soft_max now }
+{
+    is_oversized(ch.member_count, drawer_soft_max)
+        && ch.retry_after <= now
+        && ch.no_progress_until <= now
+}
+
+pub fn buffer_item_eligible(item: &BufferItem, now: u64) -> bool
+    ensures { (result ≡ true) ↔ specs.BufferEligible item.now now }
+{
+    item.flush_retry_after <= now
+}
+
+pub fn has_eligible_patrol(channels: &Vec<ChannelInfo>, now: u64) -> bool
+    ensures { (result ≡ true) ↔ specs.HasPatrolCandidate channels.now now }
+{
+    for ch in channels {
+        if channel_patrol_eligible(ch, now) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn eligible_patrol_channels(channels: &Vec<ChannelInfo>, now: u64) -> Vec<ChannelInfo>
+    ensures { specs.EligiblePatrolList channels.now now result }
+{
+    let mut kept = Vec::new();
+    for ch in channels {
+        if channel_patrol_eligible(ch, now) {
+            kept.push(ch.clone());
+        }
+    }
+    kept
+}
+
+pub fn compare_patrol(a: &PatrolCandidate, b: &PatrolCandidate) -> Ordering
+    ensures { result ≡ specs.patrol_cmp a.now b.now }
+{
+    a.checked
+        .cmp(&b.checked)
+        .then(b.miss_count.cmp(&a.miss_count))
+        .then(a.slug.cmp(&b.slug))
+}
+
+pub fn pick_patrol_channel(candidates: &Vec<PatrolCandidate>) -> Option<PatrolPick>
+    ensures { specs.PickedPatrol candidates.now result }
+{
+    let mut best: Option<PatrolCandidate> = None;
+    for cand in candidates {
+        let take = match &best {
+            None => true,
+            Some(current) => compare_patrol(cand, current) == Ordering::Less,
+        };
+        if take {
+            best = Some(cand.clone());
+        }
+    }
+    match best {
+        None => None,
+        Some(chosen) => Some(PatrolPick {
+            slug: chosen.slug,
+            checked: chosen.checked,
+        }),
+    }
+}
+
+pub fn compare_oversized(a: &ChannelInfo, b: &ChannelInfo) -> Ordering
+    ensures { result ≡ specs.oversized_cmp a.now b.now }
+{
+    b.member_count.cmp(&a.member_count).then(a.slug.cmp(&b.slug))
+}
+
+pub fn pick_oversized_channel(
+    channels: &Vec<ChannelInfo>,
+    drawer_soft_max: u64,
+    now: u64,
+) -> Option<OversizedPick>
+    ensures { specs.PickedOversized channels.now drawer_soft_max now result }
+{
+    let mut best: Option<ChannelInfo> = None;
+    for ch in channels {
+        if !channel_oversized_eligible(ch, drawer_soft_max, now) {
+            continue;
+        }
+        let take = match &best {
+            None => true,
+            Some(current) => compare_oversized(ch, current) == Ordering::Less,
+        };
+        if take {
+            best = Some(ch.clone());
+        }
+    }
+    match best {
+        None => None,
+        Some(chosen) => Some(OversizedPick {
+            slug: chosen.slug,
+            member_count: chosen.member_count,
+        }),
+    }
+}
+
+pub fn compare_buffer(a: &BufferItem, b: &BufferItem) -> Ordering
+    ensures { result ≡ specs.buffer_cmp a.now b.now }
+{
+    a.created_at
+        .cmp(&b.created_at)
+        .then(a.pool_rank.cmp(&b.pool_rank))
+        .then(a.item_id.cmp(&b.item_id))
+}
+
+pub fn sort_buffer_items(items: &mut Vec<BufferItem>)
+    ensures sorted { specs.BufferSorted items.new }
+    ensures perm { specs.Reorders items.old items.new }
+{
+    items.sort_by(|a, b| compare_buffer(a, b));
+}
+
+fn filter_eligible_buffer(items: &Vec<BufferItem>, now: u64) -> Vec<BufferItem>
+    ensures { specs.FilteredBuffer items.now now result }
+{
+    let mut kept = Vec::new();
+    for item in items {
+        if buffer_item_eligible(item, now) {
+            kept.push(item.clone());
+        }
+    }
+    kept
+}
+
+pub fn eligible_buffer_sorted(items: &Vec<BufferItem>, now: u64) -> Vec<BufferItem>
+    ensures { specs.EligibleBufferSorted items.now now result }
+{
+    let mut kept = filter_eligible_buffer(items, now);
+    sort_buffer_items(&mut kept);
+    kept
+}
+
+pub fn take_batch_ids(sorted_items: &Vec<BufferItem>, max_len: usize) -> Vec<String>
+    ensures { specs.BatchIds sorted_items.now max_len result }
+{
+    let mut out = Vec::new();
+    for item in sorted_items {
+        if out.len() >= max_len {
+            break;
+        }
+        out.push(item.item_id.clone());
+    }
+    out
+}
+
+pub fn select_flush_batch(mut items: Vec<BufferItem>, batch_size: usize) -> Vec<String>
+    ensures { specs.FlushSelection items batch_size result }
+{
+    sort_buffer_items(&mut items);
+    take_batch_ids(&items, batch_size)
+}
+
+pub fn decide_stage(
+    channels: &Vec<ChannelInfo>,
+    buffer: &Vec<BufferItem>,
+    clock: &ClockState,
+    policy: &Policy,
+    now: u64,
+) -> StageDecision
+    ensures { specs.StageResult channels.now buffer.now clock.now policy.now now result }
+{
+    let due = patrol_due(clock.last_patrol_at, policy.patrol_interval_us, now);
+    let has_patrol = due && has_eligible_patrol(channels, now);
+    let defer = should_defer_patrol(clock, policy);
+    if has_patrol && !defer {
+        return StageDecision::NeedPatrol;
+    }
+
+    let eligible_buf = eligible_buffer_sorted(buffer, now);
+    if let Some((oldest, _)) = eligible_buf.split_first() {
+        let oldest_age_us = now.saturating_sub(oldest.created_at);
+        if oldest_age_us >= policy.buffer_max_age_us {
+            let batch = take_batch_ids(&eligible_buf, policy.buffer_batch_size);
+            return StageDecision::AgedBuffer(batch, oldest_age_us);
+        }
+    }
+
+    if let Some(over) = pick_oversized_channel(channels, policy.drawer_soft_max, now) {
+        return StageDecision::Oversized(over.slug, over.member_count);
+    }
+
+    if eligible_buf.len() >= policy.buffer_high {
+        let batch = take_batch_ids(&eligible_buf, policy.buffer_batch_size);
+        return StageDecision::HighBuffer(batch, eligible_buf.len());
+    }
+
+    if has_patrol {
+        return StageDecision::NeedPatrol;
+    }
+
+    StageDecision::Idle
+}

@@ -1,0 +1,107 @@
+from native.Bool use eqb, ltb
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, min, true, ℕ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≢◌, ◌⊎◌
+from Rattle.backoff.types use ChannelProgress, ItemBackoff
+
+abbrev pub Text : Type 0
+Text = List ℕ
+
+abbrev pub In : {A : Type 0} → A → List A → Type 0
+In _ [] = ⊥
+In item (first ∷ rest) = (item ≡ first) ⊎ In item rest
+
+abbrev pub u64_max : ℕ
+u64_max = 2 ^ 64 - 1
+
+abbrev pub sat_add : ℕ → ℕ → ℕ
+sat_add a b = min (a + b) u64_max
+
+abbrev pub failure_delay : ℕ → ℕ
+failure_delay n =
+  cond (eqb n 0) 600000000
+    (cond (eqb n 1) 1800000000
+      (cond (eqb n 2) 3600000000
+        (cond (eqb n 3) 7200000000 21600000000)))
+
+abbrev pub no_progress_delay : ℕ → ℕ
+no_progress_delay n =
+  cond (eqb n 0) 3600000000
+    (cond (eqb n 1) 7200000000
+      (cond (eqb n 2) 14400000000
+        (cond (eqb n 3) 28800000000 86400000000)))
+
+abbrev pub WithinMinGap : ℕ → ℕ → ℕ → Type 0
+WithinMinGap last_at min_gap_us now =
+  (0 < last_at) × ((now < last_at) ⊎ ((last_at ≤ now) × (now - last_at < min_gap_us)))
+
+abbrev pub Oversized : ℕ → ℕ → Type 0
+Oversized member_count soft_max = soft_max < member_count
+
+abbrev pub Undersized : Bool → ℕ → ℕ → Type 0
+Undersized is_global member_count soft_min = (is_global ≡ false) × (member_count < soft_min)
+
+abbrev pub after_channel_failure : ChannelProgress → ℕ → Option Text → ChannelProgress
+after_channel_failure prog now cursor = record {
+  slug = prog.slug;
+  retry_after = sat_add now (failure_delay prog.failures);
+  failures = sat_add prog.failures 1;
+  no_progress_until = prog.no_progress_until;
+  no_progress_count = prog.no_progress_count;
+  cursor_item_id = elim cursor [ Some c ↦ c | None ↦ prog.cursor_item_id ];
+  small_streak = prog.small_streak;
+}
+
+abbrev pub after_page_progress : ChannelProgress → Text → ChannelProgress
+after_page_progress prog cursor = record {
+  slug = prog.slug;
+  retry_after = 0;
+  failures = 0;
+  no_progress_until = prog.no_progress_until;
+  no_progress_count = prog.no_progress_count;
+  cursor_item_id = cursor;
+  small_streak = prog.small_streak;
+}
+
+abbrev pub is_under_bool : Bool → ℕ → ℕ → Bool
+is_under_bool true _ _ = false
+is_under_bool false count soft_min = ltb count soft_min
+
+abbrev pub is_over_bool : ℕ → ℕ → Bool
+is_over_bool count soft_max = ltb soft_max count
+
+abbrev pub after_channel_completed : ChannelProgress → Bool → ℕ → ℕ → ℕ → ℕ → Bool → ChannelProgress
+after_channel_completed prog is_global member_count soft_min soft_max now was_oversized = record {
+  slug = prog.slug;
+  retry_after = 0;
+  failures = 0;
+  no_progress_until =
+    cond (is_over_bool member_count soft_max)
+      (cond was_oversized (sat_add now (no_progress_delay prog.no_progress_count)) prog.no_progress_until)
+      0;
+  no_progress_count =
+    cond (is_over_bool member_count soft_max)
+      (cond was_oversized (sat_add prog.no_progress_count 1) prog.no_progress_count)
+      0;
+  cursor_item_id = [];
+  small_streak =
+    cond (is_under_bool is_global member_count soft_min)
+      (sat_add prog.small_streak 1)
+      0;
+}
+
+abbrev pub after_buffer_failure : ItemBackoff → ℕ → ItemBackoff
+after_buffer_failure backoff now = record {
+  item_id = backoff.item_id;
+  flush_retry_after = sat_add now (failure_delay backoff.failures);
+  failures = sat_add backoff.failures 1;
+}
+
+abbrev pub PrunedChannels : List ChannelProgress → List Text → List ChannelProgress → Type 0
+PrunedChannels entries live kept =
+  ((e : ChannelProgress) → In e kept → In e entries × In e.slug live)
+    × ((e : ChannelProgress) → In e entries → In e.slug live → In e kept)
+
+abbrev pub PrunedBuffer : List ItemBackoff → List Text → List ItemBackoff → Type 0
+PrunedBuffer entries live kept =
+  ((e : ItemBackoff) → In e kept → In e entries × In e.item_id live)
+    × ((e : ItemBackoff) → In e entries → In e.item_id live → In e kept)

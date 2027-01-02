@@ -48,6 +48,7 @@ _DRAINER_ENV_KEYS = frozenset(
         "LANG",
         "PYTHONPATH",
         "TMPDIR",
+        "AGENTKIT_COMPACTOR_CORE_BIN",
         "AGENTKIT_LAUNCH_HOOK",
         "AGENTKIT_STORE_CONFIG",
         "AGENT_LAUNCH_HOOK",

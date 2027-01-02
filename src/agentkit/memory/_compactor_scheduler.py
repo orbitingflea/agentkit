@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
-from collections.abc import Callable, Mapping, Sequence
+import math
+import os
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal, TypeVar
+from urllib.parse import unquote
 
-from agentkit.memory import CompactorConfig, Pool
+from agentkit.memory import AgentKitMemoryError, CompactorConfig, Pool
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._locks import (
     _LOCKS_DIRNAME,
@@ -20,30 +27,13 @@ from agentkit.memory._locks import (
     state_subdir,
 )
 from agentkit.memory._quota import record_profile_quota_backoff
-from agentkit.memory._routing import (
-    Channel,
-    PoolRouting,
-    is_channel_oversized,
-    is_channel_undersized,
-)
+from agentkit.memory._routing import PoolRouting
 
 UnitKind = Literal["patrol", "oversized", "buffer"]
-
+COMPACTOR_CORE_PROGRAM = "agentkit-compactor-core"
 _COMPACTOR_DIRNAME = "compactor"
-_FAILURE_BACKOFFS: tuple[float, ...] = (
-    600.0,
-    1800.0,
-    3600.0,
-    7200.0,
-    21600.0,
-)
-_NO_PROGRESS_BACKOFFS: tuple[float, ...] = (
-    3600.0,
-    7200.0,
-    14400.0,
-    28800.0,
-    86400.0,
-)
+_US = 1_000_000
+_U64_MAX = (1 << 64) - 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +79,184 @@ class CompactorState:
 
 
 _Record = TypeVar("_Record", ChannelProgress, ItemBackoff, CompactorState)
+_Field = str | int
+
+
+def _core_bin() -> str:
+    program = os.environ.get("AGENTKIT_COMPACTOR_CORE_BIN") or shutil.which(
+        COMPACTOR_CORE_PROGRAM
+    )
+    if not program:
+        raise AgentKitMemoryError(f"{COMPACTOR_CORE_PROGRAM} is not installed")
+    return program
+
+
+def _line(row: Sequence[_Field]) -> bytes:
+    parts = (
+        str(v)
+        .replace("%", "%25")
+        .replace("\t", "%09")
+        .replace("\n", "%0A")
+        .replace("\r", "%0D")
+        for v in row
+    )
+    return ("\t".join(parts) + "\n").encode("utf-8")
+
+
+def _unline(raw: bytes) -> list[str]:
+    try:
+        text = raw.decode("utf-8", errors="strict")
+        return [
+            unquote(part, errors="strict")
+            for part in text.removesuffix("\n").removesuffix("\r").split("\t")
+        ]
+    except UnicodeDecodeError as exc:
+        raise _bad_reply([repr(raw)]) from exc
+
+
+def _us(seconds: float) -> int:
+    if not math.isfinite(seconds) or seconds <= 0.0:
+        return 0
+    if seconds >= _U64_MAX / _US:
+        return _U64_MAX
+    return min(_U64_MAX, max(1, round(seconds * _US)))
+
+
+def _u(value: int) -> int:
+    return min(_U64_MAX, max(0, value))
+
+
+def _bad_reply(reply: Sequence[str]) -> AgentKitMemoryError:
+    return AgentKitMemoryError(
+        f"unknown answer from {COMPACTOR_CORE_PROGRAM}: {list(reply)}"
+    )
+
+
+def _nat(text: str, reply: Sequence[str]) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise _bad_reply(reply) from exc
+    if value < 0:
+        raise _bad_reply(reply)
+    return value
+
+
+def _ask(
+    rows: Iterable[Sequence[_Field]],
+    on_need_miss: Callable[[], Iterable[Sequence[_Field]]] | None = None,
+) -> list[list[str]]:
+    payload = b"".join(map(_line, rows))
+    if on_need_miss is None:
+        try:
+            proc = subprocess.run(
+                [_core_bin()], input=payload, capture_output=True, check=False
+            )
+        except OSError as exc:
+            raise AgentKitMemoryError(
+                f"could not run {COMPACTOR_CORE_PROGRAM}: {exc}"
+            ) from exc
+        if proc.returncode != 0:
+            detail = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise AgentKitMemoryError(
+                f"{COMPACTOR_CORE_PROGRAM} failed with {proc.returncode}: {detail}"
+            )
+        raw_lines = proc.stdout.splitlines()
+        if not raw_lines:
+            raise _bad_reply([])
+        return [_unline(line) for line in raw_lines]
+
+    with tempfile.TemporaryFile() as err_file:
+        try:
+            pop = subprocess.Popen(
+                [_core_bin()],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=err_file,
+            )
+        except OSError as exc:
+            raise AgentKitMemoryError(
+                f"could not run {COMPACTOR_CORE_PROGRAM}: {exc}"
+            ) from exc
+        with pop:
+            assert pop.stdin and pop.stdout
+            reply: list[str] | None = None
+            trailing = b""
+            try:
+                pop.stdin.write(payload)
+                pop.stdin.flush()
+                first = pop.stdout.readline()
+                reply = _unline(first) if first else None
+                if reply == ["need_miss_counts"]:
+                    pop.stdin.write(b"".join(map(_line, on_need_miss())))
+                    pop.stdin.flush()
+                    second = pop.stdout.readline()
+                    reply = _unline(second) if second else None
+            except BrokenPipeError:
+                reply = None
+            finally:
+                with contextlib.suppress(OSError):
+                    pop.stdin.close()
+            trailing = pop.stdout.read()
+            rc = pop.wait()
+        err_file.seek(0)
+        stderr = err_file.read()
+    if rc != 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()
+        raise AgentKitMemoryError(
+            f"{COMPACTOR_CORE_PROGRAM} failed with {rc}: {detail}"
+        )
+    if reply is None or trailing:
+        raise _bad_reply(reply or [])
+    return [reply]
+
+
+def _ask1(rows: Iterable[Sequence[_Field]]) -> list[str]:
+    replies = _ask(rows)
+    if len(replies) != 1:
+        raise _bad_reply(replies[0])
+    return replies[0]
+
+
+def _prog(slug: str, p: ChannelProgress) -> tuple[_Field, ...]:
+    return (
+        slug,
+        _us(p.retry_after),
+        _u(p.failures),
+        _us(p.no_progress_until),
+        _u(p.no_progress_count),
+        p.cursor_item_id,
+        _u(p.small_streak),
+    )
+
+
+def _mutate_channel(
+    state: CompactorState, slug: str, cmd: str, *extra: _Field, now: float
+) -> None:
+    p = state.channels.get(slug, ChannelProgress())
+    r = _ask1([(cmd, *_prog(slug, p), *extra)])
+    match r:
+        case [
+            "channel",
+            out_slug,
+            retry,
+            fails,
+            np_until,
+            np_cnt,
+            cursor,
+            streak,
+        ] if out_slug == slug:
+            state.channels[out_slug] = ChannelProgress(
+                _nat(retry, r) / _US,
+                _nat(fails, r),
+                _nat(np_until, r) / _US,
+                _nat(np_cnt, r),
+                cursor,
+                _nat(streak, r),
+            )
+            state.last_run_at = now
+        case _:
+            raise _bad_reply(r)
 
 
 def compactor_lock_path(state_dir: Path, pool: Pool) -> Path:
@@ -102,7 +270,6 @@ def compactor_state_path(state_dir: Path, pool: Pool) -> Path:
 
 
 def _load_fields(cls: type[_Record], entry: Mapping[str, Any]) -> _Record:
-    """Build `cls` from the scalar fields of `entry`; a bad value becomes the default."""
     record = cls()
     for f in fields(cls):
         default, value = getattr(record, f.name), entry.get(f.name)
@@ -119,9 +286,7 @@ def _load_records(cls: type[_Record], entries: object) -> dict[str, _Record]:
     if not isinstance(entries, dict):
         return {}
     return {
-        key: _load_fields(cls, entry)
-        for key, entry in entries.items()
-        if key and isinstance(entry, dict)
+        k: _load_fields(cls, v) for k, v in entries.items() if k and isinstance(v, dict)
     }
 
 
@@ -151,45 +316,55 @@ def save_compactor_state(state_dir: Path, pool: Pool, state: CompactorState) -> 
 
 def prune_compactor_state(state: CompactorState, routing: PoolRouting) -> None:
     """Drop stale backoff entries for channels or buffer items no longer present."""
-    for slug in state.channels.keys() - routing.channels.keys():
-        del state.channels[slug]
-    for iid in state.buffer_items.keys() - set(routing.buffer_ids):
-        del state.buffer_items[iid]
-
-
-def _delay(backoffs: Sequence[float], tries: int) -> float:
-    return backoffs[min(tries, len(backoffs) - 1)]
+    replies = _ask(
+        [
+            ("prune",),
+            *(("channel", *_prog(s, p)) for s, p in state.channels.items()),
+            *(("live_channel", s) for s in routing.channels),
+            *(
+                ("buffer", i, _us(b.flush_retry_after), _u(b.failures))
+                for i, b in state.buffer_items.items()
+            ),
+            *(("live_buffer", i) for i in routing.buffer_ids),
+        ]
+    )
+    if replies[-1] != ["done"]:
+        raise _bad_reply(replies[-1])
+    kept_ch, kept_buf = set[str](), set[str]()
+    for row in replies[:-1]:
+        match row:
+            case ["channel", slug]:
+                kept_ch.add(slug)
+            case ["buffer", iid]:
+                kept_buf.add(iid)
+            case _:
+                raise _bad_reply(row)
+    state.channels = {s: p for s, p in state.channels.items() if s in kept_ch}
+    state.buffer_items = {i: b for i, b in state.buffer_items.items() if i in kept_buf}
 
 
 def record_channel_failure(
-    state: CompactorState,
-    slug: str,
-    *,
-    now: float,
-    cursor_item_id: str | None = None,
+    state: CompactorState, slug: str, *, now: float, cursor_item_id: str | None = None
 ) -> None:
     """Apply exponential per-channel backoff so a failing channel never starves peers."""
-    prog = state.channels.setdefault(slug, ChannelProgress())
-    prog.retry_after = now + _delay(_FAILURE_BACKOFFS, prog.failures)
-    prog.failures += 1
-    if cursor_item_id is not None:
-        prog.cursor_item_id = cursor_item_id
-    state.last_run_at = now
+    _mutate_channel(
+        state,
+        slug,
+        "record_channel_failure",
+        _us(now),
+        int(cursor_item_id is not None),
+        cursor_item_id or "",
+        now=now,
+    )
 
 
 def record_channel_page_progress(
-    state: CompactorState,
-    slug: str,
-    *,
-    cursor_item_id: str,
-    now: float,
+    state: CompactorState, slug: str, *, cursor_item_id: str, now: float
 ) -> None:
     """Checkpoint page progress mid-channel without advancing `channel.checked`."""
-    prog = state.channels.setdefault(slug, ChannelProgress())
-    prog.cursor_item_id = cursor_item_id
-    prog.failures = 0
-    prog.retry_after = 0.0
-    state.last_run_at = now
+    _mutate_channel(
+        state, slug, "record_channel_page_progress", cursor_item_id, now=now
+    )
 
 
 def record_compactor_outage(
@@ -227,25 +402,17 @@ def record_channel_completed(
     was_oversized: bool,
 ) -> None:
     """Clear channel cursor/retry backoff, update `small_streak` and oversized `no_progress_until`."""
-    prog = state.channels.setdefault(slug, ChannelProgress())
-    prog.cursor_item_id = ""
-    prog.failures = 0
-    prog.retry_after = 0.0
-    if is_channel_undersized(slug, member_count, policy.drawer_soft_min):
-        prog.small_streak += 1
-    else:
-        prog.small_streak = 0
-
-    if not is_channel_oversized(member_count, policy.drawer_soft_max):
-        prog.no_progress_until = 0.0
-        prog.no_progress_count = 0
-    elif was_oversized:
-        prog.no_progress_until = now + _delay(
-            _NO_PROGRESS_BACKOFFS, prog.no_progress_count
-        )
-        prog.no_progress_count += 1
-
-    state.last_run_at = now
+    _mutate_channel(
+        state,
+        slug,
+        "record_channel_completed",
+        _u(member_count),
+        _u(policy.drawer_soft_min),
+        _u(policy.drawer_soft_max),
+        _us(now),
+        int(was_oversized),
+        now=now,
+    )
     if was_patrol:
         state.last_patrol_at = now
 
@@ -254,86 +421,121 @@ def record_buffer_item_failure(
     state: CompactorState, item_id: str, *, now: float
 ) -> None:
     """Apply exponential per-item `flush_retry_after` backoff preventing HOL blocking."""
-    backoff = state.buffer_items.setdefault(item_id, ItemBackoff())
-    backoff.flush_retry_after = now + _delay(_FAILURE_BACKOFFS, backoff.failures)
-    backoff.failures += 1
+    b = state.buffer_items.get(item_id, ItemBackoff())
+    r = _ask1(
+        [
+            (
+                "record_buffer_failure",
+                item_id,
+                _us(b.flush_retry_after),
+                _u(b.failures),
+                _us(now),
+            )
+        ]
+    )
+    match r:
+        case ["buffer", out_id, retry, fails] if out_id == item_id:
+            state.buffer_items[out_id] = ItemBackoff(
+                _nat(retry, r) / _US, _nat(fails, r)
+            )
+        case _:
+            raise _bad_reply(r)
 
 
 def is_within_min_gap(last_at: float, policy: CompactorConfig, now: float) -> bool:
     """Return True when `last_at` is still inside `policy.min_gap_minutes`."""
-    return last_at > 0.0 and (now - last_at) < policy.min_gap_minutes * 60.0
-
-
-def patrol_sort_key(
-    ch: Channel, miss_counts: Mapping[str, int]
-) -> tuple[str, int, str]:
-    """Canonical channel patrol priority key: oldest checked, highest misses, slug."""
-    return (ch.checked, -miss_counts.get(ch.slug, 0), ch.slug)
-
-
-def sort_buffer_by_age(
-    buffer_ids: Sequence[str],
-    buffer_created_at: Mapping[str, float],
-) -> list[tuple[float, str]]:
-    """Return `(created_epoch, item_id)` sorted oldest-first with deterministic ID tiebreak."""
-    rows = [(buffer_created_at[bid], bid) for bid in buffer_ids]
-    return sorted(rows, key=lambda pair: (pair[0], item_sort_key(pair[1])))
-
-
-def _eligible_buffer_sorted(
-    routing: PoolRouting,
-    state: CompactorState,
-    buffer_created_at: Mapping[str, float],
-    *,
-    now: float,
-) -> list[tuple[float, str]]:
-    eligible_ids = [
-        bid
-        for bid in routing.buffer_ids
-        if (backoff := state.buffer_items.get(bid)) is None
-        or backoff.flush_retry_after <= now
-    ]
-    return sort_buffer_by_age(eligible_ids, buffer_created_at)
-
-
-def _patrol_candidates(
-    routing: PoolRouting,
-    compactor_state: CompactorState,
-    policy: CompactorConfig,
-    now: float,
-) -> list[Channel]:
-    patrol_interval_s = policy.patrol_interval_hours * 3600.0
-    if (now - compactor_state.last_patrol_at) < patrol_interval_s:
-        return []
-    candidates: list[Channel] = []
-    for ch in routing.channels.values():
-        prog = compactor_state.channels.get(ch.slug)
-        if prog is not None and prog.retry_after > now:
-            continue
-        if not ch.members and ch.slug == "global":
-            continue
-        candidates.append(ch)
-    return candidates
-
-
-def _select_patrol_unit(
-    pool: Pool,
-    candidates: Sequence[Channel],
-    miss_counts: Mapping[str, int] | Callable[[], Mapping[str, int]] | None,
-) -> CompactorUnit:
-    if miss_counts is None:
-        counts: Mapping[str, int] = {}
-    elif callable(miss_counts):
-        counts = miss_counts()
-    else:
-        counts = miss_counts
-    chosen = min(candidates, key=lambda ch: patrol_sort_key(ch, counts))
-    return CompactorUnit(
-        kind="patrol",
-        pool=pool,
-        reason=f"reserved periodic patrol (checked={chosen.checked})",
-        channel=chosen.slug,
+    r = _ask1(
+        [
+            (
+                "is_within_min_gap",
+                _us(last_at),
+                _us(policy.min_gap_minutes * 60.0),
+                _us(now),
+            )
+        ]
     )
+    if r in (["1"], ["0"]):
+        return r[0] == "1"
+    raise _bad_reply(r)
+
+
+def _misses(
+    src: Mapping[str, int] | Callable[[], Mapping[str, int]] | None,
+) -> Mapping[str, int]:
+    return {} if src is None else (src() if callable(src) else src)
+
+
+def _buf_rows(
+    routing: PoolRouting,
+    created_at: Mapping[str, float],
+    state: CompactorState | None = None,
+) -> list[tuple[_Field, ...]]:
+    return [
+        (
+            "buf",
+            iid,
+            _us(created_at[iid]),
+            item_sort_key(iid)[0],
+            _us(b.flush_retry_after)
+            if state is not None and (b := state.buffer_items.get(iid))
+            else 0,
+        )
+        for iid in routing.buffer_ids
+    ]
+
+
+def select_flush_unit(
+    routing: PoolRouting,
+    buffer_created_at: Mapping[str, float],
+    policy: CompactorConfig,
+) -> CompactorUnit | None:
+    """Select an explicit flush batch ordered oldest-first by the verified core."""
+    reply = _ask1(
+        [
+            ("select_flush", _u(policy.buffer_batch_size)),
+            *_buf_rows(routing, buffer_created_at),
+        ]
+    )
+    match reply:
+        case ["ok", "idle"]:
+            return None
+        case ["ok", "batch", *ids] if ids:
+            return CompactorUnit(
+                "buffer", routing.pool, "explicit flush", buffer_ids=tuple(ids)
+            )
+        case _:
+            raise _bad_reply(reply)
+
+
+def select_patrol_unit(
+    routing: PoolRouting,
+    miss_counts: Mapping[str, int] | Callable[[], Mapping[str, int]] | None,
+) -> CompactorUnit | None:
+    """Select an explicit patrol channel ordered by the verified core."""
+    if not routing.channels:
+        return None
+    counts = _misses(miss_counts)
+    reply = _ask1(
+        [
+            ("select_patrol",),
+            *(
+                ("cand", ch.slug, ch.checked, _u(counts.get(ch.slug, 0)))
+                for ch in routing.channels.values()
+            ),
+        ]
+    )
+    match reply:
+        case ["ok", "idle"]:
+            return None
+        case ["ok", "patrol", slug, checked]:
+            return CompactorUnit(
+                "patrol",
+                routing.pool,
+                f"explicit patrol (checked={checked})",
+                channel=slug,
+            )
+        case _:
+            raise _bad_reply(reply)
 
 
 def next_unit(
@@ -346,71 +548,73 @@ def next_unit(
     buffer_created_at: Mapping[str, float],
 ) -> CompactorUnit | None:
     """Select the next starvation-free Compactor wake unit per R6 priority ordering."""
-
-    min_gap_s = policy.min_gap_minutes * 60.0
-    patrol_interval_s = policy.patrol_interval_hours * 3600.0
-    patrol_candidates = _patrol_candidates(routing, compactor_state, policy, now)
-    defer_patrol = (
-        bool(patrol_candidates)
-        and min_gap_s > 0.0
-        and patrol_interval_s <= min_gap_s
-        and compactor_state.last_patrol_at > 0.0
-        and compactor_state.last_patrol_at >= compactor_state.last_run_at
-    )
-    if patrol_candidates and not defer_patrol:
-        return _select_patrol_unit(routing.pool, patrol_candidates, miss_counts)
-
-    eligible_buffer = _eligible_buffer_sorted(
-        routing, compactor_state, buffer_created_at, now=now
-    )
-    if eligible_buffer:
-        oldest_ts = eligible_buffer[0][0]
-        oldest_age_s = max(0.0, now - oldest_ts)
-        if oldest_age_s >= policy.buffer_max_age_hours * 3600.0:
-            batch = tuple(bid for _, bid in eligible_buffer[: policy.buffer_batch_size])
-            return CompactorUnit(
-                kind="buffer",
-                pool=routing.pool,
-                reason=(
-                    f"aged L0 buffer ({oldest_age_s / 3600.0:.1f}h "
-                    f">= {policy.buffer_max_age_hours:g}h)"
-                ),
-                buffer_ids=batch,
+    rows: list[tuple[_Field, ...]] = [
+        (
+            "next_unit",
+            _us(now),
+            _us(compactor_state.last_run_at),
+            _us(compactor_state.last_patrol_at),
+            _us(policy.min_gap_minutes * 60.0),
+            _us(policy.patrol_interval_hours * 3600.0),
+            _us(policy.buffer_max_age_hours * 3600.0),
+            _u(policy.buffer_high),
+            _u(policy.buffer_batch_size),
+            _u(policy.drawer_soft_max),
+        ),
+        *(
+            (
+                "ch",
+                ch.slug,
+                ch.checked,
+                len(ch.members),
+                _us(p.retry_after)
+                if (p := compactor_state.channels.get(ch.slug))
+                else 0,
+                _us(p.no_progress_until) if p else 0,
             )
-
-    oversized_candidates = []
-    for ch in routing.channels.values():
-        if not is_channel_oversized(len(ch.members), policy.drawer_soft_max):
-            continue
-        prog = compactor_state.channels.get(ch.slug)
-        if prog is not None and (
-            prog.retry_after > now or prog.no_progress_until > now
-        ):
-            continue
-        oversized_candidates.append(ch)
-    if oversized_candidates:
-        oversized_candidates.sort(key=lambda ch: (-len(ch.members), ch.slug))
-        chosen = oversized_candidates[0]
-        return CompactorUnit(
-            kind="oversized",
-            pool=routing.pool,
-            reason=(
-                f"oversized channel ({len(chosen.members)} > {policy.drawer_soft_max})"
-            ),
-            channel=chosen.slug,
-        )
-
-    if len(eligible_buffer) >= policy.buffer_high:
-        batch = tuple(bid for _, bid in eligible_buffer[: policy.buffer_batch_size])
-        return CompactorUnit(
-            kind="buffer",
-            pool=routing.pool,
-            reason=(
-                f"high-count L0 buffer ({len(eligible_buffer)} >= {policy.buffer_high})"
-            ),
-            buffer_ids=batch,
-        )
-
-    if patrol_candidates:
-        return _select_patrol_unit(routing.pool, patrol_candidates, miss_counts)
-    return None
+            for ch in routing.channels.values()
+        ),
+        *_buf_rows(routing, buffer_created_at, compactor_state),
+        ("end",),
+    ]
+    reply = _ask(
+        rows,
+        lambda: [
+            *(("miss", s, _u(c)) for s, c in _misses(miss_counts).items()),
+            ("end",),
+        ],
+    )[0]
+    match reply:
+        case ["ok", "idle"]:
+            return None
+        case ["ok", "patrol", slug, checked]:
+            return CompactorUnit(
+                "patrol",
+                routing.pool,
+                f"reserved periodic patrol (checked={checked})",
+                channel=slug,
+            )
+        case ["ok", "aged_buffer", age_us, *ids]:
+            age_h = _nat(age_us, reply) / (_US * 3600.0)
+            return CompactorUnit(
+                "buffer",
+                routing.pool,
+                f"aged L0 buffer ({age_h:.1f}h >= {policy.buffer_max_age_hours:g}h)",
+                buffer_ids=tuple(ids),
+            )
+        case ["ok", "oversized", slug, count]:
+            return CompactorUnit(
+                "oversized",
+                pool=routing.pool,
+                reason=f"oversized channel ({_nat(count, reply)} > {policy.drawer_soft_max})",
+                channel=slug,
+            )
+        case ["ok", "high_buffer", total, *ids]:
+            return CompactorUnit(
+                "buffer",
+                routing.pool,
+                f"high-count L0 buffer ({_nat(total, reply)} >= {policy.buffer_high})",
+                buffer_ids=tuple(ids),
+            )
+        case _:
+            raise _bad_reply(reply)

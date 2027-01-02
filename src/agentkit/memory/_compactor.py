@@ -24,11 +24,11 @@ from agentkit.memory._compactor_scheduler import (
     is_within_min_gap,
     load_compactor_state,
     next_unit,
-    patrol_sort_key,
     prune_compactor_state,
     record_compactor_outage,
     save_compactor_state,
-    sort_buffer_by_age,
+    select_flush_unit,
+    select_patrol_unit,
 )
 from agentkit.memory._compactor_wake import Wake, WakeError
 from agentkit.memory._git_commit import commit_v3_snapshot
@@ -113,11 +113,7 @@ def select_unit(
         return CompactorUnit("patrol", pool, reason, channel=channel)
     created_at = buffer_created_map(snap)
     if mode == "flush":
-        oldest = sort_buffer_by_age(routing.buffer_ids, created_at)
-        batch = tuple(iid for _, iid in oldest[: config.compactor.buffer_batch_size])
-        if not batch:
-            return None
-        return CompactorUnit("buffer", pool, "explicit flush", buffer_ids=batch)
+        return select_flush_unit(routing, created_at, config.compactor)
 
     def _load_miss_counts() -> dict[str, int]:
         signals = compute_channel_signals(state_dir, routing, now=now)
@@ -132,14 +128,7 @@ def select_unit(
             miss_counts=_load_miss_counts,
             buffer_created_at=created_at,
         )
-    if not routing.channels:
-        return None
-    miss_counts = _load_miss_counts()
-    first = min(
-        routing.channels.values(), key=lambda ch: patrol_sort_key(ch, miss_counts)
-    )
-    reason = f"explicit patrol (checked={first.checked})"
-    return CompactorUnit("patrol", pool, reason, channel=first.slug)
+    return select_patrol_unit(routing, _load_miss_counts)
 
 
 @dataclass(slots=True)
