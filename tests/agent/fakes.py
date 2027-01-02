@@ -181,6 +181,24 @@ else:
     payload = json.dumps(info)
 
 if runner == "claude":
+    if _opt("--output-format") == "stream-json":
+        mcp_servers = []
+        if (cfg_path := _opt("--mcp-config")) is not None:
+            mcp_cfg = json.loads(Path(cfg_path).read_text("utf-8"))
+            mcp_servers = [
+                {{"name": name, "status": "connected"}}
+                for name in mcp_cfg.get("mcpServers", {{}})
+            ]
+        print(
+            json.dumps(
+                {{
+                    "type": "system",
+                    "subtype": "init",
+                    "session_id": sid,
+                    "mcp_servers": mcp_servers,
+                }}
+            )
+        )
     res = {{
         "type": "result",
         "subtype": "success",

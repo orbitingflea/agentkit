@@ -18,10 +18,13 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import IO
+from typing import IO, Literal
 
 if sys.platform == "win32":
     from agentkit.agent._win32 import JobProcess
+
+StdoutLineAction = Literal["continue", "done", "abort"]
+StdoutLineCallback = Callable[[bytes], StdoutLineAction]
 
 KILL_GRACE_SECONDS = 2.0
 _PROC = Path("/proc")
@@ -320,6 +323,48 @@ def _child_env(
     return {key: value for key, value in merged.items() if value is not None}
 
 
+def _start_stdout_reader(
+    stream: IO[bytes],
+    on_stdout_line: StdoutLineCallback,
+    abort_event: threading.Event,
+    wake_event: threading.Event | None = None,
+) -> tuple[threading.Thread, list[bytes]]:
+    chunks: list[bytes] = []
+
+    def _read() -> None:
+        watching = True
+        try:
+            while True:
+                if watching:
+                    chunk = stream.readline()
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    action = on_stdout_line(chunk)
+                    if action == "abort":
+                        watching = False
+                        abort_event.set()
+                        if wake_event is not None:
+                            wake_event.set()
+                        break
+                    if action == "done":
+                        watching = False
+                else:
+                    chunk = stream.read(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                stream.close()
+
+    thread = threading.Thread(target=_read, name="agentkit-stdout", daemon=True)
+    thread.start()
+    return thread, chunks
+
+
 if sys.platform == "win32":
 
     def _run_in_job(
@@ -330,6 +375,7 @@ if sys.platform == "win32":
         timeout_seconds: float,
         memory_limit_mb: int,
         cwd: Path | None,
+        on_stdout_line: StdoutLineCallback | None = None,
     ) -> ProcOutcome:
         with (
             tempfile.TemporaryFile() as fin,
@@ -341,22 +387,37 @@ if sys.platform == "win32":
             job = JobProcess(
                 argv,
                 stdin=fin,
-                stdout=fout,
+                stdout=subprocess.PIPE if on_stdout_line is not None else fout,
                 stderr=ferr,
                 env=env,
                 cwd=cwd,
                 memory_limit_mb=memory_limit_mb,
             )
+            reader_thread: threading.Thread | None = None
+            stdout_chunks: list[bytes] = []
             try:
-                ended = job.wait(timeout_seconds)
+                abort_event: threading.Event | None = None
+                if on_stdout_line is not None:
+                    assert job.popen.stdout is not None
+                    abort_event = threading.Event()
+                    reader_thread, stdout_chunks = _start_stdout_reader(
+                        job.popen.stdout, on_stdout_line, abort_event
+                    )
+                ended = job.wait(timeout_seconds, abort=abort_event)
                 peak = job.peak_memory_mb() if memory_limit_mb > 0 else None
             finally:
                 job.close()
-            fout.seek(0)
+                if reader_thread is not None:
+                    reader_thread.join(timeout=2.0)
+            if on_stdout_line is not None:
+                stdout = b"".join(stdout_chunks)
+            else:
+                fout.seek(0)
+                stdout = fout.read()
             ferr.seek(0)
             return ProcOutcome(
                 returncode=job.popen.returncode,
-                stdout=fout.read(),
+                stdout=stdout,
                 stderr=ferr.read(),
                 timed_out=ended == "timed_out",
                 memory_exceeded=ended == "memory_exceeded",
@@ -374,6 +435,7 @@ def run_process(
     pass_fds: tuple[int, ...] = (),
     cwd: Path | None = None,
     child_memrun_overrides: Mapping[str, str | None] = MappingProxyType({}),
+    on_stdout_line: StdoutLineCallback | None = None,
 ) -> ProcOutcome:
     for key in child_memrun_overrides:
         if key not in _MEMRUN_ENV_KEYS:
@@ -390,6 +452,7 @@ def run_process(
             timeout_seconds=timeout_seconds,
             memory_limit_mb=memory_limit_mb,
             cwd=cwd,
+            on_stdout_line=on_stdout_line,
         )
     memrun: str | None = None
     if memory_limit_mb > 0:
@@ -429,7 +492,7 @@ def run_process(
         proc = subprocess.Popen(
             cmd,
             stdin=fin,
-            stdout=fout,
+            stdout=subprocess.PIPE if on_stdout_line is not None else fout,
             stderr=ferr,
             env=proc_env,
             cwd=None if cwd is None else str(cwd),
@@ -437,15 +500,54 @@ def run_process(
             pass_fds=pass_fds,
         )
         timed_out = False
+        aborted = False
+        abort_event: threading.Event | None = None
+        reader_thread: threading.Thread | None = None
+        waiter_thread: threading.Thread | None = None
+        stdout_chunks: list[bytes] = []
         try:
-            proc.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+            if on_stdout_line is not None:
+                assert proc.stdout is not None
+                abort_event = threading.Event()
+                wake_event = threading.Event()
+                exited_event = threading.Event()
+                reader_thread, stdout_chunks = _start_stdout_reader(
+                    proc.stdout, on_stdout_line, abort_event, wake_event
+                )
+
+                def _wait_proc() -> None:
+                    proc.wait()
+                    exited_event.set()
+                    wake_event.set()
+
+                waiter_thread = threading.Thread(
+                    target=_wait_proc, name="agentkit-wait", daemon=True
+                )
+                waiter_thread.start()
+                woken = wake_event.wait(timeout=timeout_seconds)
+                if abort_event.is_set():
+                    aborted = True
+                elif not woken and not exited_event.is_set():
+                    timed_out = True
+            else:
+                try:
+                    proc.wait(timeout=timeout_seconds)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
         finally:
             _stop_group(proc)
-        fout.seek(0)
+            if waiter_thread is not None:
+                waiter_thread.join(timeout=2.0)
+            if reader_thread is not None:
+                reader_thread.join(timeout=2.0)
+        if abort_event is not None and abort_event.is_set():
+            aborted = True
+        if on_stdout_line is not None:
+            stdout = b"".join(stdout_chunks)
+        else:
+            fout.seek(0)
+            stdout = fout.read()
         ferr.seek(0)
-        stdout = fout.read()
         stderr = ferr.read()
         peak_memory_mb: int | None = None
         memory_exceeded = False
@@ -455,6 +557,7 @@ def run_process(
             )
             if (
                 not timed_out
+                and not aborted
                 and not stats_existed
                 and proc.returncode in _MEMRUN_INFRA_EXITS
             ):
@@ -462,7 +565,9 @@ def run_process(
                 reason = _MEMRUN_INFRA_EXITS[proc.returncode]
                 raise ProcError(f"{reason}: {detail}" if detail else reason)
             memory_exceeded = (
-                stats_oom if stats_parsed else (not timed_out and proc.returncode == 99)
+                stats_oom
+                if stats_parsed
+                else (not timed_out and not aborted and proc.returncode == 99)
             )
         return ProcOutcome(
             returncode=proc.returncode,
