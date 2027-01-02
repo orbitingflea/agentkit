@@ -354,7 +354,9 @@ def test_restart_recovery_handles_cross_project_ambiguity_and_avoids_duplicate_l
         assert "t_dup" not in log_reads
         assert sum(1 for tid, chk in find_calls if tid == "t_ok_1" and not chk) == 1
         assert sum(1 for tid, chk in find_calls if tid == "t_ok_2" and not chk) == 1
-        assert sum(1 for tid, chk in find_calls if tid.startswith("t_ok_") and chk) == 1
+        assert sum(1 for tid, chk in find_calls if tid.startswith("t_ok_") and chk) == 0
+        assert sum(1 for tid, _ in find_calls if tid == "t_hid_0") == 1
+        assert sum(1 for tid, _ in find_calls if tid == "t_hid_1") == 1
 
 
 def test_restart_recovery_does_not_cache_hidden_project_when_thread_moves_mid_check(
@@ -396,3 +398,96 @@ def test_restart_recovery_does_not_cache_hidden_project_when_thread_moves_mid_ch
 
     with chat(tmp_path, adapter, MockRuntime()):
         assert "t_stay" not in log_reads
+
+
+def _move_thread(
+    root: Path, store: ThreadStore, src: str, dst: str, thread: Thread
+) -> None:
+    store.save(dst, thread)
+    old_log = root / src / "threads" / f"{thread.id}.jsonl"
+    (root / dst / "threads" / f"{thread.id}.jsonl").write_text(
+        old_log.read_text("utf-8"), encoding="utf-8"
+    )
+    (root / src / "threads" / f"{thread.id}.json").unlink()
+    old_log.unlink()
+
+
+def test_load_falls_back_when_thread_moves_after_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tstore = ThreadStore(tmp_path)
+    moved_t = Thread("t_moved", "k_moved", "Moved", status="open")
+    tstore.save("p1", moved_t)
+    tstore.append_message("p1", "t_moved", "user", "old message")
+
+    orig_scan = Core.scan_threads
+    moved = {"done": False}
+
+    def racing_scan(self: Core, *, project_filter=None):
+        rows = orig_scan(self, project_filter=project_filter)
+        if not moved["done"]:
+            moved["done"] = True
+            _move_thread(tmp_path, tstore, "p1", "p2", moved_t)
+        return rows
+
+    monkeypatch.setattr(Core, "scan_threads", racing_scan)
+    runtime = MockRuntime()
+    with chat(tmp_path, MockAdapter(), runtime, recover=False) as (_, router):
+        router.wake("t_moved", sync=True)
+    assert runtime.calls == []
+
+
+def test_recovery_wake_falls_back_when_thread_moves_between_allowed_projects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tstore = ThreadStore(tmp_path)
+    tstore.save("p1", Thread("t_anchor", "k_anchor", "Anchor"))
+    tstore.append_message("p1", "t_anchor", "user", "anchor")
+    shift_t = Thread("t_shift", "k_shift", "Shift")
+    tstore.save("p1", shift_t)
+    tstore.append_message("p1", "t_shift", "user", "initial")
+    with chat(tmp_path, MockAdapter(), MockRuntime()):
+        pass
+
+    pending = tstore.append_message("p1", "t_shift", "user", "pending after move")
+    orig_find = Core.find_thread_by_id
+    moved = {"done": False}
+
+    def racing_find(
+        self: Core, thread_id: str, *, check_allowed: bool = True
+    ) -> object:
+        res = orig_find(self, thread_id, check_allowed=check_allowed)
+        if not check_allowed and thread_id == "t_shift" and not moved["done"]:
+            moved["done"] = True
+            _move_thread(tmp_path, tstore, "p1", "p2", shift_t)
+        return res
+
+    monkeypatch.setattr(Core, "find_thread_by_id", racing_find)
+    runtime = MockRuntime()
+    with chat(tmp_path, MockAdapter(), runtime):
+        wait_until(lambda: len(runtime.calls) == 1, timeout=1.5)
+        assert f"[{pending.id}] pending after move" in runtime.calls[0][1]
+
+    hide_t = Thread("t_hide", "k_hide", "Hide")
+    tstore.save("p1", hide_t)
+    tstore.append_message("p1", "t_hide", "user", "before hide")
+    adapter = RecordingAdapter(hidden_projects={"p_hidden"})
+    with chat(tmp_path, adapter, MockRuntime()):
+        pass
+    tstore.append_message("p1", "t_hide", "user", "secret after move")
+    hid = {"done": False}
+
+    def racing_hide(
+        self: Core, thread_id: str, *, check_allowed: bool = True
+    ) -> object:
+        res = orig_find(self, thread_id, check_allowed=check_allowed)
+        if not check_allowed and thread_id == "t_hide" and not hid["done"]:
+            hid["done"] = True
+            _move_thread(tmp_path, tstore, "p1", "p_hidden", hide_t)
+        return res
+
+    monkeypatch.setattr(Core, "find_thread_by_id", racing_hide)
+    hidden_rt = MockRuntime()
+    with chat(tmp_path, adapter, hidden_rt):
+        pass
+    assert hidden_rt.calls == []

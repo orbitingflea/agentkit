@@ -66,6 +66,7 @@ def test_i1_all_public_core_methods_reject_after_close_with_zero_adapter_calls(
         lambda: core.thread_lock(thread.id),
         lambda: core.find_thread_by_key("p1", "k1"),
         lambda: core.find_thread_by_id(thread.id),
+        lambda: core.is_project_allowed("p1"),
         lambda: core.list_threads("p1"),
         lambda: core.list_channels(),
         lambda: core.list_all_threads(),

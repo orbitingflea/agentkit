@@ -119,18 +119,31 @@ class DeliveryEngine:
     def _save(self, fields: Sequence[str]) -> None:
         self._store.save(_rows(fields[1:]), int(fields[0]))
 
-    def _find_log(self, tid: str) -> tuple[str, T.ThreadLog] | None:
-        hint = getattr(self._wake_hint, "pair", None)
-        if hint is not None and hint[0] == tid:
-            self._wake_hint.pair = None
-            return hint[1], self._core.thread_log(hint[1], tid)
+    def _find_log(
+        self, tid: str, project_hint: str | None = None
+    ) -> tuple[str, T.ThreadLog] | None:
+        require_allowed = False
+        if project_hint is None:
+            hint = getattr(self._wake_hint, "pair", None)
+            if hint is not None and hint[0] == tid:
+                self._wake_hint.pair = None
+                project_hint, require_allowed = hint[1], True
+        if project_hint is not None:
+            try:
+                return project_hint, self._core.thread_log(project_hint, tid)
+            except (RuntimeError, FileNotFoundError):
+                pass
         if found := self._core.find_thread_by_id(tid, check_allowed=False):
+            if require_allowed and not self._core.is_project_allowed(found[0]):
+                return None
             return found[0], self._core.thread_log(found[0], tid)
         return None
 
-    def read_log(self, tid: str) -> tuple[str, T.ThreadLog] | None:
+    def read_log(
+        self, tid: str, *, project_hint: str | None = None
+    ) -> tuple[str, T.ThreadLog] | None:
         try:
-            return self._find_log(tid)
+            return self._find_log(tid, project_hint)
         except DISK_ERRS as exc:
             logger.warning("Skipping unreadable log %s: %s", tid, exc)
             return None
@@ -161,15 +174,9 @@ class DeliveryEngine:
         found_threads: list[str | int | None] = []
         for tid, status in sorted(statuses.items()):
             if tid in readable and tid not in saved_tids:
-                if is_complete and (proj := projects.get(tid)) is not None:
-                    try:
-                        length = len(self._core.thread_log(proj, tid).entries)
-                    except DISK_ERRS as exc:
-                        logger.warning("Skipping unreadable log %s: %s", tid, exc)
-                        length = 0
-                else:
-                    found = self.read_log(tid)
-                    length = len(found[1].entries) if found else 0
+                hint = projects.get(tid) if is_complete else None
+                found = self.read_log(tid, project_hint=hint)
+                length = len(found[1].entries) if found else 0
             else:
                 length = 0
             found_threads.extend((tid, status == "done", length))
@@ -180,29 +187,15 @@ class DeliveryEngine:
         return list(statuses)
 
     def start_recovery(self) -> None:
-        allowed: set[str] = set()
         for tid in self._threads:
             try:
                 found = self._core.find_thread_by_id(tid, check_allowed=False)
+                if found is None or not self._core.is_project_allowed(found[0]):
+                    continue
             except DISK_ERRS as exc:
                 logger.warning("Skipping unreadable thread %s: %s", tid, exc)
                 continue
-            if found is None:
-                continue
-            proj = found[0]
-            if proj not in allowed:
-                try:
-                    allowed_hit = self._core.find_thread_by_id(tid)
-                except DISK_ERRS as exc:
-                    logger.warning("Skipping unreadable thread %s: %s", tid, exc)
-                    continue
-                if allowed_hit is None:
-                    continue
-                if allowed_hit[0] != proj:
-                    self.wake(tid, strict=False)
-                    continue
-                allowed.add(proj)
-            self._wake_hint.pair = (tid, proj)
+            self._wake_hint.pair = (tid, found[0])
             try:
                 self.wake(tid, strict=False)
             finally:
