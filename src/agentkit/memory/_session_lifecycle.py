@@ -13,7 +13,7 @@ from agentkit.memory import (
     StoreLayout,
     ValidationError,
 )
-from agentkit.memory._delivery_state import pending_posts, settle_posts
+from agentkit.memory._delivery_state import pending_posts, settle_replayed_posts
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._replay import ReplayPlan, fits_hook_reply, plan_replay
@@ -118,12 +118,12 @@ def check_read_freshness(
         # An empty hash stops a second notice but keeps the card in the next replay.
         for entry in freshness.updated_read:
             state.read[entry.id]["sha256"] = ""
-        for old_id, _ in freshness.redirected_read:
-            state.read.pop(old_id, None)
-            state.injected.pop(old_id, None)
-        for item_id in freshness.deleted_read:
-            state.read.pop(item_id, None)
-            state.injected.pop(item_id, None)
+        state.drop_items(
+            [
+                *(old_id for old_id, _ in freshness.redirected_read),
+                *freshness.deleted_read,
+            ]
+        )
 
     return freshness
 
@@ -196,7 +196,7 @@ def replay_session(
         raw_ids = [*state.read, *unsent_grades]
         if not raw_ids:
             if unsent:
-                settle_posts(state, state_dir, unsent)
+                settle_replayed_posts(state, state_dir, unsent, ())
             state.reset_after_replay()
             return ReplayPlan(
                 text="",
@@ -208,8 +208,7 @@ def replay_session(
             return _resolve_target_ids(routing, raw_ids)
 
         snapshot = _load_snapshot_unlocked(layout, target_pools, select_wanted=_select)
-        # An unread card can hold the other side of a conflict of a read card.
-        shown_ids = {*raw_ids, *state.injected}
+        shown_ids = {*unsent_grades, *state.delivered()}
         missing_pools = [
             pool
             for pool in target_pools
@@ -221,8 +220,6 @@ def replay_session(
             raise ValidationError(
                 f"cannot replay session while {names} pool is unavailable"
             )
-        if unsent:
-            settle_posts(state, state_dir, unsent)
         plan = plan_replay(
             snapshot,
             session_id=session,
@@ -230,6 +227,13 @@ def replay_session(
             unsent=unsent_grades,
             host_config=host_config,
         )
+        if unsent:
+            settle_replayed_posts(
+                state,
+                state_dir,
+                unsent,
+                {m.id for m in plan.replayed_items},
+            )
         state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
         if plan.overflow:
             batch = state.delivery.batch if state.delivery is not None else ""
