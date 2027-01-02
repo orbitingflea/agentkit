@@ -323,7 +323,7 @@ The runners use the real home folder and the whole host environment:
 - They can load your global instruction files, such as `~/.codex/AGENTS.md`.
 - `agy` keeps its conversation state in `~/.gemini/antigravity-cli`.
 - `AGENTKIT_CLAUDE_BIN`, `AGENTKIT_CODEX_BIN` and `AGENTKIT_AGY_BIN` have no effect on Linux.
-- A launch hook that returns mounts still needs `bwrap`.
+- A launch hook that returns mounts still needs `bwrap`, except for a single writable `~/.gemini` mount for `agy`, which links into the temporary home directly.
 
 Custom runners are not affected.
 

@@ -403,6 +403,15 @@ def find_mount(prepared: PreparedLaunch | None, dst: Path) -> HookMount | None:
     return None
 
 
+def find_home_mount(
+    prepared: PreparedLaunch | None, home: Path, relpath: str
+) -> HookMount | None:
+    """Return the hook mount targeting ``home / relpath`` (raw or realpath), else None."""
+    return find_mount(prepared, home / relpath) or find_mount(
+        prepared, Path(os.path.realpath(home)) / relpath
+    )
+
+
 def write_bwrap_args(handle: IO[bytes], words: Sequence[str]) -> int:
     """Write NUL-delimited bwrap --args words and rewind; return the file descriptor."""
     handle.write(b"".join(w.encode("utf-8", "surrogateescape") + b"\0" for w in words))

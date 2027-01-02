@@ -5,8 +5,10 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from pathlib import Path
 
 from agentkit.agent._agy_home import record_agy_session_token, resolve_agy_session_token
@@ -22,8 +24,14 @@ from agentkit.agent._builtin import (
     prepare_runner_options,
     run_builtin,
 )
-from agentkit.agent._env_hook import PreparedLaunch, host_bwrap_options
+from agentkit.agent._env_hook import (
+    HookMount,
+    PreparedLaunch,
+    find_home_mount,
+    host_bwrap_options,
+)
 from agentkit.agent._errors import ConfigError
+from agentkit.agent._file_lock import link_directory
 from agentkit.agent._platform import IS_WINDOWS, home_env, home_from_env
 from agentkit.agent._proc import _MEMRUN_ENV_KEYS
 from agentkit.agent._types import (
@@ -79,6 +87,73 @@ def _host_env(config: LaunchConfig, *, runner: str | None = None) -> dict[str, s
     return env
 
 
+def _probe_bwrap(bwrap_path: str) -> str | None:
+    true_bin = shutil.which("true")
+    probe_cmd = [true_bin] if true_bin is not None else [sys.executable, "-c", ""]
+    try:
+        proc = subprocess.run(
+            [bwrap_path, "--dev-bind", "/", "/", "--", *probe_cmd],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=5.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc) or "bwrap probe failed"
+    if proc.returncode == 0:
+        return None
+    detail = proc.stderr.decode("utf-8", "replace").strip()
+    return detail.splitlines()[-1] if detail else f"bwrap exited {proc.returncode}"
+
+
+def _resolve_host_bwrap(env: Mapping[str, str]) -> tuple[str | None, str | None]:
+    found = shutil.which("bwrap", path=env.get("PATH")) or shutil.which("bwrap")
+    if found is None:
+        return None, "bwrap not found"
+    bwrap = os.path.abspath(found)
+    error = _probe_bwrap(bwrap)
+    if error is not None:
+        return None, error
+    return bwrap, None
+
+
+def _single_writable_gemini_mount(
+    active: PreparedLaunch | None,
+    orig_home: Path,
+) -> HookMount | None:
+    if active is None or len(active.mounts) != 1:
+        return None
+    mount = find_home_mount(active, orig_home, ".gemini")
+    if mount is None or not mount.rw:
+        return None
+    return mount
+
+
+@contextlib.contextmanager
+def _prepare_agy_home_overlay(
+    orig_home: Path,
+    gemini_dir: Path | None,
+) -> Generator[Path | None, None, None]:
+    if gemini_dir is None:
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix="agentkit-agy-home-") as td:
+        root = Path(os.path.realpath(td))
+        link_directory(gemini_dir, root / ".gemini")
+        if orig_home.is_dir():
+            try:
+                with os.scandir(orig_home) as entries:
+                    for entry in entries:
+                        if entry.name == ".gemini":
+                            continue
+                        with contextlib.suppress(OSError):
+                            os.symlink(entry.path, root / entry.name)
+            except OSError:
+                pass
+        yield root
+
+
 @contextlib.contextmanager
 def _plan_host(
     req: OneShotRequest,
@@ -90,13 +165,6 @@ def _plan_host(
     agy_session_used: list[tuple[Path, str]],
 ) -> Generator[SpawnPlan, None, None]:
     env = _host_env(req.config, runner=runner)
-    bwrap: str | None = None
-    if active is not None and active.mounts:
-        if IS_WINDOWS:
-            raise ConfigError("launch hook mounts are not supported on Windows")
-        bwrap = shutil.which("bwrap", path=env.get("PATH")) or shutil.which("bwrap")
-        if bwrap is None:
-            raise ConfigError("bwrap not found")
     env_home = home_from_env(env)
     host_home = Path(env_home) if env_home is not None else None
     orig_home = Path(
@@ -105,13 +173,32 @@ def _plan_host(
     _routed, model, effort, gemini_mount = prepare_runner_options(
         req, runner, active, orig_home
     )
+    agy_gemini_mount = (
+        _single_writable_gemini_mount(active, orig_home) if runner == "agy" else None
+    )
+    is_agy_allowlist = runner == "agy" and isinstance(req.tools, AllowlistTools)
+    bwrap: str | None = None
+    direct_allowlist_gemini: Path | None = None
+    overlay_agy_gemini: Path | None = None
+    if active is not None and active.mounts:
+        if IS_WINDOWS:
+            raise ConfigError("launch hook mounts are not supported on Windows")
+        if agy_gemini_mount is not None and is_agy_allowlist:
+            direct_allowlist_gemini = Path(agy_gemini_mount.src)
+        else:
+            bwrap, bwrap_error = _resolve_host_bwrap(env)
+            if bwrap is None:
+                if agy_gemini_mount is not None:
+                    overlay_agy_gemini = Path(agy_gemini_mount.src)
+                else:
+                    raise ConfigError(bwrap_error or "bwrap not found")
     session_token = (
         resolve_agy_session_token(
             orig_home,
             persist_session=req.persist_session,
             resume_id=req.resume_id,
         )
-        if runner == "agy" and isinstance(req.tools, AllowlistTools)
+        if is_agy_allowlist
         else None
     )
     with (
@@ -120,8 +207,10 @@ def _plan_host(
             req.tools,
             host_home=host_home,
             create_cli_state=gemini_mount is None,
+            gemini_dir=direct_allowlist_gemini,
             session_token=session_token,
         ) as allowlist_dir,
+        _prepare_agy_home_overlay(orig_home, overlay_agy_gemini) as overlay_home,
         prepare_system_prompt(req.system_prompt) as system_prompt_file,
     ):
         if (
@@ -163,7 +252,7 @@ def _plan_host(
                 argv=tuple(argv),
                 env=env,
                 cwd=workspace.cwd,
-                bwrap=BwrapWrap(os.path.abspath(bwrap), tuple(opts)),
+                bwrap=BwrapWrap(bwrap, tuple(opts)),
                 secrets=secrets,
             )
             return
@@ -181,8 +270,10 @@ def _plan_host(
                 else:
                     run_env[key] = value
             run_env["AGENTKIT_AUTOMATED"] = "1"
-        if runner == "agy" and allowlist_dir is not None:
-            run_env |= home_env(str(allowlist_dir))
+        if runner == "agy":
+            agy_home = allowlist_dir if allowlist_dir is not None else overlay_home
+            if agy_home is not None:
+                run_env |= home_env(str(agy_home))
         yield SpawnPlan(
             argv=tuple(argv),
             env=run_env,

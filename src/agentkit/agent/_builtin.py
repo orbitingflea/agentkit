@@ -22,7 +22,7 @@ from agentkit.agent._env_hook import (
     HookMount,
     LaunchHookError,
     PreparedLaunch,
-    find_mount,
+    find_home_mount,
     write_bwrap_args,
 )
 from agentkit.agent._errors import ConfigError
@@ -147,7 +147,7 @@ def prepare_runner_options(
     effort = req.config.effort.lower() if routed else req.config.effort
     agy_allowlist = runner == "agy" and isinstance(req.tools, AllowlistTools)
     gemini_mount = (
-        find_mount(prepared, target_home / ".gemini") if agy_allowlist else None
+        find_home_mount(prepared, target_home, ".gemini") if agy_allowlist else None
     )
     if gemini_mount is not None and gemini_mount.rw:
         (Path(gemini_mount.src) / "antigravity-cli").mkdir(

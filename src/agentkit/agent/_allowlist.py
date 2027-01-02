@@ -197,6 +197,7 @@ def write_allowlist_files(
     *,
     host_home: Path | None = None,
     create_cli_state: bool = True,
+    gemini_dir: Path | None = None,
     extra_deny_roots: Sequence[Path] = (),
 ) -> None:
     """Populate ephemeral config files for ``claude`` or ``agy`` inside ``root``."""
@@ -211,9 +212,12 @@ def write_allowlist_files(
         orig_home = Path(
             os.path.abspath(host_home if host_home is not None else Path.home())
         )
-        cli_state = orig_home / ".gemini" / "antigravity-cli"
+        cli_state = (
+            Path(os.path.abspath(gemini_dir)) / "antigravity-cli"
+            if gemini_dir is not None
+            else orig_home / ".gemini" / "antigravity-cli"
+        )
         if create_cli_state:
-            # Create the host state dir so first-run conversation state outlives root.
             cli_state.mkdir(mode=0o700, parents=True, exist_ok=True)
         gemini.mkdir(parents=True, exist_ok=True)
         link_directory(cli_state, gemini / "antigravity-cli")
@@ -252,6 +256,7 @@ def prepare_allowlist(
     *,
     host_home: Path | None = None,
     create_cli_state: bool = True,
+    gemini_dir: Path | None = None,
     session_token: str | None = None,
 ) -> Generator[Path | None, None, None]:
     """Create and clean up ephemeral allowlist config files when the runner needs them."""
@@ -268,6 +273,7 @@ def prepare_allowlist(
                     session_root,
                     host_home=host_home,
                     create_cli_state=create_cli_state,
+                    gemini_dir=gemini_dir,
                     extra_deny_roots=(base,),
                 )
                 yield session_root
@@ -280,6 +286,7 @@ def prepare_allowlist(
             root,
             host_home=host_home,
             create_cli_state=create_cli_state,
+            gemini_dir=gemini_dir,
         )
         yield root
 
