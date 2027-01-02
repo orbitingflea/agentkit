@@ -5,10 +5,10 @@ use json::Value;
 fn find_field(
     output: &Value,
     field: &str,
-    extract: &impl Fn(&Value) -> Option<String>,
+    extract: fn(&Value) -> Option<String>,
 ) -> Option<String> {
     match output {
-        Value::Text(text) => find_field(&json::parse(text)?, field, extract),
+        Value::Text(text) => find_in_output(text, field, extract),
         Value::List(parts) => parts.iter().find_map(|part| find_field(part, field, extract)),
         Value::Object(_) => {
             if output.get("isError") == Some(&Value::Bool(true)) {
@@ -27,10 +27,10 @@ fn find_field(
 fn find_in_output(
     output: &str,
     field: &str,
-    extract: impl Fn(&Value) -> Option<String>,
+    extract: fn(&Value) -> Option<String>,
 ) -> Option<String> {
     if let Some(value) = json::parse(output) {
-        return find_field(&value, field, &extract);
+        return find_field(&value, field, extract);
     }
     let bytes = output.as_bytes();
     let mut line_start = 0;
@@ -46,14 +46,14 @@ fn find_in_output(
                     rest += 1;
                 }
                 if rest == bytes.len() || bytes[rest] == b'\n' {
-                    if let Some(found) = find_field(&value, field, &extract) {
+                    if let Some(found) = find_field(&value, field, extract) {
                         return Some(found);
                     }
                     line_start = if rest < bytes.len() { rest + 1 } else { rest };
                     continue;
                 }
             }
-            if bytes[at] == b'{' {
+            if matches!(bytes[at], b'{' | b'[') {
                 break;
             }
         }

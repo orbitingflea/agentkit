@@ -1,7 +1,7 @@
 use crate::message::Messages;
 use crate::rows::{payload, table};
 use events::text::filled;
-use events::{Event, Kind, arguments, is_dialogue_tool, is_proxy, unwrap};
+use events::{Event, Kind, arguments, is_dialogue_tool, unwrap};
 use json::{Value, object};
 
 fn inputs(kind: &str) -> Option<&'static [&'static str]> {
@@ -35,14 +35,30 @@ fn output(record: &Value) -> Option<String> {
     }
 }
 
-fn call(kind: &str, row: &Value, record: &Value) -> Option<Event> {
-    let name = filled(record.get("toolName")).unwrap_or(kind.to_string());
-    let call = unwrap(&name, given(kind, record)?);
+fn is_absent(value: Option<&Value>) -> bool {
+    matches!(value, None | Some(Value::Null))
+}
+
+fn call(kind: &str, row: &Value, record: &Value, require_dialogue: bool) -> Option<Option<Event>> {
+    let raw = filled(record.get("toolName"));
+    if require_dialogue && raw.is_none() {
+        return Some(None);
+    }
+    let name = raw.unwrap_or_else(|| kind.to_string());
+    let args = match given(kind, record) {
+        Some(args) => args,
+        None if require_dialogue && !is_dialogue_tool(&name) => return Some(None),
+        None => return None,
+    };
+    let call = unwrap(&name, args);
+    if require_dialogue && !is_dialogue_tool(&call.name) {
+        return Some(None);
+    }
     let exit_code = record.get("exitCode").and_then(Value::as_integer);
     let has_failed = row.get("status").and_then(Value::as_text) == Some("failed")
         || exit_code.unwrap_or(0) != 0
         || record.get("outputIndicatesFailure") == Some(&Value::Bool(true));
-    Some(Event {
+    Some(Some(Event {
         tool_name: Some(call.name),
         proxy_name: call.proxy,
         args: call.args,
@@ -50,23 +66,7 @@ fn call(kind: &str, row: &Value, record: &Value) -> Option<Event> {
         exit_code,
         is_error: Some(has_failed),
         ..Event::new(Kind::ToolCall, "")
-    })
-}
-
-/// A call below another turn is of a different agent, but the user hears the speech of every agent.
-fn is_finished_here(kind: &str, row: &Value, record: &Value) -> bool {
-    let is_absent = |value: Option<&Value>| matches!(value, None | Some(Value::Null));
-    let status = row.get("status");
-    if !(is_absent(status) || status.and_then(Value::as_text) == Some("completed")) {
-        return false;
-    }
-    if is_absent(record.get("parentItemId")) {
-        return true;
-    }
-    filled(record.get("toolName")).is_some_and(|raw| {
-        is_dialogue_tool(&raw)
-            || (is_proxy(&raw) && is_dialogue_tool(&unwrap(&raw, given(kind, record).flatten()).name))
-    })
+    }))
 }
 
 /// Returns the author of a turn that is a message.
@@ -78,8 +78,7 @@ fn is_call(kind: &str) -> bool {
     inputs(kind).is_some() || matches!(kind, "command_execution" | "dynamic_tool")
 }
 
-/// Decodes a turn that is not a message.
-pub fn event(row: &Value, record: &Value, is_for_messages: bool) -> Option<Event> {
+fn turn_event(row: &Value, record: &Value, is_for_messages: bool) -> Option<Option<Event>> {
     let kind = row.get("type")?.as_text()?;
     let whole = |name: &str| record.get(name)?.as_text();
     let raw = row.get("payload_json")?.as_text()?;
@@ -90,15 +89,32 @@ pub fn event(row: &Value, record: &Value, is_for_messages: bool) -> Option<Event
         "error" => Event { is_error: Some(true), ..Event::new(Kind::ToolResult, raw) },
         _ if !is_call(kind) => Event::new(Kind::Notice, raw),
         _ => {
-            if is_for_messages {
+            let require_dialogue = if is_for_messages {
+                let status = row.get("status");
+                let is_done =
+                    is_absent(status) || status.and_then(Value::as_text) == Some("completed");
+                if !is_done {
+                    return Some(None);
+                }
                 let end = filled(record.get("completedAt"));
                 ts = end.or(filled(row.get("updated_at"))).or(ts);
-            }
-            call(kind, row, record)?
+                !is_absent(record.get("parentItemId"))
+            } else {
+                false
+            };
+            let Some(event) = call(kind, row, record, require_dialogue)? else {
+                return Some(None);
+            };
+            event
         }
     };
     let (item_id, run_id) = (filled(row.get("turn_item_id")), filled(row.get("run_id")));
-    Some(Event { ts, item_id, run_id, ..event })
+    Some(Some(Event { ts, item_id, run_id, ..event }))
+}
+
+/// Decodes a turn that is not a message.
+pub fn event(row: &Value, record: &Value, is_for_messages: bool) -> Option<Event> {
+    turn_event(row, record, is_for_messages)?
 }
 
 /// Decodes the turns of a thread.
@@ -115,10 +131,8 @@ pub fn decode(
         let kind = row.get("type")?.as_text()?;
         let items = if let Some(role) = role(kind) {
             messages.turn(role, row, &record)?
-        } else if !is_for_messages || !is_call(kind) || is_finished_here(kind, row, &record) {
-            vec![event(row, &record, is_for_messages)?]
         } else {
-            Vec::new()
+            turn_event(row, &record, is_for_messages)?.into_iter().collect()
         };
         let run = items.first().map_or(filled(row.get("run_id")), |ev| ev.run_id.clone());
         if run_id.is_some_and(|wanted| run.as_deref() != Some(wanted)) {
@@ -182,10 +196,19 @@ mod tests {
             ("input", object(vec![("name", json::text("t3_thread_read"))])),
             ("output", json::text("{}")),
         ]));
-        let row = |id: &str, payload_json: String| {
+        let missing_input_proxy = json::write(&object(vec![
+            ("type", json::text("dynamic_tool")),
+            ("toolName", json::text("mcp__t3-code__tool_call")),
+            ("parentItemId", json::text("parent-1")),
+        ]));
+        let child_cmd_no_input = json::write(&object(vec![
+            ("type", json::text("command_execution")),
+            ("parentItemId", json::text("parent-1")),
+        ]));
+        let row = |id: &str, kind: &str, payload_json: String| {
             object(vec![
                 ("turn_item_id", json::text(id)),
-                ("type", json::text("dynamic_tool")),
+                ("type", json::text(kind)),
                 ("status", json::text("completed")),
                 ("payload_json", json::text(&payload_json)),
             ])
@@ -195,9 +218,11 @@ mod tests {
             (
                 "orchestration_v2_projection_turn_items",
                 Value::List(vec![
-                    row("t1", speech_payload),
-                    row("t2", send_payload),
-                    row("t3", other_payload),
+                    row("t1", "dynamic_tool", speech_payload),
+                    row("t2", "dynamic_tool", send_payload),
+                    row("t3", "dynamic_tool", other_payload),
+                    row("t4", "dynamic_tool", missing_input_proxy),
+                    row("t5", "command_execution", child_cmd_no_input),
                 ]),
             ),
         ]);
@@ -206,5 +231,7 @@ mod tests {
         let names: Vec<Option<&str>> =
             events.iter().map(|ev| ev.tool_name.as_deref()).collect();
         assert_eq!(names, vec![Some("voice_speak"), Some("send_to_user")]);
+        assert_eq!(events[0].proxy_name.as_deref(), Some("mcp__t3-code__tool_call"));
+        assert_eq!(events[1].proxy_name.as_deref(), Some("mcp__t3-code__tool_call"));
     }
 }

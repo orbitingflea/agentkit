@@ -155,12 +155,6 @@ fn is_t3_proxy(name: &str) -> bool {
     t3_tool_name(name).is_some_and(|tool| tool.eq_ignore_ascii_case("tool_call"))
 }
 
-/// Whether the call is a tool proxy that wraps an inner tool call.
-pub fn is_proxy(name: &str) -> bool {
-    let name = strip(name);
-    name == "call_mcp_tool" || is_t3_proxy(name)
-}
-
 /// Finds the tool that a call is for, through the proxies of Antigravity and T3.
 pub fn unwrap(raw_name: &str, args: Option<Value>) -> Call {
     let name = strip(raw_name);
