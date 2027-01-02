@@ -124,8 +124,8 @@ def _find_windows_exe(name: str, *, path: str | None = None) -> str | None:
     return find_command(name, path=path, is_windows=True, pathext=".EXE")
 
 
-def _kernel_path(path: Path) -> Path:
-    expanded = Path(os.path.expanduser(os.fspath(path)))
+def _kernel_path(path: Path, *, expand_user: bool = True) -> Path:
+    expanded = Path(os.path.expanduser(os.fspath(path))) if expand_user else path
     absolute = expanded if expanded.is_absolute() else Path.cwd() / expanded
     try:
         return absolute.resolve(strict=True)
@@ -662,7 +662,11 @@ def run_doctor(
     *, home: Path | None = None, project: Path | None = None
 ) -> DoctorReport:
     """Run all read-only host diagnostic checks for home and optional project."""
-    resolved_home = _kernel_path(home if home is not None else Path.home())
+    resolved_home = (
+        _kernel_path(home)
+        if home is not None
+        else _kernel_path(Path.home(), expand_user=False)
+    )
     resolved_project = _kernel_path(project) if project is not None else None
     config_checks = check_config(resolved_home, is_windows=IS_WINDOWS)
     runtime_checks, node_path = check_runtimes()
