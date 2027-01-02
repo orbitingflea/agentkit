@@ -14,6 +14,7 @@ import secrets
 import subprocess
 import sys
 import threading
+from collections import deque
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Self
@@ -21,6 +22,8 @@ from urllib.parse import urlsplit
 
 BRIDGE_TOKEN_ENV = "AGENTKIT_MCP_BRIDGE_TOKEN"
 _STDERR_LIMIT = 4096
+_REPLY_QUEUE_MAXSIZE = 64
+_STDOUT_EXIT_GRACE_SECONDS = 0.2
 _TERMINATE_WAIT_SECONDS = 0.5
 _CLOSE_WRITE_LOCK_TIMEOUT_SECONDS = 0.05
 _SAFE_CHILD_ENV_KEYS = frozenset(
@@ -112,6 +115,13 @@ def _id_key(msg_id: Any) -> tuple[str, Any] | None:
     return (type(msg_id).__name__, msg_id)
 
 
+def _safe_compare(left: str, right: str) -> bool:
+    return hmac.compare_digest(
+        left.encode("utf-8", "surrogateescape"),
+        right.encode("utf-8", "surrogateescape"),
+    )
+
+
 def _with_loopback_no_proxy(env: dict[str, str]) -> dict[str, str]:
     existing_upper = env.get("NO_PROXY", "")
     existing_lower = env.get("no_proxy", "")
@@ -143,16 +153,17 @@ class _StdioSession:
         self.session_id = secrets.token_hex(16)
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
+        self._reply_cond = threading.Condition(self._pending_lock)
         self._pending: dict[tuple[str, Any], queue.Queue[dict[str, Any] | None]] = {}
-        self._reply_queue: queue.SimpleQueue[dict[str, Any] | None] = (
-            queue.SimpleQueue()
-        )
+        self._reply_queue: deque[dict[str, Any]] = deque()
         self._reply_started = False
         self._stderr_chunks: list[bytes] = []
         self._stderr_bytes = 0
         self._closed = False
         self._start_error: str | None = None
+        self._abort_detail: str | None = None
         self._proc: subprocess.Popen[bytes] | None = None
+        self._stdout_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
         try:
             proc = subprocess.Popen(
@@ -167,13 +178,17 @@ class _StdioSession:
             self._closed = True
             return
         self._proc = proc
-        threading.Thread(
+        self._stdout_thread = threading.Thread(
             target=self._read_stdout, name=f"mcp-out-{name}", daemon=True
-        ).start()
+        )
+        self._stdout_thread.start()
         self._stderr_thread = threading.Thread(
             target=self._read_stderr, name=f"mcp-err-{name}", daemon=True
         )
         self._stderr_thread.start()
+        threading.Thread(
+            target=self._wait_child, name=f"mcp-wait-{name}", daemon=True
+        ).start()
 
     def _stderr_tail(self) -> str:
         if not self._stderr_chunks:
@@ -184,6 +199,8 @@ class _StdioSession:
     def _failure_detail(self) -> str:
         if self._start_error is not None:
             return f"failed to start MCP server {self.name}: {self._start_error}"
+        if self._abort_detail is not None:
+            return self._abort_detail
         if self._proc is not None and self._proc.poll() is None:
             try:
                 self._proc.wait(timeout=0.2)
@@ -223,6 +240,7 @@ class _StdioSession:
                     or proc is None
                     or proc.stdin is None
                     or proc.stdin.closed
+                    or proc.poll() is not None
                 ):
                     return self._failure_detail()
                 proc.stdin.write(line)
@@ -234,16 +252,33 @@ class _StdioSession:
     @property
     def crashed_after_start(self) -> bool:
         with self._pending_lock:
-            return self._closed and self._start_error is None
+            closed = self._closed
+            start_error = self._start_error
+            proc = self._proc
+        if start_error is not None:
+            return False
+        return closed or (proc is not None and proc.poll() is not None)
+
+    def _wait_child(self) -> None:
+        proc = self._proc
+        if proc is None:
+            return
+        proc.wait()
+        if self._stdout_thread is not None:
+            self._stdout_thread.join(timeout=_STDOUT_EXIT_GRACE_SECONDS)
+        self._fail_pending()
 
     def _drain_server_replies(self) -> None:
         while True:
-            reply = self._reply_queue.get()
-            if reply is None or self._closed:
-                return
+            with self._reply_cond:
+                while not self._reply_queue and not self._closed:
+                    self._reply_cond.wait()
+                if self._closed:
+                    return
+                reply = self._reply_queue.popleft()
             self._write_message(reply)
 
-    def _reply_server_request(self, msg_id: Any, method: Any) -> None:
+    def _reply_server_request(self, msg_id: Any, method: Any) -> bool:
         if method == "ping":
             reply: dict[str, Any] = {"jsonrpc": "2.0", "id": msg_id, "result": {}}
         else:
@@ -252,9 +287,16 @@ class _StdioSession:
                 "id": msg_id,
                 "error": {"code": -32601, "message": "Method not found"},
             }
-        with self._pending_lock:
+        with self._reply_cond:
             if self._closed:
-                return
+                return False
+            if len(self._reply_queue) >= _REPLY_QUEUE_MAXSIZE:
+                self._abort_detail = (
+                    f"MCP server {self.name} reply queue exceeded "
+                    f"{_REPLY_QUEUE_MAXSIZE} pending replies"
+                )
+                return False
+            self._reply_queue.append(reply)
             if not self._reply_started:
                 self._reply_started = True
                 threading.Thread(
@@ -262,26 +304,26 @@ class _StdioSession:
                     name=f"mcp-reply-{self.name}",
                     daemon=True,
                 ).start()
-        self._reply_queue.put(reply)
+            self._reply_cond.notify()
+            return True
 
     def _fail_pending(self) -> None:
-        with self._pending_lock:
+        with self._reply_cond:
             self._closed = True
-            reply_started = self._reply_started
+            self._reply_queue.clear()
+            self._reply_cond.notify_all()
             waiters = list(self._pending.values())
             self._pending.clear()
         for waiter in waiters:
             waiter.put(None)
-        if reply_started:
-            self._reply_queue.put(None)
 
     def _read_stdout(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
         stream = self._proc.stdout
         try:
-            while True:
+            while not self._closed:
                 raw = stream.readline()
-                if not raw:
+                if not raw or self._closed:
                     break
                 line = raw.strip()
                 if not line:
@@ -294,8 +336,10 @@ class _StdioSession:
                     continue
                 msg_id = msg.get("id")
                 if "method" in msg:
-                    if msg_id is not None:
-                        self._reply_server_request(msg_id, msg.get("method"))
+                    if msg_id is not None and not self._reply_server_request(
+                        msg_id, msg.get("method")
+                    ):
+                        break
                     continue
                 key = _id_key(msg_id) if msg_id is not None else None
                 if key is None:
@@ -308,10 +352,14 @@ class _StdioSession:
             pass
         finally:
             self._fail_pending()
+            with contextlib.suppress(OSError):
+                stream.close()
+            if self._abort_detail is not None:
+                self.close()
 
     def send(self, msg: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
         """Forward one JSON-RPC message; return ``(response, error)``."""
-        has_id = "id" in msg and msg["id"] is not None
+        has_id = "id" in msg
         key = _id_key(msg["id"]) if has_id else None
         if has_id and key is None:
             return None, "invalid JSON-RPC request id"
@@ -319,7 +367,12 @@ class _StdioSession:
             queue.Queue(maxsize=1) if has_id else None
         )
         with self._pending_lock:
-            if self._closed or self._proc is None or self._proc.stdin is None:
+            if (
+                self._closed
+                or self._proc is None
+                or self._proc.stdin is None
+                or self._proc.poll() is not None
+            ):
                 return None, self._failure_detail()
             if key is not None and waiter is not None:
                 self._pending[key] = waiter
@@ -409,9 +462,7 @@ class _StdioMcpServer:
                 if (
                     self._session is None
                     or self._session.crashed_after_start
-                    or not hmac.compare_digest(
-                        requested_session_id, self._session.session_id
-                    )
+                    or not _safe_compare(requested_session_id, self._session.session_id)
                 ):
                     return None, True
                 return self._session, False
@@ -437,7 +488,7 @@ class _StdioMcpServer:
             if requested_session_id is not None and (
                 session is None
                 or session.crashed_after_start
-                or not hmac.compare_digest(requested_session_id, session.session_id)
+                or not _safe_compare(requested_session_id, session.session_id)
             ):
                 return False
             self._session = None
@@ -507,7 +558,7 @@ def _make_handler(
 
         def _resolve_server(self) -> _StdioMcpServer | None:
             auth = self.headers.get("Authorization", "")
-            if not hmac.compare_digest(auth, expected_auth):
+            if not _safe_compare(auth, expected_auth):
                 self._send_text(401, "unauthorized")
                 return None
             name = urlsplit(self.path).path.lstrip("/")

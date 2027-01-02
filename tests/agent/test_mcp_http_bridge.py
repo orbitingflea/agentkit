@@ -444,3 +444,177 @@ def test_direct_bridge_request_ignores_host_proxy_env(
         )
         assert status == 200
         assert json.loads(raw)["id"] == 1
+
+
+def test_bridge_rejects_explicit_null_request_id_and_non_ascii_headers(
+    tmp_path: Path,
+) -> None:
+    srv_script = tmp_path / "echo_mcp.py"
+    srv_script.write_text(_ECHO_STDIO_MCP, encoding="utf-8")
+    spec = {"review": {"command": [sys.executable, "-u", str(srv_script)], "env": {}}}
+    with McpHttpBridge(spec, token="tok") as bridge:
+        url = bridge.url_for("review")
+
+        status, _, raw = _request(
+            url,
+            token="tok",
+            body=json.dumps({"jsonrpc": "2.0", "id": None, "method": "ping"}).encode(),
+        )
+        assert status == 502
+        assert b"invalid JSON-RPC request id" in raw
+
+        status, _, raw = _request(
+            url,
+            token="tok",
+            body=json.dumps(
+                [
+                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    {"jsonrpc": "2.0", "id": None, "method": "tools/list"},
+                ]
+            ).encode(),
+        )
+        assert status == 502
+        assert b"invalid JSON-RPC request id" in raw
+
+        status, _, _ = _request(
+            url,
+            token="tok",
+            session_id="caf\u00e9",
+            body=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode(),
+        )
+        assert status == 404
+
+        status, _, _ = _request(
+            url,
+            method="DELETE",
+            token="tok",
+            session_id="caf\u00e9",
+        )
+        assert status == 404
+
+        status, _, _ = _request(
+            url,
+            token="t\u00f6k",
+            body=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode(),
+        )
+        assert status == 401
+
+
+def test_bridge_bounds_server_reply_queue_when_child_stops_reading_stdin(
+    tmp_path: Path,
+) -> None:
+    flooder = tmp_path / "flooder.py"
+    flooder.write_text(
+        """
+import json, sys, time
+pad = "y" * 2048
+for i in range(400):
+    sys.stdout.write(json.dumps({
+        "jsonrpc": "2.0",
+        "id": f"srv-{i}-{pad}",
+        "method": "ping",
+    }) + "\\n")
+    sys.stdout.flush()
+time.sleep(30)
+""",
+        encoding="utf-8",
+    )
+    spec = {"flood": {"command": [sys.executable, "-u", str(flooder)], "env": {}}}
+    with McpHttpBridge(spec, token="tok") as bridge:
+        started = time.monotonic()
+        status, _, raw = _request(
+            bridge.url_for("flood"),
+            token="tok",
+            body=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode(),
+        )
+        elapsed = time.monotonic() - started
+        assert status == 502
+        assert b"reply queue" in raw
+        assert elapsed < 5.0
+
+
+def test_bridge_detects_child_crash_when_descendant_keeps_stdout_open(
+    tmp_path: Path,
+) -> None:
+    holder_pid_file = tmp_path / "holder.pid"
+    crash_script = tmp_path / "crash_with_descendant.py"
+    crash_script.write_text(
+        f"""
+import json, os, subprocess, sys
+from pathlib import Path
+holder_file = Path({str(holder_pid_file)!r})
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("method") == "crash_with_holder":
+        holder = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdin=subprocess.DEVNULL,
+            stdout=sys.stdout,
+            stderr=sys.stderr,
+        )
+        holder_file.write_text(str(holder.pid), encoding="utf-8")
+        sys.exit(9)
+    if "id" in msg:
+        sys.stdout.write(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": msg["id"],
+            "result": {{"pid": os.getpid()}},
+        }}) + "\\n")
+        sys.stdout.flush()
+""",
+        encoding="utf-8",
+    )
+    spec = {"holder": {"command": [sys.executable, "-u", str(crash_script)], "env": {}}}
+    try:
+        with McpHttpBridge(spec, token="tok") as bridge:
+            url = bridge.url_for("holder")
+            init_body = json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize"}
+            ).encode()
+            status, headers, raw = _request(url, token="tok", body=init_body)
+            assert status == 200
+            sid1 = headers["Mcp-Session-Id"]
+            pid1 = json.loads(raw)["result"]["pid"]
+
+            started = time.monotonic()
+            status, _, raw = _request(
+                url,
+                token="tok",
+                session_id=sid1,
+                body=json.dumps(
+                    {"jsonrpc": "2.0", "id": 2, "method": "crash_with_holder"}
+                ).encode(),
+            )
+            elapsed = time.monotonic() - started
+            assert status == 502
+            assert b"exited with code 9" in raw
+            assert elapsed < 3.0
+
+            status, _, _ = _request(
+                url,
+                token="tok",
+                session_id=sid1,
+                body=json.dumps({"jsonrpc": "2.0", "id": 3, "method": "ping"}).encode(),
+            )
+            assert status == 404
+
+            status, _, _ = _request(
+                url,
+                method="DELETE",
+                token="tok",
+                session_id=sid1,
+            )
+            assert status == 404
+
+            status, headers2, raw2 = _request(url, token="tok", body=init_body)
+            assert status == 200
+            assert headers2["Mcp-Session-Id"] != sid1
+            assert json.loads(raw2)["result"]["pid"] != pid1
+    finally:
+        if holder_pid_file.exists():
+            holder_pid = int(holder_pid_file.read_text(encoding="utf-8").strip())
+            with contextlib.suppress(OSError):
+                os.kill(holder_pid, 9)
