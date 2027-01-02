@@ -217,3 +217,98 @@ def test_check_skips_escaping_symlinks_keeps_internal_and_handles_missing_stat(
     assert [(i.file, i.code) for i in missing_res.issues] == [
         ("vanished.md", "unreadable_file")
     ]
+
+
+def test_strip_code_fence_close_matches_edge_cases() -> None:
+    body = (
+        "before [ok](a.md)\n"
+        "````python\n"
+        "```\n"
+        "````trailing\n"
+        "> > ````\n"
+        "````\x0b\n"
+        "````\u00a0\n"
+        "inside [skip](missing.md)\n"
+        "  >   `````  \t\n"
+        "between [ok2](b.md)\n"
+        "~~~\n"
+        "still inside [skip2](missing.md)\n"
+        "~~~~\n"
+        "after `inline [skip3](missing.md)` [ok3](c.md)"
+    )
+    stripped = doc_check._strip_code(body)
+    assert doc_check._extract_links(stripped) == ["a.md", "b.md", "c.md"]
+
+    plain = "no backticks here\n[ok](a.md)\n"
+    assert doc_check._strip_code(plain) == ["no backticks here", "[ok](a.md)", ""]
+
+
+def test_check_repo_link_cache_preserves_symlink_safety_and_freshness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.md").write_text("secret\n", encoding="utf-8")
+    (tmp_path / "target.md").write_text("outside target\n", encoding="utf-8")
+
+    repo = tmp_path / "docs"
+    _init_repo(repo)
+    _write(repo, "target.md", "---\ntype: Note\ndescription: Real.\n---\n\nBody.\n")
+    (repo / "escape_dir").symlink_to(outside)
+    _write(
+        repo,
+        "index.md",
+        "[t1](target.md) [t2](target.md#sec) [missing](gone.md)\n",
+    )
+    _write(
+        repo,
+        "a.md",
+        (
+            "---\ntype: Note\ndescription: Page A.\n---\n\n"
+            "[t](target.md) [miss](gone.md) [esc](escape_dir/../target.md)\n"
+        ),
+    )
+    _write(
+        repo,
+        "b.md",
+        (
+            "---\ntype: Note\ndescription: Page B.\n---\n\n"
+            "[t](/target.md) [miss](gone.md) [esc2](escape_dir/secret.md)\n"
+        ),
+    )
+
+    real_resolve = Path.resolve
+    resolved_paths: list[Path] = []
+
+    def counting_resolve(self: Path, strict: bool = False) -> Path:
+        resolved_paths.append(self)
+        return real_resolve(self, strict=strict)
+
+    cfg = RepoConfig(name="docs", path=repo)
+    monkeypatch.setattr(Path, "resolve", counting_resolve)
+    res1 = check_repo(cfg)
+    assert res1.ok is False
+    broken = [(i.file, i.message) for i in res1.issues if i.code == "broken_link"]
+    assert broken == [
+        ("a.md", "broken internal link: gone.md"),
+        ("a.md", "broken internal link: escape_dir/../target.md"),
+        ("b.md", "broken internal link: gone.md"),
+        ("b.md", "broken internal link: escape_dir/secret.md"),
+        ("index.md", "broken internal link: gone.md"),
+    ]
+    repo_resolved = real_resolve(repo)
+    target_calls = [p for p in resolved_paths if p == repo_resolved / "target.md"]
+    gone_calls = [p for p in resolved_paths if p == repo_resolved / "gone.md"]
+    assert len(target_calls) == 1
+    assert len(gone_calls) == 1
+
+    monkeypatch.undo()
+    _write(
+        repo, "gone.md", "---\ntype: Note\ndescription: Added.\n---\n\nNow exists.\n"
+    )
+    res2 = check_repo(cfg)
+    broken2 = [(i.file, i.message) for i in res2.issues if i.code == "broken_link"]
+    assert broken2 == [
+        ("a.md", "broken internal link: escape_dir/../target.md"),
+        ("b.md", "broken internal link: escape_dir/secret.md"),
+    ]

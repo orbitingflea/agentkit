@@ -326,3 +326,19 @@ def test_patrol_cli_incremental_idle_subprocess(tmp_path: Path) -> None:
         check=True,
     )
     assert json.loads(proc.stdout) == {"ok": True, "runs": []}
+
+
+def test_agent_run_wrapper_delegates_lazily(monkeypatch: pytest.MonkeyPatch) -> None:
+    import agentkit.agent as agent_pkg
+    from agentkit.doc import _patrol
+
+    seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    sentinel = object()
+
+    def spy_run(*args: Any, **kwargs: Any) -> Any:
+        seen.append((args, kwargs))
+        return sentinel
+
+    monkeypatch.setattr(agent_pkg, "run", spy_run)
+    assert _patrol.agent_run("prompt-text", source="doc.patrol.test") is sentinel
+    assert seen == [(("prompt-text",), {"source": "doc.patrol.test"})]

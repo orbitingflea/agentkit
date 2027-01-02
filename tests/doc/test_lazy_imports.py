@@ -118,3 +118,61 @@ finally:
         "--state-dir",
         str(tmp_path / "state"),
     )
+
+
+def test_patrol_incremental_skips_heavy_imports(tmp_path: Path) -> None:
+    repo = tmp_path / "docs"
+    init_repo(repo)
+    sha = commit(repo, "index.md", "# Docs\n", "Add index")
+    config = tmp_path / "config.toml"
+    config.write_text(f'[repos.docs]\npath = "{repo}"\n')
+    idle_state = tmp_path / "state_idle"
+    idle_state.mkdir()
+    (idle_state / "state.json").write_text(
+        f'{{"version": 1, "repos": {{"docs": {{"checkpoint": "{sha}", "folder_visits": {{}}}}}}}}',
+        encoding="utf-8",
+    )
+
+    _probe(
+        tmp_path,
+        """
+import sys
+from agentkit.cli import main
+
+rc = main(['doc', 'patrol', 'incremental', '--config', sys.argv[1], '--state-dir', sys.argv[2]])
+assert rc == 0
+skipped = {
+    'agentkit.agent._launch',
+    'agentkit.agent._host',
+    'agentkit.agent._sandbox',
+    'agentkit._markdown',
+    'importlib.resources',
+    'http.client',
+    'http.server',
+}
+assert not skipped.intersection(sys.modules), skipped.intersection(sys.modules)
+""",
+        str(config),
+        str(idle_state),
+    )
+
+    _probe(
+        tmp_path,
+        """
+import sys
+from agentkit.cli import main
+
+rc = main(['doc', 'patrol', 'incremental', '--dry-run', '--config', sys.argv[1], '--state-dir', sys.argv[2]])
+assert rc == 0
+skipped = {
+    'agentkit.agent._launch',
+    'agentkit.agent._host',
+    'agentkit.agent._sandbox',
+    'http.client',
+    'http.server',
+}
+assert not skipped.intersection(sys.modules), skipped.intersection(sys.modules)
+""",
+        str(config),
+        str(tmp_path / "state_empty"),
+    )
