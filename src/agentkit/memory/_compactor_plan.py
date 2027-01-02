@@ -124,7 +124,6 @@ class OpState:
         self.conflicts: dict[tuple[str, str], ConflictRecord] = {
             (c.id_a, c.id_b): c for c in routing.conflicts
         }
-        self._initial_conflicts: frozenset[tuple[str, str]] = frozenset(self.conflicts)
         self._conflict_origins: dict[tuple[str, str], set[tuple[str, str]]] = {
             pair: {pair} for pair in self.conflicts
         }
@@ -193,18 +192,6 @@ class OpState:
                 self.track_read(item_rel_path(pid))
             elif self.pool is Pool.LOCAL:
                 self._track_synced_partner(pid)
-
-    def _resolve_origin(self, orig: tuple[str, str]) -> None:
-        self._track_pair_reads(orig)
-        if orig in self._initial_conflicts or (
-            item_rel_path(orig[0]) in self.before_files
-            and (
-                item_rel_path(orig[1]) in self.before_files
-                if pool_for_item_id(orig[1]) is self.pool
-                else orig[1] in self.synced_items
-            )
-        ):
-            self.add_resolved(orig[0], orig[1])
 
     def _count_resolved_origins(self, origins: set[tuple[str, str]]) -> None:
         remaining = {
@@ -309,7 +296,8 @@ class OpState:
             status="open",
             partner_snapshot=snap,
         )
-        self._conflict_origins.setdefault((id_a, id_b), set()).add((id_a, id_b))
+        if existing is None:
+            self._conflict_origins[(id_a, id_b)] = {(id_a, id_b)}
 
     def redirect_item(self, old_id: str, new_ids: tuple[str, ...]) -> None:
         if old_id not in self.existing_redir_olds:
@@ -331,7 +319,7 @@ class OpState:
                 self.track_read(item_rel_path(other))
             if all(nid == other for nid in new_ids):
                 for orig in sorted(origins, key=_pair_key):
-                    self._resolve_origin(orig)
+                    self.add_resolved(orig[0], orig[1])
                 self._count_resolved_origins(origins)
                 continue
             for nid in new_ids:
@@ -386,7 +374,7 @@ class OpState:
             self._track_pair_reads(pair)
             if origins:
                 for orig in sorted(origins, key=_pair_key):
-                    self._resolve_origin(orig)
+                    self.add_resolved(orig[0], orig[1])
             else:
                 self.add_resolved(pair[0], pair[1])
         else:
@@ -415,6 +403,11 @@ class OpState:
             if pool_for_item_id(loser) is not self.pool:
                 raise ValidationError(
                     f"H5 {self.pool.value} compactor cannot delete {loser}"
+                )
+            if migrated and loser not in self.live_items:
+                raise ValidationError(
+                    f"resolve_conflict: loser {loser} was redirected; "
+                    "resolve the migrated conflict or use dismiss"
                 )
             if not self._is_live_winner(winner):
                 raise ValidationError(f"resolve_conflict: winner {winner} is missing")
