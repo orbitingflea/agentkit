@@ -80,7 +80,9 @@ def test_i1_all_public_core_methods_reject_after_close_with_zero_adapter_calls(
         lambda: core.thread_log("p1", thread.id),
         lambda: core.thread_snapshot("p1", thread.id),
         lambda: core.scan_threads(),
+        lambda: core.scan_title_states(),
         lambda: core.log_signature("p1", thread.id),
+        lambda: core.log_signatures([("p1", thread.id)]),
         lambda: core.other_open_threads("p1", thread.id),
         lambda: core.read("p1", "k1"),
     ]

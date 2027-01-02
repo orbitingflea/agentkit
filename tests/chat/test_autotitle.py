@@ -15,7 +15,8 @@ import pytest
 from support.names_fakes import AutoTitleEnv as Env
 from support.names_fakes import TitleGen as Gen
 
-from agentkit.chat import Message, Thread
+from agentkit.chat import Core, Message, MockAdapter, Thread
+from agentkit.chat import _store_meta as store_meta
 from agentkit.chat.autotitle import (
     AutoTitleWatcher,
     CommandTitleGenerator,
@@ -437,3 +438,94 @@ def test_watcher_validation(
     kwargs = {"generate": Gen(), "start": False, **kwargs}
     with pytest.raises(error):
         AutoTitleWatcher(env.core, **kwargs)
+
+
+def test_poll_once_batches_log_signatures_and_skips_thread_cloning(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(4):
+        env.add(f"a{i}", "UA", auto=0)
+        env.add(f"d{i}", "UA", auto=5)
+    w = env.watcher(Gen(KeepTitle()), quiet_seconds=30)
+    assert env.poll(w) == 0
+
+    replace_calls = 0
+    orig_replace = store_meta.replace
+
+    def spy_replace(*args: Any, **kwargs: Any) -> Any:
+        nonlocal replace_calls
+        replace_calls += 1
+        return orig_replace(*args, **kwargs)
+
+    batch_calls: list[list[tuple[str, str]]] = []
+    orig_batch = Core.log_signatures
+
+    def spy_batch(
+        self_core: Core, keys: list[tuple[str, str]]
+    ) -> list[tuple[int, int] | None]:
+        batch_calls.append(list(keys))
+        return orig_batch(self_core, keys)
+
+    monkeypatch.setattr(store_meta, "replace", spy_replace)
+    monkeypatch.setattr(Core, "log_signatures", spy_batch)
+    assert env.poll(w) == 0
+    assert replace_calls == 0
+    assert len(batch_calls) == 1
+    assert sorted(batch_calls[0]) == [(P, f"a{i}") for i in range(4)]
+
+    sigs = env.core.log_signatures([(P, "a0"), (P, "missing")])
+    assert sigs == [env.core.log_signature(P, "a0"), None]
+    with pytest.raises(ValueError, match="Invalid project"):
+        env.core.log_signatures([("../bad", "a0")])
+    with pytest.raises(ValueError, match="Invalid thread_id"):
+        env.core.log_signatures([(P, "bad\\id")])
+
+
+def test_poll_once_respects_class_and_subclass_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class SubCore(Core):
+        def __init__(self, data_dir: Path) -> None:
+            super().__init__(data_dir=data_dir, adapter=MockAdapter())
+            self.scan_hits = 0
+            self.sig_hits: list[str] = []
+
+        def scan_threads(self, *, project_filter: Any = None) -> Any:
+            self.scan_hits += 1
+            return super().scan_threads(project_filter=project_filter)
+
+        def log_signature(self, project: str, thread_id: str) -> tuple[int, int] | None:
+            self.sig_hits.append(thread_id)
+            return super().log_signature(project, thread_id)
+
+    with SubCore(tmp_path / "sub") as sub:
+        sub.ensure_thread(P, "k1", title="t1", title_auto=0)
+        w = AutoTitleWatcher(sub, generate=Gen(KeepTitle()), start=False)
+        assert w.poll_once() == 0
+        assert sub.scan_hits == 1
+        assert len(sub.sig_hits) == 1
+
+    with Core(data_dir=tmp_path / "cls", adapter=MockAdapter()) as core:
+        t, _ = core.ensure_thread(P, "k2", title="t2", title_auto=0)
+        cls_scans = 0
+        cls_sigs: list[str] = []
+        orig_scan = Core.scan_threads
+        orig_sig = Core.log_signature
+
+        def spy_cls_scan(self_core: Core, *, project_filter: Any = None) -> Any:
+            nonlocal cls_scans
+            cls_scans += 1
+            return orig_scan(self_core, project_filter=project_filter)
+
+        def spy_cls_sig(
+            self_core: Core, project: str, thread_id: str
+        ) -> tuple[int, int] | None:
+            cls_sigs.append(thread_id)
+            return orig_sig(self_core, project, thread_id)
+
+        monkeypatch.setattr(Core, "scan_threads", spy_cls_scan)
+        monkeypatch.setattr(Core, "log_signature", spy_cls_sig)
+        w2 = AutoTitleWatcher(core, generate=Gen(KeepTitle()), start=False)
+        assert w2.poll_once() == 0
+        assert cls_scans == 1
+        assert cls_sigs == [t.id]

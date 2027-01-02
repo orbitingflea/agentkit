@@ -17,7 +17,7 @@ from agentkit.chat._adapter_port import AdapterPort
 from agentkit.chat._attachments import Attachment
 from agentkit.chat._bounded import KeyedLocks
 from agentkit.chat._lifecycle import Lifecycle, gated
-from agentkit.chat._store import ThreadStore, check_opt_uint
+from agentkit.chat._store import ThreadStore, TitleState, check_opt_uint
 from agentkit.chat._validate import (
     ThreadStatus,
     check_status,
@@ -33,6 +33,8 @@ _Hit = tuple[str, T.Thread]
 _Recv = tuple[T.Thread, T.Message, str, bool]
 _ListSt = L.ListStatus
 _ThSt = ThreadStatus | None
+_ProjFilter = Callable[[str], bool] | None
+_Sig = tuple[int, int] | None
 
 
 def _str_seq(val: Sequence[str], field: str) -> None:
@@ -409,9 +411,6 @@ class Core:
             found.setdefault(p, T.Channel(p))
         return sorted(found.values(), key=lambda c: c.id), ok
 
-    def _select_projects(self, ok: Sequence[str], channel: _Str) -> list[str]:
-        return list(ok) if channel is None else ([channel] if channel in ok else [])
-
     @gated
     def list_channels(self) -> list[T.Channel]:
         return self._channels_and_projects()[0]
@@ -477,17 +476,12 @@ class Core:
         if channel is not None and not (chans := [c for c in chans if c.id == channel]):
             raise ValueError(f"Unknown channel: {channel!r}")
         lbl = {c.id: c.label for c in chans}
-        projs = self._select_projects(ok, channel)
+        projs = ok if channel is None else ([channel] if channel in ok else [])
         if not projs:
             return chans, []
         st_filter: _ThSt = None if status == "all" else status
-        lt = T.ListedThread
         with self._store.locked():
-            rows = [
-                lt(p, lbl.get(p, ""), t.id, t.key, t.status, t.title, mt)
-                for p in projs
-                for t, mt in self._store.list_all_with_mtime(p, status=st_filter)
-            ]
+            rows = self._store.list_listed_rows(projs, lbl, status=st_filter)
         rows.sort(key=lambda r: (-r.active_at, r.channel_id, r.id))
         return chans, rows
 
@@ -537,14 +531,25 @@ class Core:
 
     @gated
     def scan_threads(
-        self, *, project_filter: Callable[[str], bool] | None = None
+        self, *, project_filter: _ProjFilter = None
     ) -> list[tuple[str, str, T.Thread | Exception]]:
         return self._store.scan_all(project_filter)
 
     @gated
-    def log_signature(self, project: str, thread_id: str) -> tuple[int, int] | None:
+    def scan_title_states(
+        self, *, project_filter: _ProjFilter = None
+    ) -> list[tuple[str, str, TitleState | Exception]]:
+        return self._store.scan_title_states(project_filter)
+
+    @gated
+    def log_signature(self, project: str, thread_id: str) -> _Sig:
         with self._store.locked():
             return self._store.log_signature(project, thread_id)
+
+    @gated
+    def log_signatures(self, keys: Sequence[tuple[str, str]]) -> list[_Sig]:
+        with self._store.locked():
+            return self._store.log_signatures(keys)
 
     @gated
     def other_open_threads(
@@ -584,3 +589,7 @@ class Core:
         return L.format_messages(
             self._tail(project, self._store.resolve_key(project, key), limit)
         )
+
+
+_CORE_SCAN = Core.scan_threads
+_CORE_LOG_SIG = Core.log_signature

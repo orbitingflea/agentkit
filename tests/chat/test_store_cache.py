@@ -16,6 +16,7 @@ import pytest
 from agentkit.chat import Core, MockAdapter, Thread
 from agentkit.chat import _log as chat_log
 from agentkit.chat import _store_cache as store_cache
+from agentkit.chat import _store_meta as store_meta
 from agentkit.chat._store import ThreadStore
 
 
@@ -422,7 +423,7 @@ def test_concurrent_access_and_core_bulk_ingest_integrity(tmp_path: Path) -> Non
 
 
 def test_list_all_with_mtime_validation_errors_and_clone_isolation(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = ThreadStore(tmp_path)
     store.save("p1", Thread("t1", "k1", "Open", "", "open"))
@@ -433,6 +434,24 @@ def test_list_all_with_mtime_validation_errors_and_clone_isolation(
     assert len(rows) == 1 and rows[0][0].id == "t1" and rows[0][1] == 123.5
     rows[0][0].title = "Mutated"
     assert store.list_all_with_mtime("p1", status="open")[0][0].title == "Open"
+
+    with Core(data_dir=tmp_path, adapter=MockAdapter()) as core:
+        _, warmed = core.list_thread_rows(status="open")
+        assert (
+            len(warmed) == 1 and warmed[0].id == "t1" and warmed[0].active_at == 123.5
+        )
+        clones = 0
+        orig_replace = store_meta.replace
+
+        def spy_replace(*args: Any, **kwargs: Any) -> Any:
+            nonlocal clones
+            clones += 1
+            return orig_replace(*args, **kwargs)
+
+        monkeypatch.setattr(store_meta, "replace", spy_replace)
+        _, listed = core.list_thread_rows(status="open")
+        assert listed == warmed and clones == 0
+        monkeypatch.setattr(store_meta, "replace", orig_replace)
 
     with pytest.raises(ValueError, match="Invalid project"):
         store.list_all_with_mtime("../escape")

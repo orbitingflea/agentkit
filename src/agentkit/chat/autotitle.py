@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Sequence
-from typing import Self, get_args
+from typing import Self, cast, get_args
 
 from agentkit.chat._adapter_port import accepts_kwarg
 from agentkit.chat._autotitle_cmd import (
@@ -18,7 +18,8 @@ from agentkit.chat._autotitle_cmd import (
     build_title_prompt,
     parse_generated_title,
 )
-from agentkit.chat._core import Core
+from agentkit.chat._core import _CORE_LOG_SIG, _CORE_SCAN, Core
+from agentkit.chat._store_meta import TitleState
 from agentkit.chat._types import Message, Thread
 from agentkit.chat._validate import positive_int, seconds
 
@@ -47,9 +48,15 @@ def count_agent_blocks(messages: Sequence[Message]) -> int:
 
 _Key = tuple[str, str]
 _Sig = tuple[int, int] | None
-# (project, thread_id, expected_title, stage, was_initial)
 _Generate = tuple[str, str, str, int, bool]
-_Row = tuple[str, str, Thread | None]
+_Eligible = tuple[str, str, str, int]
+
+
+def _is_default_core_method(core: Core, name: str, default: object) -> bool:
+    return (
+        name not in getattr(core, "__dict__", ())
+        and getattr(type(core), name, None) is default
+    )
 
 
 class AutoTitleWatcher:
@@ -130,13 +137,13 @@ class AutoTitleWatcher:
         try:
             with self._lock:
                 now = self._clock()
-                seen: set[_Key] = set()
-                for project, thread_id, thread in self._scan():
-                    key = (project, thread_id)
-                    seen.add(key)
-                    if thread is None or key in self._in_flight:
-                        continue
-                    self._observe(project, thread, now, generates)
+                seen, eligible = self._collect_eligible()
+                if eligible:
+                    sigs = self._log_signatures(eligible)
+                    for (project, tid, title, auto), sig in zip(
+                        eligible, sigs, strict=True
+                    ):
+                        self._observe(project, tid, title, auto, sig, now, generates)
                 self._prune(seen)
             for gen in generates:
                 if self._stop.is_set():
@@ -148,38 +155,23 @@ class AutoTitleWatcher:
                     self._in_flight.discard((item[0], item[1]))
         return updated
 
+    def _log_signatures(self, eligible: list[_Eligible]) -> list[_Sig]:
+        if _is_default_core_method(self._core, "log_signature", _CORE_LOG_SIG):
+            return self._core.log_signatures([(p, tid) for p, tid, _, _ in eligible])
+        log_sig = self._core.log_signature
+        return [log_sig(p, tid) for p, tid, _, _ in eligible]
+
     def _observe(
         self,
         project: str,
-        thread: Thread,
+        thread_id: str,
+        title: str,
+        auto: int,
+        sig: _Sig,
         now: float,
         generates: list[_Generate],
     ) -> None:
-        # Caller holds self._lock; scheduled threads join `self._in_flight`.
-        key = (project, thread.id)
-        auto = thread.title_auto
-        if thread.status != "open" or auto is None or auto >= self._milestones[-1]:
-            self._forget(key)
-            return
-        blocks, last_activity = self._observe_blocks(project, thread.id, now)
-        reached = [m for m in self._milestones if m <= blocks]
-        if not reached or reached[-1] <= auto:
-            self._backoff.pop(key, None)
-            return
-        stage = reached[-1]
-        backoff = self._backoff.get(key)
-        due = now - last_activity >= self._quiet_seconds and (
-            backoff is None or backoff[0] < stage or now >= backoff[2]
-        )
-        if due:
-            self._in_flight.add(key)
-            generates.append((project, thread.id, thread.title, stage, auto == 0))
-
-    def _observe_blocks(
-        self, project: str, thread_id: str, now: float
-    ) -> tuple[int, float]:
         key = (project, thread_id)
-        sig = self._core.log_signature(project, thread_id)
         entry = self._activity.get(key)
         if entry is None or sig != entry[0]:
             blocks = self._read_blocks(project, thread_id, sig)
@@ -190,7 +182,24 @@ class AutoTitleWatcher:
             else:
                 entry = (entry[0], entry[1], now)
             self._activity[key] = entry
-        return entry[1], entry[2]
+        blocks, last_activity = entry[1], entry[2]
+        stage = 0
+        for m in self._milestones:
+            if m <= blocks:
+                stage = m
+            else:
+                break
+        if stage <= auto:
+            if self._backoff:
+                self._backoff.pop(key, None)
+            return
+        backoff = self._backoff.get(key)
+        due = now - last_activity >= self._quiet_seconds and (
+            backoff is None or backoff[0] < stage or now >= backoff[2]
+        )
+        if due:
+            self._in_flight.add(key)
+            generates.append((project, thread_id, title, stage, auto == 0))
 
     def _apply(
         self,
@@ -279,43 +288,72 @@ class AutoTitleWatcher:
             self._backoff[key] = (stage, failures, self._clock() + delay)
 
     def _forget(self, key: _Key) -> None:
-        # Caller holds self._lock.
-        self._backoff.pop(key, None)
-        self._activity.pop(key, None)
-        self._bad_logs.pop(f"{key[0]}/{key[1]}", None)
+        if self._backoff:
+            self._backoff.pop(key, None)
+        if self._activity:
+            self._activity.pop(key, None)
+        if self._bad_logs:
+            self._bad_logs.pop(f"{key[0]}/{key[1]}", None)
 
     def _prune(self, seen: set[_Key]) -> None:
-        # Caller holds self._lock.
-        keep = seen | self._in_flight
+        keep = seen | self._in_flight if self._in_flight else seen
         for cache in (self._activity, self._backoff):
-            for key in cache.keys() - keep:
-                del cache[key]
-        contexts = {f"{p}/{t}" for p, t in keep}
-        for context in self._bad_logs.keys() - contexts:
-            del self._bad_logs[context]
-        self._bad_files.intersection_update(contexts)
+            if cache:
+                for key in cache.keys() - keep:
+                    del cache[key]
+        if self._bad_logs or self._bad_files:
+            contexts = {f"{p}/{t}" for p, t in keep}
+            for context in self._bad_logs.keys() - contexts:
+                del self._bad_logs[context]
+            self._bad_files.intersection_update(contexts)
 
-    def _scan(self) -> list[_Row]:
+    def _collect_eligible(self) -> tuple[set[_Key], list[_Eligible]]:
+        use_fast = _is_default_core_method(self._core, "scan_threads", _CORE_SCAN)
         try:
-            scanned = self._core.scan_threads(project_filter=self._project_filter)
+            if use_fast:
+                scanned: Sequence[tuple[str, str, object]] = (
+                    self._core.scan_title_states(project_filter=self._project_filter)
+                )
+            else:
+                scanned = self._core.scan_threads(project_filter=self._project_filter)
         except OSError as exc:
             self._report_error("scan", exc)
-            return []
-        rows: list[_Row] = []
+            return set(), []
+        seen: set[_Key] = set()
+        eligible: list[_Eligible] = []
+        add_seen = seen.add
+        add_elig = eligible.append
+        bad_files = self._bad_files
+        in_flight = self._in_flight
+        max_m = self._milestones[-1]
         for project, thread_id, item in scanned:
             if not thread_id and isinstance(item, Exception):
                 self._report_error(project, item)
                 continue
-            context = f"{project}/{thread_id}"
+            key = (project, thread_id)
+            add_seen(key)
             if isinstance(item, Exception):
-                if context not in self._bad_files:
-                    self._bad_files.add(context)
+                context = f"{project}/{thread_id}"
+                if context not in bad_files:
+                    bad_files.add(context)
                     self._report_error(context, item)
-                rows.append((project, thread_id, None))
                 continue
-            self._bad_files.discard(context)
-            rows.append((project, thread_id, item))
-        return rows
+            if bad_files:
+                bad_files.discard(f"{project}/{thread_id}")
+            if key in in_flight:
+                continue
+            if use_fast:
+                status, auto, title = cast(TitleState, item)
+                tid, okey = thread_id, key
+            else:
+                t = cast(Thread, item)
+                tid, status, auto, title = t.id, t.status, t.title_auto, t.title
+                okey = key if tid == thread_id else (project, tid)
+            if status != "open" or auto is None or auto >= max_m:
+                self._forget(okey)
+                continue
+            add_elig((project, tid, title, auto))
+        return seen, eligible
 
     def _read_blocks(self, project: str, thread_id: str, sig: _Sig) -> int | None:
         if sig is None:

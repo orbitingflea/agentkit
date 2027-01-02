@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import os
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from agentkit.chat import _log
 from agentkit.chat._types import LogEntry, Message, ThreadLog
+from agentkit.chat._validate import is_valid_segment, segment
 
 LOG_CACHE_MAX_THREADS = 128
 LOG_CACHE_MAX_ENTRIES = 50_000
@@ -24,6 +26,35 @@ def stat_sig_or_none(path: Path) -> StatSig | None:
         return stat_sig(os.stat(path))
     except OSError:
         return None
+
+
+def file_mtime(path: str) -> float:
+    try:
+        return os.stat(path).st_mtime
+    except FileNotFoundError:
+        return 0.0
+
+
+def log_signatures(
+    root_str: str, keys: Sequence[tuple[str, str]]
+) -> list[tuple[int, int] | None]:
+    dirs: dict[str, str] = {}
+    stat_fn = os.stat
+    valid_seg = is_valid_segment
+    out: list[tuple[int, int] | None] = []
+    append = out.append
+    for p, tid in keys:
+        pdir = dirs.get(p) if type(p) is str else None
+        if pdir is None:
+            pdir = dirs[p] = f"{root_str}/{segment(p, 'project')}/threads/"
+        if not valid_seg(tid):
+            segment(tid, "thread_id")
+        try:
+            st = stat_fn(f"{pdir}{tid}.jsonl")
+            append((st.st_size, st.st_mtime_ns))
+        except OSError:
+            append(None)
+    return out
 
 
 @dataclass(slots=True)
@@ -99,6 +130,36 @@ class CachedLog:
         if self.snapshot is None:
             self.snapshot = ThreadLog(tuple(self.entries))
         return self.snapshot
+
+    def live_messages(self) -> list[Message]:
+        return [e.message for e in self.entries if not e.deleted]
+
+    def live_records(self) -> list[tuple[Message, str]]:
+        return [(e.message, e.ext_id) for e in self.entries if not e.deleted]
+
+    def messages_after(
+        self,
+        after: str | None = None,
+        *,
+        skip_author: str | None = None,
+        skip_from: int = 0,
+    ) -> list[Message]:
+        if not after:
+            start = 0
+        elif (idx := self.by_id.get(after)) is None:
+            raise ValueError(f"Unknown message id: {after!r}")
+        else:
+            start = idx + 1
+        return [
+            e.message
+            for pos, e in enumerate(self.entries[start:], start)
+            if not e.deleted
+            and (
+                skip_author is None
+                or pos < skip_from
+                or e.message.author_id != skip_author
+            )
+        ]
 
 
 class LogCache:

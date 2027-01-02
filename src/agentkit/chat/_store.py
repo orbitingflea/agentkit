@@ -7,7 +7,7 @@ import json
 import os
 import secrets
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,9 +22,17 @@ from agentkit.chat._attachments import (
     staged_attachments,
 )
 from agentkit.chat._fsio import atomic_write_text, fsync_dir
-from agentkit.chat._store_cache import CachedLog, LogCache, StatSig, stat_sig
-from agentkit.chat._store_meta import MetaCache
+from agentkit.chat._store_cache import (
+    CachedLog,
+    LogCache,
+    StatSig,
+    file_mtime,
+    log_signatures,
+    stat_sig,
+)
+from agentkit.chat._store_meta import MetaCache, TitleState
 from agentkit.chat._types import (
+    ListedThread,
     LogEntry,
     Message,
     MessageMarks,
@@ -45,14 +53,9 @@ _FIELDS = frozenset(_KEYS)
 _OPT = frozenset(
     {"title_auto", "title_prev", "title_shown", "adoption_floor", "follow"}
 )
-__all__ = ["ThreadStore", "check_opt_uint"]
-
-
-def _file_mtime(path: str) -> float:
-    try:
-        return os.stat(path).st_mtime
-    except FileNotFoundError:
-        return 0.0
+_ProjFilter = Callable[[str], bool] | None
+_Sig = tuple[int, int] | None
+__all__ = ["ThreadStore", "TitleState", "check_opt_uint"]
 
 
 def _is_uint(v: object) -> bool:
@@ -225,32 +228,53 @@ class ThreadStore:
             check_status(status)
         d = self._threads_dir(p)
         with self._cache_lock:
-            items = self._meta_cache.list_all_with_mtime(p, d, status)
-        base = str(d)
-        return [
-            (t, max(0.0, jm, _file_mtime(f"{base}/{segment(t.id, 'thread_id')}.jsonl")))
-            for t, jm in items
-        ]
+            return self._meta_cache.list_all_with_mtime(p, d, status)
+
+    def list_listed_rows(
+        self,
+        projs: Sequence[str],
+        labels: Mapping[str, str],
+        *,
+        status: ThreadStatus | None = None,
+    ) -> list[ListedThread]:
+        if status is not None:
+            check_status(status)
+        with self._cache_lock:
+            return self._meta_cache.list_listed_rows(projs, labels, status)
 
     def scan(self, p: str) -> list[tuple[str, Thread | Exception]]:
         d = self._threads_dir(p)
         with self._cache_lock:
             return self._meta_cache.scan(p, d)
 
-    def scan_all(
-        self, project_filter: Callable[[str], bool] | None = None
-    ) -> list[tuple[str, str, Thread | Exception]]:
+    def _scan_projects(
+        self,
+        project_filter: _ProjFilter,
+        fn: Callable[[str, Path], list[tuple[str, str, Any]]],
+    ) -> list[tuple[str, str, Any]]:
         with self._meta_lock:
             projs = self.list_projects()
-        rows: list[tuple[str, str, Thread | Exception]] = []
+        rows: list[tuple[str, str, Any]] = []
         for p in projs:
             if project_filter is None or project_filter(p):
                 with self._meta_lock:
                     try:
-                        rows.extend((p, tid, item) for tid, item in self.scan(p))
+                        d = self._threads_dir(p)
+                        with self._cache_lock:
+                            rows.extend(fn(p, d))
                     except (OSError, ValueError) as exc:
                         rows.append((p, "", exc))
         return rows
+
+    def scan_all(
+        self, project_filter: _ProjFilter = None
+    ) -> list[tuple[str, str, Thread | Exception]]:
+        return self._scan_projects(project_filter, self._meta_cache.scan_rows)
+
+    def scan_title_states(
+        self, project_filter: _ProjFilter = None
+    ) -> list[tuple[str, str, TitleState | Exception]]:
+        return self._scan_projects(project_filter, self._meta_cache.scan_title_states)
 
     def find_by_key(self, p: str, key: str) -> Thread | None:
         d = self._threads_dir(p)
@@ -428,26 +452,21 @@ class ThreadStore:
             c = self._get_log(p, tid)
             return ThreadLog() if c is None else c.to_thread_log()
 
-    def log_signature(self, p: str, tid: str) -> tuple[int, int] | None:
-        try:
-            st = os.stat(self._path(p, tid, ".jsonl"))
-            return st.st_size, st.st_mtime_ns
-        except OSError:
-            return None
+    def log_signature(self, p: str, tid: str) -> _Sig:
+        return log_signatures(str(self._root), ((p, tid),))[0]
+
+    def log_signatures(self, keys: Sequence[tuple[str, str]]) -> list[_Sig]:
+        return log_signatures(str(self._root), keys)
 
     def list_messages(self, p: str, tid: str) -> list[Message]:
         with self._cache_lock:
             c = self._get_log(p, tid)
-            return [] if c is None else [e.message for e in c.entries if not e.deleted]
+            return [] if c is None else c.live_messages()
 
     def list_message_records(self, p: str, tid: str) -> list[tuple[Message, str]]:
         with self._cache_lock:
             c = self._get_log(p, tid)
-            return (
-                []
-                if c is None
-                else [(e.message, e.ext_id) for e in c.entries if not e.deleted]
-            )
+            return [] if c is None else c.live_records()
 
     def list_messages_after(
         self,
@@ -460,24 +479,13 @@ class ThreadStore:
     ) -> list[Message]:
         with self._cache_lock:
             cached = self._get_log(p, tid)
-            if not after:
-                if cached is None:
-                    return []
-                start = 0
-            elif cached is None or (idx := cached.by_id.get(after)) is None:
-                raise ValueError(f"Unknown message id: {after!r}")
-            else:
-                start = idx + 1
-            return [
-                e.message
-                for pos, e in enumerate(cached.entries[start:], start)
-                if not e.deleted
-                and (
-                    skip_author is None
-                    or pos < skip_from
-                    or e.message.author_id != skip_author
-                )
-            ]
+            if cached is None:
+                if after:
+                    raise ValueError(f"Unknown message id: {after!r}")
+                return []
+            return cached.messages_after(
+                after, skip_author=skip_author, skip_from=skip_from
+            )
 
     def has_user_messages(self, p: str, tid: str) -> bool:
         with self._cache_lock:
@@ -486,7 +494,7 @@ class ThreadStore:
 
     def thread_mtime(self, p: str, tid: str) -> float:
         stem = f"{self._threads_dir(p)}/{segment(tid, 'thread_id')}"
-        return max(0.0, _file_mtime(f"{stem}.json"), _file_mtime(f"{stem}.jsonl"))
+        return max(0.0, file_mtime(f"{stem}.json"), file_mtime(f"{stem}.jsonl"))
 
 
 def _read_thread_with_sig(path: Path) -> tuple[StatSig, Thread]:
