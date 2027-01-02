@@ -64,7 +64,14 @@ def parse_request_launches(raw: Any) -> dict[str, LaunchDistribution]:
         return {}
     if not isinstance(raw, Mapping):
         raise TypeError("request_launches must be a table")
-    return {name: parse_launch_distribution(entry) for name, entry in raw.items()}
+    out: dict[str, LaunchDistribution] = {}
+    for name, entry in raw.items():
+        if not isinstance(name, str):
+            raise TypeError("request_launches keys must be strings")
+        if not name:
+            raise ValueError("request_launches keys must not be empty")
+        out[name] = parse_launch_distribution(entry)
+    return out
 
 
 def sample_launch(dist: LaunchDistribution) -> dict[str, Any]:
