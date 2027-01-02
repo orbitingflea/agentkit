@@ -495,25 +495,23 @@ def test_close_aborts_stalled_proxied_websocket_handshakes(stage: str) -> None:
         except OSError:
             pass
 
+    from agentkit.chat._t3_transport import CloseTracker
+
     server_thread = threading.Thread(target=accept_and_stall, daemon=True)
     server_thread.start()
-    client = t3_client_mod.T3Client(
-        base_url=f"http://127.0.0.1:{port}",
-        timeout=10.0,
-        retry_delays=(0.0,),
-    )
+    tracker = CloseTracker(closed_error="T3Client is closed")
 
     def close_when_accepted() -> None:
         if accepted.wait(5.0):
             time.sleep(0.05)
-            client.close()
+            tracker.close()
 
     closer = threading.Thread(target=close_when_accepted, daemon=True)
     closer.start()
     started = time.monotonic()
     try:
         with pytest.raises(RuntimeError, match="closed"):
-            client._tracker.connect_ws(
+            tracker.connect_ws(
                 "wss://example.invalid/ws",
                 open_timeout=10.0,
                 close_timeout=1.0,
@@ -527,7 +525,7 @@ def test_close_aborts_stalled_proxied_websocket_handshakes(stage: str) -> None:
             conn.close()
         listener.close()
         server_thread.join(timeout=2.0)
-        client.close()
+        tracker.close()
     assert accepted.is_set()
     assert time.monotonic() - started < 2.0
 
@@ -539,13 +537,13 @@ def test_stalled_dns_resolution_respects_close_and_deadline(
     import socket
     import threading
 
+    from agentkit.chat._t3_transport import CloseTracker
+
     entered = threading.Event()
     release = threading.Event()
     real_getaddrinfo = socket.getaddrinfo
 
-    def blocking_getaddrinfo(
-        host: Any, port: Any, *args: Any, **kwargs: Any
-    ) -> Any:
+    def blocking_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
         if host == "stalled.invalid":
             entered.set()
             release.wait(10.0)
@@ -553,16 +551,12 @@ def test_stalled_dns_resolution_respects_close_and_deadline(
         return real_getaddrinfo(host, port, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", blocking_getaddrinfo)
-    client = t3_client_mod.T3Client(
-        base_url="http://stalled.invalid:8787",
-        timeout=0.2 if trigger == "timeout" else 10.0,
-        retry_delays=(0.0,),
-    )
+    tracker = CloseTracker(closed_error="T3Client is closed")
 
     def close_once_resolving() -> None:
         if entered.wait(5.0):
             time.sleep(0.05)
-            client.close()
+            tracker.close()
 
     closer = (
         threading.Thread(target=close_once_resolving, daemon=True)
@@ -575,14 +569,14 @@ def test_stalled_dns_resolution_respects_close_and_deadline(
     try:
         if trigger == "close":
             with pytest.raises(RuntimeError, match="closed"):
-                client._tracker.create_connection(("stalled.invalid", 8787), 10.0)
+                tracker.create_connection(("stalled.invalid", 8787), 10.0)
         else:
             with pytest.raises(TimeoutError):
-                client._tracker.create_connection(("stalled.invalid", 8787), 0.2)
+                tracker.create_connection(("stalled.invalid", 8787), 0.2)
     finally:
         release.set()
         if closer is not None:
             closer.join(timeout=2.0)
-        client.close()
+        tracker.close()
     assert entered.is_set()
     assert time.monotonic() - started < 2.0

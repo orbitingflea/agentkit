@@ -390,8 +390,13 @@ class _Call:
             }
         except DeliveryUnknown as exc:
             logger.warning("Speech for T3 thread %s: %s", self.session_id, exc)
+            seen = (
+                _count_delivered_sentences(sentences, exc.delivered_text)
+                if exc.delivered_text is not None
+                else 0
+            )
             error = "The chat may already show this text. Do not send it again."
-            return {**nothing, "error": error}
+            return {"outcome": "error", "spokenSentenceCount": seen, "error": error}
         except PartialDelivery as exc:
             logger.warning("Speech for T3 thread %s: %s", self.session_id, exc)
             if exc.delivered_text is not None:

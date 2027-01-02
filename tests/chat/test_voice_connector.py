@@ -203,6 +203,7 @@ def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
             Path(cmd[-1]).write_bytes(FAKE_M4A.replace(b"stsc", b"free", 1))
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
         if mode == "chunk_exceeds_mdat_via_stsc":
+
             def box(tag: bytes, body: bytes) -> bytes:
                 return (8 + len(body)).to_bytes(4, "big") + tag + body
 
@@ -232,7 +233,20 @@ def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
             hdlr = box(b"hdlr", b"\x00\x00\x00\x00\x00\x00\x00\x00soun" + b"\x00" * 13)
             placeholder_stco = box(b"stco", b"\x00" * 16)
             moov_len = len(
-                box(b"moov", box(b"trak", box(b"mdia", hdlr + box(b"minf", box(b"stbl", stsd + stsc + stsz + placeholder_stco)))))
+                box(
+                    b"moov",
+                    box(
+                        b"trak",
+                        box(
+                            b"mdia",
+                            hdlr
+                            + box(
+                                b"minf",
+                                box(b"stbl", stsd + stsc + stsz + placeholder_stco),
+                            ),
+                        ),
+                    ),
+                )
             )
             mdat_data_start = len(ftyp) + moov_len + 8
             stco = box(
@@ -244,7 +258,13 @@ def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
             )
             moov = box(
                 b"moov",
-                box(b"trak", box(b"mdia", hdlr + box(b"minf", box(b"stbl", stsd + stsc + stsz + stco)))),
+                box(
+                    b"trak",
+                    box(
+                        b"mdia",
+                        hdlr + box(b"minf", box(b"stbl", stsd + stsc + stsz + stco)),
+                    ),
+                ),
             )
             mdat = box(b"mdat", b"\x00" * 494)
             Path(cmd[-1]).write_bytes(ftyp + moov + mdat)

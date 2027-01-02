@@ -99,6 +99,36 @@ def _read_esds_tag_len(data: bytes, pos: int, end: int) -> tuple[int, int, int] 
     return tag, pos, pos + length
 
 
+_AAC_AUDIO_OBJECT_TYPES = frozenset({1, 2, 3, 4, 5, 29})
+
+
+def _is_valid_aac_config(data: bytes, start: int, end: int) -> bool:
+    length = end - start
+    if length < 2:
+        return False
+    b0, b1 = data[start], data[start + 1]
+    if (b0 >> 3) not in _AAC_AUDIO_OBJECT_TYPES:
+        return False
+    freq_index = ((b0 & 0x07) << 1) | (b1 >> 7)
+    if freq_index == 15:
+        if length < 5:
+            return False
+        freq = (
+            ((b1 & 0x7F) << 17)
+            | (data[start + 2] << 9)
+            | (data[start + 3] << 1)
+            | (data[start + 4] >> 7)
+        )
+        if freq == 0:
+            return False
+        channel_config = (data[start + 4] >> 3) & 0x0F
+        return 0 <= channel_config <= 7 and (channel_config > 0 or length > 5)
+    if freq_index > 12:
+        return False
+    channel_config = (b1 >> 3) & 0x0F
+    return 0 <= channel_config <= 7 and (channel_config > 0 or length > 2)
+
+
 def _is_valid_aac_esds(data: bytes, start: int, end: int) -> bool:
     if end - start <= 4 or data[start : start + 4] != b"\x00\x00\x00\x00":
         return False
@@ -127,7 +157,11 @@ def _is_valid_aac_esds(data: bytes, start: int, end: int) -> bool:
     if dc_pos + 13 > dc_end or data[dc_pos] != 0x40:
         return False
     dsi = _read_esds_tag_len(data, dc_pos + 13, dc_end)
-    return dsi is not None and dsi[0] == 0x05 and dsi[2] > dsi[1]
+    return (
+        dsi is not None
+        and dsi[0] == 0x05
+        and _is_valid_aac_config(data, dsi[1], dsi[2])
+    )
 
 
 def _has_valid_mp4a_entry(data: bytes, stsd_start: int, stsd_end: int) -> bool:
@@ -161,59 +195,96 @@ def _has_valid_mp4a_entry(data: bytes, stsd_start: int, stsd_end: int) -> bool:
     return False
 
 
-def _stsz_sample_sizes(data: bytes, start: int, end: int) -> tuple[int, int]:
+def _parse_stsz(data: bytes, start: int, end: int) -> tuple[int, int, list[int]] | None:
     if end - start < 12:
-        return 0, 0
+        return None
     sample_size = int.from_bytes(data[start + 4 : start + 8], "big")
     sample_count = int.from_bytes(data[start + 8 : start + 12], "big")
     if sample_count < 1:
-        return 0, 0
+        return None
     if sample_size > 0:
-        return (
-            (sample_size * sample_count, sample_size) if end - start == 12 else (0, 0)
-        )
+        return (sample_count, sample_size, []) if end - start == 12 else None
     if end - start != 12 + 4 * sample_count:
-        return 0, 0
+        return None
     sizes = [
         int.from_bytes(data[pos : pos + 4], "big") for pos in range(start + 12, end, 4)
     ]
-    return sum(sizes), sizes[-1]
+    return (sample_count, 0, sizes) if sum(sizes) > 0 else None
 
 
-def _chunk_offsets_fit_mdat(
-    data: bytes,
-    box_type: bytes,
-    start: int,
-    end: int,
-    mdats: list[tuple[int, int]],
-    sample_bytes: int,
-    last_sample_bytes: int,
-) -> bool:
+def _parse_chunk_offsets(
+    data: bytes, box_type: bytes, start: int, end: int
+) -> list[int] | None:
     width = 4 if box_type == b"stco" else 8
     if end - start < 8:
-        return False
+        return None
     entry_count = int.from_bytes(data[start + 4 : start + 8], "big")
     if entry_count < 1 or end - start != 8 + width * entry_count:
-        return False
-    earliest_by_mdat: dict[tuple[int, int], int] = {}
-    last_offset = 0
-    last_mdat: tuple[int, int] | None = None
-    for pos in range(start + 8, end, width):
-        offset = int.from_bytes(data[pos : pos + width], "big")
-        containing = next((mdat for mdat in mdats if mdat[0] <= offset < mdat[1]), None)
-        if containing is None:
-            return False
-        prev = earliest_by_mdat.get(containing)
-        if prev is None or offset < prev:
-            earliest_by_mdat[containing] = offset
-        last_offset = offset
-        last_mdat = containing
-    if last_mdat is None or last_offset + last_sample_bytes > last_mdat[1]:
-        return False
-    available = sum(
-        mdat_end - first for (_, mdat_end), first in earliest_by_mdat.items()
-    )
-    return sample_bytes <= available
+        return None
+    return [
+        int.from_bytes(data[pos : pos + width], "big")
+        for pos in range(start + 8, end, width)
+    ]
+
+
+def _parse_stsc(
+    data: bytes, start: int, end: int, chunk_count: int
+) -> list[tuple[int, int]] | None:
+    if end - start < 8:
+        return None
+    entry_count = int.from_bytes(data[start + 4 : start + 8], "big")
+    if entry_count < 1 or end - start != 8 + 12 * entry_count:
+        return None
+    entries: list[tuple[int, int]] = []
+    prev_first = 0
+    for pos in range(start + 8, end, 12):
+        first_chunk = int.from_bytes(data[pos : pos + 4], "big")
+        samples_per_chunk = int.from_bytes(data[pos + 4 : pos + 8], "big")
+        sample_desc_idx = int.from_bytes(data[pos + 8 : pos + 12], "big")
+        if (
+            (not entries and first_chunk != 1)
+            or first_chunk <= prev_first
+            or first_chunk > chunk_count
+            or samples_per_chunk < 1
+            or sample_desc_idx < 1
+        ):
+            return None
+        entries.append((first_chunk, samples_per_chunk))
+        prev_first = first_chunk
+    return entries
+
+
+def _chunks_fit_mdat(
+    chunk_offsets: list[int],
+    stsc_entries: list[tuple[int, int]],
+    sample_count: int,
+    fixed_size: int,
+    sample_sizes: list[int],
+    mdats: list[tuple[int, int]],
+) -> bool:
+    chunk_count = len(chunk_offsets)
+    sample_idx = 0
+    for i, (first_chunk, samples_per_chunk) in enumerate(stsc_entries):
+        next_first = (
+            stsc_entries[i + 1][0] if i + 1 < len(stsc_entries) else chunk_count + 1
+        )
+        for chunk_num in range(first_chunk, next_first):
+            end_idx = sample_idx + samples_per_chunk
+            if end_idx > sample_count:
+                return False
+            chunk_bytes = (
+                fixed_size * samples_per_chunk
+                if fixed_size > 0
+                else sum(sample_sizes[sample_idx:end_idx])
+            )
+            offset = chunk_offsets[chunk_num - 1]
+            containing = next(
+                (mdat for mdat in mdats if mdat[0] <= offset < mdat[1]), None
+            )
+            if containing is None or offset + chunk_bytes > containing[1]:
+                return False
+            sample_idx = end_idx
+    return sample_idx == sample_count
 
 
 def _is_valid_aac_track(
@@ -250,29 +321,35 @@ def _is_valid_aac_track(
                 if stbl_boxes is None:
                     continue
                 has_mp4a = False
-                sample_bytes = 0
-                last_sample_bytes = 0
-                chunk_box: tuple[bytes, int, int] | None = None
+                stsz_data: tuple[int, int, list[int]] | None = None
+                stsc_box: tuple[int, int] | None = None
+                chunk_offsets: list[int] | None = None
                 for stbl_type, s, e in stbl_boxes:
                     if stbl_type == b"stsd":
                         has_mp4a = _has_valid_mp4a_entry(data, s, e)
                     elif stbl_type == b"stsz":
-                        sample_bytes, last_sample_bytes = _stsz_sample_sizes(data, s, e)
+                        stsz_data = _parse_stsz(data, s, e)
+                    elif stbl_type == b"stsc":
+                        stsc_box = (s, e)
                     elif stbl_type in (b"stco", b"co64"):
-                        chunk_box = (stbl_type, s, e)
+                        chunk_offsets = _parse_chunk_offsets(data, stbl_type, s, e)
                 if (
-                    has_mp4a
-                    and sample_bytes > 0
-                    and chunk_box is not None
-                    and _chunk_offsets_fit_mdat(
-                        data,
-                        chunk_box[0],
-                        chunk_box[1],
-                        chunk_box[2],
-                        mdats,
-                        sample_bytes,
-                        last_sample_bytes,
-                    )
+                    not has_mp4a
+                    or stsz_data is None
+                    or stsc_box is None
+                    or chunk_offsets is None
+                ):
+                    continue
+                stsc_entries = _parse_stsc(
+                    data, stsc_box[0], stsc_box[1], len(chunk_offsets)
+                )
+                if stsc_entries is not None and _chunks_fit_mdat(
+                    chunk_offsets,
+                    stsc_entries,
+                    stsz_data[0],
+                    stsz_data[1],
+                    stsz_data[2],
+                    mdats,
                 ):
                     return True
     return False
@@ -445,7 +522,13 @@ class CallChat:
             try:
                 send_part(part)
             except DeliveryUnknown as exc:
-                raise DeliveryUnknown(exc.cause, ",".join(seen) or None) from exc
+                raise DeliveryUnknown(
+                    exc.cause,
+                    ",".join(seen) or None,
+                    delivered_text=cleaned[:delivered_end]
+                    if seen
+                    else exc.delivered_text,
+                ) from exc
             except Exception as exc:
                 with self._lock:
                     if entry in self._sent:

@@ -501,11 +501,8 @@ def test_receiver_close_waits_for_active_control_rpc_even_if_unlink_fails(
 ) -> None:
     from agentkit.chat._rpc import UnixRpcServer, send_command
 
-    entered, release, unlink_called, closed = (
-        threading.Event(),
-        threading.Event(),
-        threading.Event(),
-        threading.Event(),
+    entered, release, unlinked, rpc_closed, closed = (
+        threading.Event() for _ in range(5)
     )
     control_results: list[dict[str, Any]] = []
     close_errors: list[Exception] = []
@@ -515,16 +512,24 @@ def test_receiver_close_waits_for_active_control_rpc_even_if_unlink_fails(
         assert release.wait(5)
         return {"ok": True, "session_id": session_id, "cmd": cmd, "args": args}
 
-    sock_path = sock_dir / "control.sock"
-    server = receiver(sock_path, on_control=slow_control)
-    real_unlink = UnixRpcServer._unlink_own_socket
+    real_unlink, real_close = UnixRpcServer._unlink_own_socket, UnixRpcServer.close
 
     def failing_unlink(self: UnixRpcServer) -> None:
         real_unlink(self)
-        unlink_called.set()
+        unlinked.set()
         raise OSError("unlink permission denied")
 
+    def track_close(self: UnixRpcServer) -> None:
+        try:
+            real_close(self)
+        finally:
+            rpc_closed.set()
+
     monkeypatch.setattr(UnixRpcServer, "_unlink_own_socket", failing_unlink)
+    monkeypatch.setattr(UnixRpcServer, "close", track_close)
+
+    sock_path = sock_dir / "control.sock"
+    server = receiver(sock_path, on_control=slow_control)
 
     def call_control() -> None:
         control_results.append(send_command(sock_path, "sess-1", "join", {}))
@@ -544,10 +549,10 @@ def test_receiver_close_waits_for_active_control_rpc_even_if_unlink_fails(
 
         closer = threading.Thread(target=run_close, daemon=True)
         closer.start()
-        assert unlink_called.wait(2)
-        assert not closed.wait(0.25)
+        assert unlinked.wait(2)
+        assert not rpc_closed.wait(0.25)
         release.set()
-        assert closed.wait(2)
+        assert rpc_closed.wait(2) and closed.wait(2)
         closer.join(2)
     finally:
         release.set()

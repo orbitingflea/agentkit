@@ -287,13 +287,14 @@ class T3Runtime:
         earlier_parts = self._earlier_parts(session_id, voice_part)
         dispatched_command: dict[str, Any] | None = None
         dispatched_system_prompt = ""
+        dispatched_earlier: tuple[str, ...] = ()
         used_voice = False
         finish_voice: Callable[[bool], None] | None = None
         accepted = False
 
         def attempt(deadline: float) -> None:
-            nonlocal dispatched_command, dispatched_system_prompt, used_voice
-            nonlocal finish_voice, accepted
+            nonlocal dispatched_command, dispatched_system_prompt, dispatched_earlier
+            nonlocal used_voice, finish_voice, accepted
             with self._client.connect(deadline) as ws:
                 _, messages = live_thread(ws, session_id, deadline)
                 if (
@@ -310,6 +311,7 @@ class T3Runtime:
                         finish_voice(False)
                         finish_voice = None
                     dispatched_command = None
+                    dispatched_earlier = ()
                 if dispatched_command is None:
                     finish_voice = (
                         voice.begin_dispatch(session_id, chat_thread_id)
@@ -354,7 +356,10 @@ class T3Runtime:
                             for pid in dict.fromkeys((*recovered, *earlier_parts))
                             if pid != message_id
                         )
+                        dispatched_earlier = combined
                         command["context"] = _voice_context(voice_part, combined)
+                    else:
+                        dispatched_earlier = ()
                     dispatched_command = command
                 result = rpc(
                     ws, "orchestration.dispatchCommand", dispatched_command, deadline
@@ -381,7 +386,7 @@ class T3Runtime:
                 finish_voice(accepted)
         self._drop_pending(session_id)
         if used_voice and voice_part is not None:
-            self._note_part(session_id, voice_part, message_id)
+            self._note_part(session_id, voice_part, message_id, dispatched_earlier)
 
     def attach_voice(self, voice: T3Voice) -> None:
         """Send later turns as voice whenever `voice` can join the thread's call."""
@@ -458,13 +463,23 @@ class T3Runtime:
         with self._lock:
             return self._sent_parts.get((session_id, part.utterance_id), ())
 
-    def _note_part(self, session_id: str, part: VoicePart, message_id: str) -> None:
+    def _note_part(
+        self,
+        session_id: str,
+        part: VoicePart,
+        message_id: str,
+        earlier: Sequence[str] = (),
+    ) -> None:
         key = (session_id, part.utterance_id)
         with self._lock:
             if part.role == "final":
                 self._sent_parts.pop(key, None)
             else:
-                self._sent_parts[key] = (*self._sent_parts.get(key, ()), message_id)
+                self._sent_parts[key] = tuple(
+                    dict.fromkeys(
+                        (*earlier, *self._sent_parts.get(key, ()), message_id)
+                    )
+                )
 
     def _drop_pending(self, session_id: str) -> None:
         with self._lock:
