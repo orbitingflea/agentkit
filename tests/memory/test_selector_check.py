@@ -3,18 +3,32 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 import pytest
 
-from agentkit.memory import load_session_context
-from agentkit.memory._selector_check import read_rules
-from agentkit.memory._session_state import SessionTask
+from agentkit.agent._limits import check_input_limit
+from agentkit.agent._types import AllowlistTools
+from agentkit.helper import _agent, _cli
+from agentkit.helper._root import Root
+from agentkit.helper._stateless import _prepare_stateless_prompts
+from agentkit.memory import StoreLayout, load_session_context
+from agentkit.memory._selector_check import build_check_specs, read_rules
+from agentkit.memory._selector_snapshot import load_selector_snapshot
+from agentkit.memory._session_state import (
+    SessionTask,
+    _load_session_state,
+    _session_path,
+)
 from agentkit.memory.helper_plugin import handle, requests
+from tests.helper._support import fake_run_once, helper_conf
 from tests.memory._support import (
     BatchResult,
     SelectorCtx,
+    err_record,
     handle_checked,
     init_git_repo,
     ok_record,
@@ -156,3 +170,192 @@ def test_rules_files_come_from_the_host_and_from_the_repository_root(
     assert not caplog.records
     assert read_rules({"rules_files": [str(tmp_path / "no.md")]}, "") == ""
     assert "cannot read a rules file" in caplog.text
+
+
+def test_full_check_page_without_explicit_overhead_fits_codex_limit(
+    tmp_path: Path,
+) -> None:
+    _, synced, _, state = write_paths_config(tmp_path)
+    ids = [synced_id(n) for n in range(1, 50)]
+    for item_id in ids:
+        write_item(synced, item_id, body="word " * 150)
+    snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
+    pages = build_check_specs(
+        ids,
+        snap,
+        state_dir=state,
+        session_id=SESSION,
+        session="Workspace cwd: /w",
+        rules="rule " * 25_000,
+        max_input_tokens=95_000,
+    )
+    assert len(pages) > 1
+    tools = AllowlistTools({}, (), False)
+    for page in pages:
+        sys_prompt, prompt = _prepare_stateless_prompts(
+            {"launch": {"runner": "codex", "model": "gpt-5"}},
+            page.system_prompt,
+            page.user_prompt,
+            preserve_empty_sys=True,
+        )
+        blocked = check_input_limit(
+            "gpt-5",
+            95_000,
+            prompt,
+            system_prompt=sys_prompt,
+            tools=tools,
+        )
+        assert blocked is None, getattr(blocked, "error_message", "")
+
+
+@pytest.mark.parametrize(
+    ("check_launch", "expected_min_pages"),
+    [
+        ({"runner": "codex", "model": "gpt-5", "max_input_tokens": 10_000}, 2),
+        (
+            {
+                "runner": "claude",
+                "model": "claude-haiku-5-5",
+                "max_input_tokens": 4_500,
+            },
+            2,
+        ),
+    ],
+)
+def test_check_uses_request_launches_limit_and_overhead_end_to_end(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    check_launch: dict[str, Any],
+    expected_min_pages: int,
+) -> None:
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    ids = [synced_id(n) for n in range(1, 21)]
+    for item_id in ids:
+        write_item(synced, item_id, body="word " * 150)
+
+    check_calls: list[str] = []
+    tools = AllowlistTools({}, (), False)
+
+    def _run(
+        helper: Any,
+        _mcp: Any,
+        _cwd: Any,
+        _tools: Any,
+        prompt: str,
+        system_prompt: str | None,
+    ) -> Any:
+        launch = helper["launch"]
+        blocked = check_input_limit(
+            launch["model"],
+            launch.get("max_input_tokens"),
+            prompt,
+            system_prompt=system_prompt,
+            tools=tools,
+        )
+        if blocked is not None:
+            return SimpleNamespace(
+                record=err_record(
+                    kind=blocked.error_kind or "input_too_large",
+                    msg=blocked.error_message,
+                )
+            )
+        if "# Notes\n" in prompt:
+            check_calls.append(launch["model"])
+            notes = prompt.partition("# Notes\n")[2]
+            grades = {
+                item_id: ["edit the file", 8]
+                for item_id in re.findall(r"^- (\S+) \[", notes, re.MULTILINE)
+            }
+            return SimpleNamespace(record=ok_record(json.dumps(grades)))
+        return SimpleNamespace(
+            record=ok_record(json.dumps({"channels": [], "picks": ids}))
+        )
+
+    monkeypatch.setattr(_agent, "run_once", fake_run_once(_run))
+    root = tmp_path / "helper-state" / "agentkit-helper" / "7280" / "memory"
+    (root / "queue").mkdir(parents=True)
+    event = {
+        "event": "PromptSubmit",
+        "launch": "standalone",
+        "session_id": SESSION,
+        "cwd": str(tmp_path),
+        "prompt": "Fix the bug",
+    }
+    (root / "queue" / "1.json").write_text(json.dumps(event), encoding="utf-8")
+    conf = helper_conf(
+        {"memory": "agentkit.memory.helper_plugin"},
+        helper="memory",
+        inbox_cmd=["true"],
+        stateless=True,
+        max_rounds=3,
+        launch={
+            "runner": "claude",
+            "model": "claude-sonnet-5-6",
+            "max_input_tokens": 95_000,
+        },
+        request_launches={"check": check_launch},
+    )
+    conf["plugin"]["memory"]["options"] = {"host_config": str(cfg)}
+
+    assert _cli.batch(root, conf) is True
+    assert not Root(root).queued()
+    assert len(check_calls) >= expected_min_pages
+    assert set(check_calls) == {check_launch["model"]}
+    assert sorted(load_session_context(SESSION, state_dir=state).injected) == ids
+
+
+@pytest.mark.parametrize(
+    "bad_reply",
+    [
+        lambda id1, _id2: {id1: ["edit the file", 8]},
+        lambda _id1, _id2: {synced_id(999): ["edit the file", 8]},
+        lambda id1, id2: {id1: ["edit the file", 100], id2: ["none", 0]},
+    ],
+)
+def test_incomplete_or_out_of_range_check_reply_retries_without_dropping(
+    tmp_path: Path, bad_reply: Any
+) -> None:
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    id1, id2 = synced_id(1), synced_id(2)
+    write_item(synced, id1, summary="First note")
+    write_item(synced, id2, summary="Second note")
+    ctx = _ctx(tmp_path, cfg, prompt="Fix it")
+    more = handle(ctx, _scan(ctx, [id1, id2]))
+    (check,) = more.requests
+
+    res = handle(
+        ctx._replace(final_round=True),
+        (BatchResult(check.key, ok_record(json.dumps(bad_reply(id1, id2)))),),
+    )
+    assert getattr(res, "agentkit_helper_control", None) == "retry_batch"
+    assert _load_session_state(_session_path(state, SESSION)).round == 0
+    assert load_session_context(SESSION, state_dir=state).injected == ()
+    logs = [
+        json.loads(ln)
+        for ln in (state / "selector.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(r.get("error_kind") == "incomplete_check" for r in logs)
+
+
+def test_complete_check_reply_with_extra_unknown_id_still_succeeds(
+    tmp_path: Path,
+) -> None:
+    cfg, synced, _, state = write_paths_config(tmp_path)
+    id1, id2 = synced_id(1), synced_id(2)
+    write_item(synced, id1, summary="First note")
+    write_item(synced, id2, summary="Second note")
+    ctx = _ctx(tmp_path, cfg, prompt="Fix it")
+    more = handle(ctx, _scan(ctx, [id1, id2]))
+    (check,) = more.requests
+    reply = {
+        id1: ["edit the file", 8],
+        id2: ["none", 0],
+        synced_id(999): ["none", 9],
+    }
+    posts = handle(
+        ctx._replace(final_round=True),
+        (BatchResult(check.key, ok_record(json.dumps(reply))),),
+    )
+    assert len(posts) == 1
+    posts[0].on_delivered()
+    assert sorted(load_session_context(SESSION, state_dir=state).injected) == [id1]

@@ -91,3 +91,99 @@ def test_cursor_has_the_full_requests_after_the_seen_line(tmp_path: Path) -> Non
     assert isinstance(snapshot, StreamSnapshot)
     assert snapshot.cursor(1).requests == (long_request.strip(),)
     assert snapshot.cursor(3).requests == ()
+
+
+def test_ctx_exposes_per_launch_input_limits_and_overheads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
+) -> None:
+    seen: list[Any] = []
+
+    def _reply(_h: Any, _m: Any, _c: Any, _t: Any, prompt: str, _s: Any) -> Any:
+        return make_result(call_id=prompt, reply="ok")
+
+    monkeypatch.setattr(_agent, "run_once", fake_run_once(_reply))
+    mod = plugin.register(
+        Plugin(
+            lambda _ctx: "",
+            lambda _ctx: None,
+            lambda _ctx, _results: (),
+            requests=lambda ctx: (
+                seen.append(ctx) or (BatchRequest("a", "sys", "scan"),)
+            ),
+        ),
+        name="request_launch_limits",
+    )
+    root = tmp_path / "state" / "agentkit-helper" / "7280" / "batch"
+    (root / "queue").mkdir(parents=True)
+    event = {"event": "Stop", "launch": "t3-thread", "session_id": "s-limits"}
+    (root / "queue" / "1.json").write_text(json.dumps(event), encoding="utf-8")
+    conf = helper_conf(
+        {"p": mod},
+        helper="batch",
+        stateless=True,
+        launch={"runner": "claude", "model": "claude-haiku-5-5"},
+        request_launches={
+            "check": {"runner": "codex", "model": "gpt-5", "max_input_tokens": 12_000},
+            "unlimited": {
+                "runner": "claude",
+                "model": "claude-sonnet-5-6",
+                "max_input_tokens": 0,
+            },
+        },
+    )
+    assert _cli.batch(root, conf) is True
+    assert len(seen) == 1
+    ctx = seen[0]
+    assert ctx.max_input_tokens == 95_000
+    assert dict(ctx.request_max_input_tokens) == {"check": 12_000, "unlimited": None}
+    assert dict(ctx.request_overhead_tokens) == {
+        "": 1_000,
+        "check": 4_002,
+        "unlimited": 1_000,
+    }
+
+
+def test_request_overhead_includes_readonly_and_mcp_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plugin: Any
+) -> None:
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        _agent,
+        "run_once",
+        fake_run_once(
+            lambda _h, _m, _c, _t, prompt, _s: make_result(call_id=prompt, reply="ok")
+        ),
+    )
+    mod = plugin.register(
+        Plugin(
+            lambda _ctx: "",
+            lambda _ctx: None,
+            lambda _ctx, _results: (),
+            mcp_tools=("mcp_a", "mcp_b"),
+            requests=lambda ctx: (
+                seen.append(ctx) or (BatchRequest("a", "sys", "scan"),)
+            ),
+        ),
+        name="request_launch_tool_overhead",
+    )
+    root = tmp_path / "state" / "agentkit-helper" / "7280" / "batch"
+    (root / "queue").mkdir(parents=True)
+    transcript = tmp_path / "tx.jsonl"
+    transcript.write_text('{"role":"user","content":"hi"}\n', encoding="utf-8")
+    event = {
+        "event": "Stop",
+        "launch": "standalone",
+        "session_id": "s-overhead",
+        "transcript_path": str(transcript),
+    }
+    (root / "queue" / "1.json").write_text(json.dumps(event), encoding="utf-8")
+    conf = helper_conf(
+        {"p": mod},
+        workspace="transcript",
+        helper="batch",
+        stateless=True,
+        launch={"runner": "claude", "model": "claude-haiku-5-5"},
+        request_launches={"check": {"runner": "agy", "model": "gemini-4-neon"}},
+    )
+    assert _cli.batch(root, conf) is True
+    assert dict(seen[0].request_overhead_tokens) == {"": 6_000, "check": 9_002}
