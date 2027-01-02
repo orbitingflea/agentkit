@@ -39,6 +39,14 @@ from agentkit.memory._selector_parse import (
     RANKED_CHANNELS,
     merge_channel_nominations,
 )
+from agentkit.memory._selector_progress import (
+    clear_progress,
+    load_progress,
+    persist_progress_if_dirty,
+    record_progress_pages,
+    replay_specs,
+    set_active_specs,
+)
 from agentkit.memory._selector_runtime import (
     SelectorRunState,
     batch_fingerprint,
@@ -234,6 +242,69 @@ def _skip_shared_turn(_ctx: Any) -> None:
     )
 
 
+def _next_pending_wave(
+    run: SelectorRunState,
+    ctx: Any,
+    host_paths: HostPaths,
+    session_id: str,
+) -> list[PageSpec]:
+    while run.wave_stage != "check":
+        if run.wave_stage == "wave0":
+            nominations = tuple(
+                noms
+                for key in run.wave0_keys
+                if (noms := run.root_nominations_by_key.get(key))
+            )
+            run.wave0_keys = ()
+            run.root_nominations_by_key.clear()
+            max_in, prompt_budget = _budget_from_ctx(ctx)
+            specs = _next_scan(
+                run,
+                nominations,
+                host_paths,
+                session_id,
+                max_in,
+                prompt_budget,
+                _int_option(
+                    ctx,
+                    "max_channels",
+                    MAX_MATCHED_CHANNELS,
+                    range(1, RANKED_CHANNELS + 1),
+                ),
+            )
+            if specs:
+                run.wave_stage = "wave1"
+                run.wave_index += 1
+                pending = replay_specs(run, specs)
+                if pending:
+                    set_active_specs(run, pending)
+                    return pending
+                continue
+        specs = _check_specs(run, ctx, host_paths, session_id)
+        run.wave_stage = "check"
+        if not specs:
+            return []
+        run.wave_index += 1
+        pending = replay_specs(run, specs)
+        if pending:
+            set_active_specs(run, pending)
+            return pending
+    return []
+
+
+def _finish_from_requests(
+    run: SelectorRunState,
+    ctx: Any,
+    host_paths: HostPaths,
+    session_id: str,
+    batch_token: str,
+) -> Any:
+    saved = _save_plan(run, ctx, host_paths, session_id, batch_token)
+    if isinstance(saved, _RetryBatch) or not saved:
+        return saved
+    return _SendPosts(saved)
+
+
 def requests(ctx: Any) -> Sequence[Any]:
     """Confirm delivered receipts and build paginated Wave 0 (`root` + `global`) requests.
 
@@ -254,6 +325,7 @@ def requests(ctx: Any) -> Sequence[Any]:
         else ()
     )
     if delivery is not None and delivery.batch == batch_token:
+        clear_progress(host_paths.state_dir, session_id)
         return unsent
 
     turn = extract_turn_text(events, cursor, last_ev)
@@ -283,22 +355,40 @@ def requests(ctx: Any) -> Sequence[Any]:
         max_input_tokens=max_in,
         prompt_budget=prompt_budget,
     )
+    progress = load_progress(host_paths.state_dir, session_id, batch_token)
     run = SelectorRunState(
         snapshot=snapshot,
         cwd=cwd,
         repo=repo,
         turn_context=turn_ctx,
         task=state.task.extended(asked, delta_text),
-        page_item_ids={s.key: s.item_ids for s in specs},
-        page_channel_slugs={s.key: s.channel_slugs for s in specs},
+        wave0_keys=tuple(s.key for s in specs),
+        progress_entries=progress,
     )
     if not specs:
-        saved = _save_plan(run, ctx, host_paths, session_id, batch_token)
-        if isinstance(saved, _RetryBatch) or not saved:
-            return saved
-        return _SendPosts(saved)
+        return _finish_from_requests(run, ctx, host_paths, session_id, batch_token)
+    pending = replay_specs(run, specs)
+    if pending:
+        set_active_specs(run, pending)
+    else:
+        try:
+            pending = _next_pending_wave(run, ctx, host_paths, session_id)
+        except (AgentKitMemoryError, OSError):
+            return _retry_partial(
+                host_paths.state_dir,
+                make_common_log(
+                    session_id,
+                    last_ev,
+                    cwd=run.cwd,
+                    repo=run.repo,
+                    wave=run.wave_index,
+                ),
+                ["snapshot_error"],
+            )
+    if not pending:
+        return _finish_from_requests(run, ctx, host_paths, session_id, batch_token)
     cache_put((str(host_paths.state_dir), session_id, batch_token), run)
-    return tuple(map(_batch_request, specs))
+    return tuple(map(_batch_request, pending))
 
 
 def _scan_ids(
@@ -406,6 +496,7 @@ def _save_plan(
         )
     except (AgentKitMemoryError, OSError) as exc:
         return _RetryBatch(reason=f"cannot save the delivery plan: {exc}")
+    clear_progress(host_paths.state_dir, session_id)
     for row in run.ok_rows:
         if run.matched_channels:
             row = {**row, "matched_channels": list(run.matched_channels)}
@@ -425,6 +516,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
 
     if not results:
         cache_pop(cache_key)
+        clear_progress(host_paths.state_dir, session_id)
         return ()
 
     run = cache_get(cache_key)
@@ -449,60 +541,59 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
     )
     for err_row in parsed.error_rows:
         safe_log_selector(host_paths.state_dir, err_row)
+    record_progress_pages(run, parsed.parsed_pages)
 
     if parsed.failed_keys:
         if not parsed.all_permanent:
+            persist_progress_if_dirty(
+                run, host_paths.state_dir, session_id, batch_token
+            )
             return _retry_partial(
                 host_paths.state_dir, common_log, parsed.failed_keys, cache_key
             )
         _log_partial_scan(host_paths.state_dir, common_log, parsed.failed_keys)
         if not parsed.ok_rows and not run.ok_rows:
             cache_pop(cache_key)
+            clear_progress(host_paths.state_dir, session_id)
             return ()
 
+    for page in parsed.parsed_pages:
+        if page.root_nominations:
+            run.root_nominations_by_key[page.key] = page.root_nominations
     run.candidates.extend(parsed.candidates)
     run.picks.extend(parsed.picks)
     run.ok_rows.extend(parsed.ok_rows)
 
-    if not any(key.startswith(CHECK_KEY) for key in run.page_item_ids):
+    if run.wave_stage != "check":
         try:
-            max_in, prompt_budget = _budget_from_ctx(ctx)
-            specs = _next_scan(
-                run,
-                parsed.root_nominations,
-                host_paths,
-                session_id,
-                max_in,
-                prompt_budget,
-                _int_option(
-                    ctx,
-                    "max_channels",
-                    MAX_MATCHED_CHANNELS,
-                    range(1, RANKED_CHANNELS + 1),
-                ),
-            )
-            if not specs:
-                specs = _check_specs(run, ctx, host_paths, session_id)
+            pending = _next_pending_wave(run, ctx, host_paths, session_id)
         except (AgentKitMemoryError, OSError):
+            persist_progress_if_dirty(
+                run, host_paths.state_dir, session_id, batch_token
+            )
             return _retry_partial(
                 host_paths.state_dir, common_log, ["snapshot_error"], cache_key
             )
-        if specs and ctx.final_round:
+        if pending and ctx.final_round:
             cache_pop(cache_key)
+            clear_progress(host_paths.state_dir, session_id)
             logging.getLogger(__name__).error(
                 "agentkit.memory.helper_plugin delivers no memory: "
                 "its helper needs max_rounds = 3"
             )
             return ()
-        if specs:
-            run.wave_index += 1
-            run.page_item_ids = {s.key: s.item_ids for s in specs}
-            run.page_channel_slugs = {s.key: s.channel_slugs for s in specs}
+        if pending:
+            persist_progress_if_dirty(
+                run, host_paths.state_dir, session_id, batch_token
+            )
             cache_put(cache_key, run)
-            return _MoreRequests(tuple(map(_batch_request, specs)))
+            return _MoreRequests(tuple(map(_batch_request, pending)))
 
     cache_pop(cache_key)
-    return _save_plan(run, ctx, host_paths, session_id, batch_token)
+    saved = _save_plan(run, ctx, host_paths, session_id, batch_token)
+    if isinstance(saved, _RetryBatch):
+        persist_progress_if_dirty(run, host_paths.state_dir, session_id, batch_token)
+    return saved
 
 
 PLUGIN = _Plugin(_empty_preamble, _skip_shared_turn, handle, (), requests)

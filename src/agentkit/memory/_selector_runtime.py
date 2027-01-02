@@ -10,7 +10,7 @@ import threading
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import Any, Literal, TypeGuard
 
 from agentkit.agent import (
     ConfigError,
@@ -40,6 +40,7 @@ from agentkit.memory._selector_parse import (
     parse_check_reply,
     parse_root_reply,
 )
+from agentkit.memory._selector_progress import ProgressEntry
 from agentkit.memory._selector_snapshot import (
     SelectorSnapshot,
     format_item_line,
@@ -58,6 +59,17 @@ _MAX_RUN_CACHE = 32
 _PERMANENT_ERRORS = frozenset({"input_too_large"})
 
 
+@dataclass(frozen=True, slots=True)
+class ParsedPage:
+    """Validated parsed outcome of one succeeded selector request in a wave."""
+
+    key: str
+    root_nominations: tuple[str, ...]
+    candidates: tuple[str, ...]
+    picks: tuple[CandidatePick, ...]
+    ok_row: dict[str, Any]
+
+
 @dataclass(slots=True)
 class SelectorRunState:
     """In-process pinned state carried between the waves of one selector run."""
@@ -74,6 +86,12 @@ class SelectorRunState:
     matched_channels: tuple[str, ...] = ()
     page_item_ids: dict[str, frozenset[str]] = field(default_factory=dict)
     page_channel_slugs: dict[str, frozenset[str]] = field(default_factory=dict)
+    wave_stage: Literal["wave0", "wave1", "check"] = "wave0"
+    wave0_keys: tuple[str, ...] = ()
+    root_nominations_by_key: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    page_digests: dict[str, str] = field(default_factory=dict)
+    progress_entries: dict[str, ProgressEntry] = field(default_factory=dict)
+    progress_dirty: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +105,7 @@ class WaveParseResult:
     candidates: tuple[str, ...]
     picks: tuple[CandidatePick, ...]
     ok_rows: tuple[dict[str, Any], ...]
+    parsed_pages: tuple[ParsedPage, ...] = ()
 
 
 _RUN_CACHE_LOCK = threading.Lock()
@@ -280,6 +299,7 @@ def parse_wave_batch(
     candidates: list[str] = []
     picks: list[CandidatePick] = []
     ok_rows: list[dict[str, Any]] = []
+    parsed_pages: list[ParsedPage] = []
 
     for result in results:
         batch_key, rec = result.key, result.record
@@ -317,15 +337,18 @@ def parse_wave_batch(
         )
         named: Sequence[str] | None
         scores: dict[str, int] | None = None
+        page_noms: tuple[str, ...] = ()
         if is_root and (allowed_slugs is None or allowed_slugs):
             root = parse_root_reply(reply)
             named = root.picks if root is not None else None
             if root is not None:
                 if allowed_slugs is None:
-                    root_noms.append(root.channels)
+                    page_noms = root.channels
+                    root_noms.append(page_noms)
                 elif filtered := tuple(
                     slug for slug in root.channels if slug in allowed_slugs
                 ):
+                    page_noms = filtered
                     root_noms.append(filtered)
         elif head == CHECK_KEY:
             scores = parse_check_reply(reply)
@@ -370,14 +393,21 @@ def parse_wave_batch(
             "selected": valid_ids,
             "unknown_ids": [item_id for item_id in named if item_id not in page_ids],
         }
+        page_cands: tuple[str, ...] = ()
+        page_picks: tuple[CandidatePick, ...] = ()
         if scores is None:
+            page_cands = tuple(valid_ids)
             candidates.extend(valid_ids)
         else:
-            picks.extend(
+            page_picks = tuple(
                 CandidatePick(item_id, scores[item_id]) for item_id in valid_ids
             )
+            picks.extend(page_picks)
             ok_row["scores"] = {item_id: scores[item_id] for item_id in valid_ids}
         ok_rows.append(ok_row)
+        parsed_pages.append(
+            ParsedPage(batch_key, page_noms, page_cands, page_picks, ok_row)
+        )
 
     return WaveParseResult(
         error_rows=tuple(error_rows),
@@ -387,6 +417,7 @@ def parse_wave_batch(
         candidates=tuple(candidates),
         picks=tuple(picks),
         ok_rows=tuple(ok_rows),
+        parsed_pages=tuple(parsed_pages),
     )
 
 
