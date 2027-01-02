@@ -51,6 +51,13 @@ def _voice_context(part: VoicePart | None, earlier: Sequence[str]) -> dict[str, 
     return {"version": 1, "records": [record]}
 
 
+def _has_message_id(messages: list[Any], message_id: str) -> bool:
+    return any(
+        isinstance(message, dict) and message.get("id") == message_id
+        for message in messages
+    )
+
+
 def _has_any(messages: list[Any], prompts: Sequence[str]) -> bool:
     # A thread bound with T3 history never saw the system prompt; T3 returns
     # only a recent window, so long threads may see the hint again.
@@ -255,6 +262,20 @@ class T3Runtime:
             nonlocal finish_voice, accepted
             with self._client.connect(deadline) as ws:
                 _, messages = live_thread(ws, session_id, deadline)
+                if (
+                    dispatched_command is not None
+                    and used_voice
+                    and not _has_message_id(messages, message_id)
+                    and (
+                        voice is None
+                        or chat_thread_id is None
+                        or not voice.is_active(session_id, chat_thread_id)
+                    )
+                ):
+                    if finish_voice is not None:
+                        finish_voice(False)
+                        finish_voice = None
+                    dispatched_command = None
                 if dispatched_command is None:
                     finish_voice = (
                         voice.begin_dispatch(session_id, chat_thread_id)

@@ -449,6 +449,7 @@ def test_reconnecting_unused_call_still_ends_after_idle_seconds(
             else:
                 break
         assert reconnections >= 1
+        assert time.monotonic() - started < 0.7
         wait_until(
             lambda: (
                 thread_id not in fake.calls

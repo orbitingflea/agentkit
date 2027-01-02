@@ -107,6 +107,8 @@ class T3Voice:
 
         Returns a callback `finish(accepted)` when the call is active, or None.
         """
+        if self.target(session_id) != chat_thread_id:
+            return None
         with self._lock:
             if self._closed:
                 return None
@@ -127,6 +129,20 @@ class T3Voice:
             call.finish_dispatch(accepted=accepted)
 
         return finish
+
+    def is_active(self, session_id: str, chat_thread_id: str) -> bool:
+        """Return whether the call for `(session_id, chat_thread_id)` is still active."""
+        if self.target(session_id) != chat_thread_id:
+            return False
+        with self._lock:
+            if self._closed:
+                return False
+            call = self._calls.get(session_id)
+        return (
+            call is not None
+            and call.chat_thread_id == chat_thread_id
+            and call.is_active()
+        )
 
     def forget(self, call: _Call) -> None:
         with self._lock:
@@ -172,6 +188,10 @@ class _Call:
         with self._lock:
             self._used = time.monotonic()
             return not self._ended
+
+    def is_active(self) -> bool:
+        with self._lock:
+            return self._joined and not self._ended and not self._stop.is_set()
 
     def begin_dispatch(self) -> bool:
         with self._lock:
@@ -254,7 +274,14 @@ class _Call:
     def _listen(self, first_attempt: bool) -> None:
         """Type what the agents say until T3 ends the call or nobody uses it."""
         now = time.monotonic()
-        join_deadline = self._first_deadline if first_attempt else now + _JOIN_TIMEOUT
+        if first_attempt:
+            join_deadline = self._first_deadline
+        else:
+            idle_left = self._idle_time_left()
+            if idle_left <= 0:
+                self._end_if_idle()
+                return
+            join_deadline = now + min(_JOIN_TIMEOUT, idle_left)
         if join_deadline <= now:
             self._settled.set()
             raise tc._TransientT3Error("T3 voice call timed out waiting for ready")
@@ -281,6 +308,8 @@ class _Call:
                         return
                     if frame is None:
                         if not ready:
+                            if not first_attempt and self._end_if_idle():
+                                return
                             if time.monotonic() >= join_deadline:
                                 self._settled.set()
                                 raise tc._TransientT3Error(
