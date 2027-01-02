@@ -3,21 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from agentkit._issue_tracker import (
-    Issue,
-    IssueError,
-    IssueServer,
-    IssueTracker,
-    default_root,
-    format_issue,
-    open_tracker,
-    owner_url,
-)
+if TYPE_CHECKING:
+    from agentkit._issue_tracker._types import Issue, IssueTracker
 
 
 def _body(args: argparse.Namespace) -> str | None:
@@ -43,6 +35,8 @@ def _run(args: argparse.Namespace, tracker: IssueTracker) -> None:
         state = None if args.state == "all" else args.state
         issues = tracker.find(repo=args.repo, label=args.label, state=state)
         if args.json:
+            import json
+
             print(
                 json.dumps([i.fields() for i in issues], ensure_ascii=False, indent=2)
             )
@@ -50,6 +44,8 @@ def _run(args: argparse.Namespace, tracker: IssueTracker) -> None:
             for issue in issues:
                 print(_line(issue))
     elif args.command == "show":
+        from agentkit._issue_tracker._folder import format_issue
+
         print(format_issue(tracker.get(args.id)), end="")
     elif args.command == "update":
         issue = tracker.update(
@@ -63,8 +59,13 @@ def _run(args: argparse.Namespace, tracker: IssueTracker) -> None:
 
 
 def _serve(args: argparse.Namespace) -> None:
+    from agentkit._issue_tracker._open import default_root, owner_url
+    from agentkit._issue_tracker._types import IssueError
+
     if url := owner_url():
         raise IssueError(f"this machine uses the issues of {url}; only one can serve")
+    from agentkit._issue_tracker._server import IssueServer
+
     IssueServer(
         (args.bind, args.port), root=default_root(), tokens_path=args.tokens
     ).serve_until_stopped()
@@ -125,10 +126,14 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    from agentkit._issue_tracker._types import IssueError
+
     try:
         if args.command == "serve":
             _serve(args)
         else:
+            from agentkit._issue_tracker._open import open_tracker
+
             _run(args, open_tracker())
     except (IssueError, OSError, UnicodeDecodeError) as exc:
         print(f"agentkit issue: {exc}", file=sys.stderr)
