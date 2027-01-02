@@ -134,8 +134,10 @@ print(json.dumps({"help": buf.getvalue(), "loaded": sorted(sys.modules)}))
 
 
 @pytest.mark.skipif(
-    shutil.which("node") is None or resolve_hooks_runner_source()[0] is None,
-    reason="requires node and agentkit-hooks-runner",
+    sys.platform == "win32"
+    or shutil.which("node") is None
+    or resolve_hooks_runner_source()[0] is None,
+    reason="requires POSIX, node, and agentkit-hooks-runner",
 )
 def test_e2e_synced_home_and_project(tmp_path: Path) -> None:
     real_parent = tmp_path / "real"

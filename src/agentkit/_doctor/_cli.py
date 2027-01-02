@@ -73,7 +73,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(list(sys.argv[1:] if argv is None else argv))
     report = run_doctor(home=args.home, project=args.project)
     if args.json:
-        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+        print(json.dumps(report.to_dict(), indent=2))
     else:
         sys.stdout.write(format_report(report))
     return 0 if report.ok else 1

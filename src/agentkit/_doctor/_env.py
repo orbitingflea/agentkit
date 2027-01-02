@@ -56,24 +56,12 @@ def _resolve_binary(
     *,
     is_windows: bool = False,
     require_exe_on_windows: bool = False,
+    allow_bare_override_on_path: bool = False,
 ) -> tuple[str | None, str | None]:
     if env_var is not None:
         raw = os.environ.get(env_var, "").strip()
         if raw:
-            if not os.path.dirname(raw):
-                if is_windows and require_exe_on_windows:
-                    if not raw.lower().endswith(".exe"):
-                        return (
-                            None,
-                            f"{env_var} must point to an existing {program}.exe file: {raw}",
-                        )
-                    found_bare = _find_windows_exe(raw)
-                    if found_bare is not None:
-                        return found_bare, None
-                    return (
-                        None,
-                        f"{env_var} must point to an existing {program}.exe file: {raw}",
-                    )
+            if allow_bare_override_on_path and not os.path.dirname(raw):
                 found_bare = shutil.which(raw)
                 if found_bare is not None:
                     return found_bare, None
@@ -346,7 +334,7 @@ def _check_optional_binary(
     *,
     missing_hint: str,
 ) -> DoctorCheck:
-    found, env_err = _resolve_binary(program, env_var)
+    found, env_err = _resolve_binary(program, env_var, allow_bare_override_on_path=True)
     if env_err is not None:
         return DoctorCheck("binaries", program, "error", env_err)
     if found is None:

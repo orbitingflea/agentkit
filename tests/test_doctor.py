@@ -301,6 +301,14 @@ def test_binaries_hooks_runner_states_and_node_check(
     assert {c.name: c for c in checks_env}["agentkit-hooks-runner"].status == "error"
 
     bare_reader = _make_exec(bin_dir / "custom-session-reader")
+    monkeypatch.setenv("AGENTKIT_HOOKS_RUNNER_BIN", "custom-session-reader")
+    checks_bare_runner, _, runner_bare_none = check_binaries(
+        tmp_path, frozenset({"task"}), is_windows=False, platform_name="linux"
+    )
+    assert runner_bare_none is None
+    assert {c.name: c for c in checks_bare_runner}[
+        "agentkit-hooks-runner"
+    ].status == "error"
     monkeypatch.delenv("AGENTKIT_HOOKS_RUNNER_BIN", raising=False)
     monkeypatch.setenv("AGENTKIT_SESSION_READER_BIN", "custom-session-reader")
     checks_bare, _, _ = check_binaries(

@@ -45,7 +45,7 @@ def _run_sync_check(
     script = root / "_sync" / "sync" / "cli.ts"
     env = os.environ.copy()
     env["AGENTKIT_ASSETS_DIR"] = str(root / "assets")
-    if runner_path is not None:
+    if runner_path is not None and not env.get("AGENTKIT_HOOKS_RUNNER_BIN", "").strip():
         env["AGENTKIT_HOOKS_RUNNER_BIN"] = runner_path
     try:
         proc = subprocess.run(
