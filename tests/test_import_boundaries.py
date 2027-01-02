@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import contextlib
-import importlib
 import io
 import re
 import tomllib
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -17,19 +15,11 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 _KEPT_RE = re.compile(r"Contracts: ([1-9]\d*) kept, 0 broken\.")
 
 
-def _load_importlinter() -> Any:
-    pytest.importorskip(
-        "importlinter",
-        reason="import-linter is not installed (install with pip install -e '.[dev]')",
-    )
-    configuration = importlib.import_module("importlinter.configuration")
-    use_cases = importlib.import_module("importlinter.application.use_cases")
-    configuration.configure()
-    return use_cases
-
-
 def _run_lint_imports(config_path: Path) -> tuple[bool, str]:
-    use_cases = _load_importlinter()
+    reason = "import-linter is not installed (install with pip install -e '.[dev]')"
+    configuration = pytest.importorskip("importlinter.configuration", reason=reason)
+    use_cases = pytest.importorskip("importlinter.application.use_cases", reason=reason)
+    configuration.configure()
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         passed = bool(

@@ -10,8 +10,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+import agentkit.memory._types as _t
 from agentkit._numbers import finite_number
-from agentkit.memory import _types as _t
 from agentkit.memory._session_state import default_state_dir
 from agentkit.memory._types import (
     ConfigError,

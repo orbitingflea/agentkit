@@ -18,7 +18,7 @@ agentkit = "agentkit.cli:main"
 discord = ["discord.py>=2.6", "websockets>=15"]
 discord-voice = ["av>=14", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.7,<2.8", "websockets>=15"]
 t3code = ["websockets>=15"]
-dev = ["av>=14", "black", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.7,<2.8", "import-linter>=2.11", "pyrefly", "pytest", "pyyaml", "ruff", "websockets>=15", "setuptools>=68"]
+dev = ["av>=14", "black", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.7,<2.8", "import-linter>=2.18", "pyrefly", "pytest", "pyyaml", "ruff", "websockets>=15", "setuptools>=68"]
 
 [tool.setuptools.dynamic]
 version = {attr = "agentkit.__version__"}
@@ -152,13 +152,13 @@ layers = [
 ignored_imports = [
     "agentkit.review -> agentkit.review._pr",
     "agentkit.review -> agentkit.review._workflow",
-    "agentkit.review._git_windows -> agentkit.review._cli",
 ]
 unmatched_ignored_imports_alerting = "error"
 
 [[tool.importlinter.contracts]]
 name = "Memory storage core does not depend on orchestration or CLI layers"
 type = "forbidden"
+as_packages = false
 source_modules = [
     "agentkit.memory._types",
     "agentkit.memory._ids",
@@ -175,8 +175,11 @@ source_modules = [
     "agentkit.memory._publish_gates",
     "agentkit.memory._publish",
     "agentkit.memory._sync_merge",
+    "agentkit.memory._git_commit",
+    "agentkit.memory._session_state",
 ]
 forbidden_modules = [
+    "agentkit.memory",
     "agentkit.memory._cli",
     "agentkit.memory._cli_ops",
     "agentkit.memory._cli_parser",
@@ -208,6 +211,20 @@ forbidden_modules = [
     "agentkit.memory._delivery_state",
     "agentkit.memory._pool_server",
     "agentkit.memory._pool_sync",
+    "agentkit.memory._runners",
+    "agentkit.memory._builtin_runner",
+    "agentkit.memory._move",
+    "agentkit.memory._ops",
+    "agentkit.memory._prompts",
+    "agentkit.memory._replay",
+    "agentkit.memory._session",
+    "agentkit.memory._session_lifecycle",
+    "agentkit.memory._stats",
+    "agentkit.memory._stats_signals",
+    "agentkit.memory._sync_git",
+    "agentkit.memory._transcript_window",
+    "agentkit.memory._write",
+    "agentkit.memory._write_lint",
     "agentkit.memory.helper_plugin",
 ]
 
@@ -490,10 +507,6 @@ layers = [
     "_core",
     "_types",
 ]
-ignored_imports = [
-    "agentkit.agent._view -> agentkit._store_access._sessions",
-]
-unmatched_ignored_imports_alerting = "error"
 
 [[tool.importlinter.contracts]]
 name = "Task internal layers"

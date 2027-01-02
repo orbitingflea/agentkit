@@ -17,7 +17,14 @@ from typing import Any
 
 from agentkit._slots import last_line_end, open_private_file
 from agentkit._source_hash import open_regular
-from agentkit.memory import (
+from agentkit.memory._locks import (
+    atomic_write_bytes,
+    encode_json,
+    ensure_safe_dir,
+    file_lock,
+    nonneg_int,
+)
+from agentkit.memory._types import (
     ITEM_ID_RE,
     AgentKitMemoryError,
     CatalogEntry,
@@ -25,13 +32,6 @@ from agentkit.memory import (
     SeatProfile,
     SessionContext,
     ValidationError,
-)
-from agentkit.memory._locks import (
-    atomic_write_bytes,
-    encode_json,
-    ensure_safe_dir,
-    file_lock,
-    nonneg_int,
 )
 
 _TELEMETRY_FILENAME = "telemetry.jsonl"

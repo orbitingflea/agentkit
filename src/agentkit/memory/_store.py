@@ -8,7 +8,13 @@ import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
-from agentkit.memory import (
+from agentkit.memory._ids import item_sort_key, validate_item_id
+from agentkit.memory._locks import (
+    atomic_write_bytes,
+    ensure_safe_dir,
+    read_regular_bytes,
+)
+from agentkit.memory._types import (
     CHANNELS_DIRNAME,
     CONFLICTS_FILENAME,
     ITEMS_DIRNAME,
@@ -25,12 +31,6 @@ from agentkit.memory import (
     RevisionMarker,
     StoreLayout,
     ValidationError,
-)
-from agentkit.memory._ids import item_sort_key, validate_item_id
-from agentkit.memory._locks import (
-    atomic_write_bytes,
-    ensure_safe_dir,
-    read_regular_bytes,
 )
 from agentkit.memory._yaml import (
     format_yaml_scalar,

@@ -7,15 +7,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from agentkit.memory import (
-    CHANNELS_DIRNAME,
-    ITEMS_DIRNAME,
-    V3_DIRNAME,
-    ConflictError,
-    GateError,
-    Pool,
-    ValidationError,
-)
 from agentkit.memory._git_commit import GitCommitResult, commit_v3_snapshot
 from agentkit.memory._journal import (
     build_journal_op,
@@ -34,6 +25,15 @@ from agentkit.memory._publish_gates import (
     validate_redirects_transition,
 )
 from agentkit.memory._store import verify_v3_store
+from agentkit.memory._types import (
+    CHANNELS_DIRNAME,
+    ITEMS_DIRNAME,
+    V3_DIRNAME,
+    ConflictError,
+    GateError,
+    Pool,
+    ValidationError,
+)
 
 
 @dataclass(frozen=True, slots=True)

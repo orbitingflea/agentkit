@@ -8,21 +8,6 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
-from agentkit.memory import (
-    CHANNELS_DIRNAME,
-    CONFLICTS_FILENAME,
-    ITEMS_DIRNAME,
-    REDIRECTS_FILENAME,
-    STORE_TOML_FILENAME,
-    V3_DIRNAME,
-    Item,
-    LintIssue,
-    LintReport,
-    Pool,
-    RevisionMarker,
-    StoreLayout,
-    ValidationError,
-)
 from agentkit.memory._conflicts import (
     parse_conflicts_json,
     parse_redirects_text,
@@ -43,6 +28,21 @@ from agentkit.memory._store import (
     pool_v3_dir,
     resolve_target_pools,
     verify_v3_store,
+)
+from agentkit.memory._types import (
+    CHANNELS_DIRNAME,
+    CONFLICTS_FILENAME,
+    ITEMS_DIRNAME,
+    REDIRECTS_FILENAME,
+    STORE_TOML_FILENAME,
+    V3_DIRNAME,
+    Item,
+    LintIssue,
+    LintReport,
+    Pool,
+    RevisionMarker,
+    StoreLayout,
+    ValidationError,
 )
 
 _RELATIVE_MD_LINK_RE: re.Pattern[str] = re.compile(
