@@ -63,11 +63,15 @@ def _remote_tracker_key(url: str) -> str:
 
 def tracker_key(tracker: IssueTracker) -> str | None:
     """Return a canonical key for a built-in tracker, or None for custom trackers."""
-    folder_mod = sys.modules.get("agentkit._issue_tracker._folder")
-    if folder_mod is not None and isinstance(tracker, folder_mod.IssueFolder):
+    folder_cls = getattr(
+        sys.modules.get("agentkit._issue_tracker._folder"), "IssueFolder", None
+    )
+    if folder_cls is not None and isinstance(tracker, folder_cls):
         return tracker.root.resolve().as_uri()
-    client_mod = sys.modules.get("agentkit._issue_tracker._client")
-    if client_mod is not None and isinstance(tracker, client_mod.RemoteTracker):
+    client_cls = getattr(
+        sys.modules.get("agentkit._issue_tracker._client"), "RemoteTracker", None
+    )
+    if client_cls is not None and isinstance(tracker, client_cls):
         return _remote_tracker_key(tracker.url)
     return None
 

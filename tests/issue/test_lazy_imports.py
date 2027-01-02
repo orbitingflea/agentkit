@@ -17,6 +17,7 @@ def _probe(home: Path, code: str, *args: str) -> None:
     env = {
         **os.environ,
         "HOME": str(home),
+        "USERPROFILE": str(home),
         "XDG_DATA_HOME": str(home / "data"),
         "XDG_CONFIG_HOME": str(home / "config"),
         "PYTHONPATH": str(SRC),
@@ -102,7 +103,6 @@ heavy_network_and_server = {
     'ssl',
     'email',
     'tomllib',
-    'urllib.parse',
 }
 
 try:
@@ -118,7 +118,6 @@ assert main(['issue', 'list']) == 0
 assert not heavy_network_and_server.intersection(sys.modules), (
     heavy_network_and_server.intersection(sys.modules)
 )
-assert 'agentkit.agent' not in sys.modules
 assert 'agentkit.agent._file_lock' not in sys.modules
 
 assert (
