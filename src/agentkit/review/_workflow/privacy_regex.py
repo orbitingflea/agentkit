@@ -131,14 +131,20 @@ def _parse_diff(
     added_by_path: dict[str, list[str]] = {}
     hunk_by_path: dict[str, list[str]] = {}
     outside: list[str] = []
+    if not diff_text:
+        return out, added_by_path, hunk_by_path, outside
+
     old_path = ""
     cur_path = ""
+    cur_hunk_lines: list[str] | None = None
+    cur_added_lines: list[str] | None = None
     cur_file_hdr: list[str] = []
     cur_hunk_hdr: str | None = None
     cur_hunk_adds: list[str] = []
     file_emitted = False
     in_hunk = False
     prefix_len = 1
+    old_rem = 0
     old_rems: list[int] = []
     new_rem = 0
 
@@ -159,51 +165,93 @@ def _parse_diff(
         cur_hunk_adds = []
         in_hunk = False
 
-    lines = diff_text.removesuffix("\n").split("\n") if diff_text else []
-    for raw_line in lines:
-        line = raw_line.removesuffix("\r")
+    lines = diff_text.removesuffix("\n").split("\n")
+    if "\r" in diff_text:
+        lines = [line.removesuffix("\r") for line in lines]
+
+    for line in lines:
         if in_hunk:
-            if line.startswith("\\"):
-                outside.append(line)
-                continue
-            if len(line) >= prefix_len and all(ch in "+- " for ch in line[:prefix_len]):
-                prefix = line[:prefix_len]
-                body = line[prefix_len:]
-                hunk_by_path.setdefault(cur_path, []).append(body)
-                if "-" in prefix:
-                    for idx, ch in enumerate(prefix):
-                        if ch == "-" and old_rems[idx] > 0:
-                            old_rems[idx] -= 1
-                else:
+            if prefix_len == 1:
+                ch = line[0] if line else " "
+                if ch == "+":
+                    body = line[1:]
+                    if cur_hunk_lines is None:
+                        cur_hunk_lines = hunk_by_path.setdefault(cur_path, [])
+                    cur_hunk_lines.append(body)
+                    if cur_added_lines is None:
+                        cur_added_lines = added_by_path.setdefault(cur_path, [])
+                    cur_added_lines.append(body)
+                    cur_hunk_adds.append(line)
                     if new_rem > 0:
                         new_rem -= 1
-                    for idx, ch in enumerate(prefix):
-                        if ch == " " and old_rems[idx] > 0:
+                    if new_rem == 0 and old_rem == 0:
+                        _flush_hunk()
+                    continue
+                if ch == " " or ch == "-":
+                    if cur_hunk_lines is None:
+                        cur_hunk_lines = hunk_by_path.setdefault(cur_path, [])
+                    cur_hunk_lines.append(line[1:])
+                    if ch == " " and new_rem > 0:
+                        new_rem -= 1
+                    if old_rem > 0:
+                        old_rem -= 1
+                    if new_rem == 0 and old_rem == 0:
+                        _flush_hunk()
+                    continue
+                if ch == "\\":
+                    outside.append(line)
+                    continue
+                _flush_hunk()
+            else:
+                if line.startswith("\\"):
+                    outside.append(line)
+                    continue
+                if len(line) >= prefix_len and all(
+                    ch in "+- " for ch in line[:prefix_len]
+                ):
+                    prefix = line[:prefix_len]
+                    body = line[prefix_len:]
+                    hunk_by_path.setdefault(cur_path, []).append(body)
+                    if "-" in prefix:
+                        for idx, ch in enumerate(prefix):
+                            if ch == "-" and old_rems[idx] > 0:
+                                old_rems[idx] -= 1
+                    else:
+                        if new_rem > 0:
+                            new_rem -= 1
+                        for idx, ch in enumerate(prefix):
+                            if ch == " " and old_rems[idx] > 0:
+                                old_rems[idx] -= 1
+                        if "+" in prefix:
+                            cur_hunk_adds.append(line)
+                            added_by_path.setdefault(cur_path, []).append(body)
+                    if new_rem == 0 and all(r == 0 for r in old_rems):
+                        _flush_hunk()
+                    continue
+                if line == "":
+                    hunk_by_path.setdefault(cur_path, []).append("")
+                    if new_rem > 0:
+                        new_rem -= 1
+                    for idx in range(len(old_rems)):
+                        if old_rems[idx] > 0:
                             old_rems[idx] -= 1
-                    if "+" in prefix:
-                        cur_hunk_adds.append(line)
-                        added_by_path.setdefault(cur_path, []).append(body)
-                if new_rem == 0 and all(r == 0 for r in old_rems):
-                    _flush_hunk()
-                continue
-            if line == "":
-                hunk_by_path.setdefault(cur_path, []).append("")
-                if new_rem > 0:
-                    new_rem -= 1
-                for idx in range(len(old_rems)):
-                    if old_rems[idx] > 0:
-                        old_rems[idx] -= 1
-                if new_rem == 0 and all(r == 0 for r in old_rems):
-                    _flush_hunk()
-                continue
-            _flush_hunk()
+                    if new_rem == 0 and all(r == 0 for r in old_rems):
+                        _flush_hunk()
+                    continue
+                _flush_hunk()
 
         if (parsed_hunk := _parse_hunk_header(line)) is not None:
             _flush_hunk()
             prefix_len, old_rems, new_rem, cur_hunk_hdr, heading = parsed_hunk
             if heading:
-                hunk_by_path.setdefault(cur_path, []).append(heading)
-            in_hunk = new_rem > 0 or any(r > 0 for r in old_rems)
+                if cur_hunk_lines is None:
+                    cur_hunk_lines = hunk_by_path.setdefault(cur_path, [])
+                cur_hunk_lines.append(heading)
+            if prefix_len == 1:
+                old_rem = old_rems[0]
+                in_hunk = new_rem > 0 or old_rem > 0
+            else:
+                in_hunk = new_rem > 0 or any(r > 0 for r in old_rems)
             continue
         if not _GIT_HASH_HDR_RE.match(line):
             outside.append(line)
@@ -213,6 +261,8 @@ def _parse_diff(
             file_emitted = False
             old_path = ""
             cur_path = ""
+            cur_hunk_lines = None
+            cur_added_lines = None
         elif line.startswith("--- "):
             parsed = _diff_path(line, "a/")
             old_path = "" if parsed == "/dev/null" else parsed
@@ -220,6 +270,8 @@ def _parse_diff(
             (out if file_emitted else cur_file_hdr).append(line)
             parsed = _diff_path(line, "b/")
             cur_path = old_path if parsed == "/dev/null" else parsed
+            cur_hunk_lines = None
+            cur_added_lines = None
         elif line.startswith(("new file mode ", *_BINARY_PREFIXES)) and cur_file_hdr:
             _flush_hunk()
             _emit_file_hdr()
@@ -286,11 +338,43 @@ def _file_scan_texts(scope: str, rel: str, txt: str) -> list[ScanText]:
     return out
 
 
-def workspace_texts(ws: FrozenWorkspace) -> list[ScanText]:
-    """Return the added diff, commit subjects, paths, files, and inspected attachments.
+class WorkspaceContent(NamedTuple):
+    """Parsed diff or read files of a workspace, shared within one privacy stage."""
 
-    A patch file is partitioned into its surrounding text and each changed file's hunk lines.
-    """
+    added_diff_lines: list[str]
+    added_by_path: dict[str, list[str]]
+    code_files: list[tuple[str, str]]
+    inspected_attachments: list[tuple[str, list[tuple[str, str]]]]
+
+
+def read_workspace_content(ws: FrozenWorkspace) -> WorkspaceContent:
+    """Parse the git diff or read plain files and inspected attachments once."""
+    added_diff_lines: list[str] = []
+    added_by_path: dict[str, list[str]] = {}
+    code_files: list[tuple[str, str]] = []
+    if ws.loader == "git":
+        if ws.diff_bytes:
+            added_diff_lines, added_by_path, _, _ = _parse_diff(
+                ws.diff_bytes.decode("utf-8", "replace")
+            )
+    else:
+        code_files = iter_path_texts(ws.mounts[CODE_MOUNT])
+    inspected_attachments = [
+        (
+            att_name,
+            iter_path_texts(ws.mounts[ws.attachments[att_name]], prefix=att_name),
+        )
+        for att_name in sorted(ws.inspected_attachments)
+    ]
+    return WorkspaceContent(
+        added_diff_lines, added_by_path, code_files, inspected_attachments
+    )
+
+
+def workspace_texts_from_content(
+    ws: FrozenWorkspace, content: WorkspaceContent
+) -> list[ScanText]:
+    """Build pre-scan texts from pre-read workspace content."""
     texts: list[ScanText] = []
     if ws.loader == "git" and ws.commits:
         texts.append(
@@ -303,32 +387,37 @@ def workspace_texts(ws: FrozenWorkspace) -> list[ScanText]:
     if ws.changed_paths:
         texts.append(ScanText("path", "paths.txt", "\n".join(ws.changed_paths)))
     if ws.loader == "git":
-        _, added, _, _ = _parse_diff(ws.diff_bytes.decode("utf-8", "replace"))
         texts.extend(
-            ScanText("diff", path, "\n".join(lines)) for path, lines in added.items()
+            ScanText("diff", path, "\n".join(lines))
+            for path, lines in content.added_by_path.items()
         )
     else:
-        for rel, txt in iter_path_texts(ws.mounts[CODE_MOUNT]):
+        for rel, txt in content.code_files:
             texts.extend(_file_scan_texts("file", rel, txt))
 
-    for att_name in sorted(ws.inspected_attachments):
+    for att_name, att_files in content.inspected_attachments:
         texts.append(ScanText("attachment", "name.txt", att_name))
-        for label, txt in iter_path_texts(
-            ws.mounts[ws.attachments[att_name]], prefix=att_name
-        ):
+        for label, txt in att_files:
             texts.extend(_file_scan_texts("attachment", label, txt))
     return texts
 
 
-def scan_workspace_regex(
-    ws: FrozenWorkspace,
+def workspace_texts(ws: FrozenWorkspace) -> list[ScanText]:
+    """Return the added diff, commit subjects, paths, files, and inspected attachments.
+
+    A patch file is partitioned into its surrounding text and each changed file's hunk lines.
+    """
+    return workspace_texts_from_content(ws, read_workspace_content(ws))
+
+
+def scan_texts_regex(
+    texts: Sequence[ScanText],
     rules: Sequence[PrivacyRegexRule],
     *,
     repo_slug: str | None = None,
 ) -> tuple[str, ...]:
-    """Return a `scope:rule` hit for each regex rule that matches a workspace text."""
+    """Return a `scope:rule` hit for each regex rule that matches any scanned text."""
     self_tokens = _self_repo_tokens(repo_slug)
-    texts = workspace_texts(ws)
     hits: list[str] = []
     seen: set[str] = set()
     for rule in rules:
@@ -349,6 +438,16 @@ def scan_workspace_regex(
                 hits.append(hit_label)
                 break
     return tuple(hits)
+
+
+def scan_workspace_regex(
+    ws: FrozenWorkspace,
+    rules: Sequence[PrivacyRegexRule],
+    *,
+    repo_slug: str | None = None,
+) -> tuple[str, ...]:
+    """Return a `scope:rule` hit for each regex rule that matches a workspace text."""
+    return scan_texts_regex(workspace_texts(ws), rules, repo_slug=repo_slug)
 
 
 def prescan_result(

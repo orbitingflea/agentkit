@@ -14,7 +14,6 @@ from agentkit._markdown import render
 from agentkit.agent import AllowlistTools, SecretScrubber, check_input_limit
 from agentkit.review import (
     ATTACHMENTS_ROOT,
-    CODE_MOUNT,
     MAX_PROMPT_BYTES,
     ClassifyResult,
     RunnerFn,
@@ -31,11 +30,11 @@ from agentkit.review._gitleaks import scan_gitleaks
 from agentkit.review._store import PrivacyStage
 from agentkit.review._workflow.flows import _run_classify
 from agentkit.review._workflow.privacy_regex import (
-    extract_added_diff,
-    iter_path_texts,
+    WorkspaceContent,
     prescan_result,
-    scan_workspace_regex,
-    workspace_texts,
+    read_workspace_content,
+    scan_texts_regex,
+    workspace_texts_from_content,
 )
 from agentkit.review._workflow.prompts import _choices_block, _commits_truncated
 from agentkit.review._workflow.seats import SeatRunner
@@ -54,7 +53,11 @@ def _inline_static_header(spec: ClassifierSpec) -> str:
     return "\n\n".join(parts)
 
 
-def _build_change_sections(ws: FrozenWorkspace) -> list[str]:
+def _build_change_sections(
+    ws: FrozenWorkspace, content: WorkspaceContent | None = None
+) -> list[str]:
+    if content is None:
+        content = read_workspace_content(ws)
     sections: list[str] = []
     paths = "\n".join(
         render("review/change#bullet", value=json.dumps(p)) for p in ws.changed_paths
@@ -68,31 +71,27 @@ def _build_change_sections(ws: FrozenWorkspace) -> list[str]:
         )
         sections.append(render("review/privacy#commits", body=commit_body))
         sections.append(render("review/privacy#paths", body=path_body))
-        added_diff = (
-            extract_added_diff(ws.diff_bytes.decode("utf-8", "replace"))
-            if ws.diff_bytes
-            else ""
-        )
+        added_diff = "\n".join(content.added_diff_lines)
         diff_body = added_diff if added_diff else "(no added lines)"
         sections.append(render("review/privacy#diff", body=diff_body))
     else:
         sections.append(render("review/privacy#files", body=path_body))
-        file_texts = iter_path_texts(ws.mounts[CODE_MOUNT])
-        if not file_texts:
+        if not content.code_files:
             sections.append(render("review/privacy#empty"))
         else:
-            for rel, content in file_texts:
+            for rel, text in content.code_files:
                 sections.append(
-                    render("review/privacy#content", label=rel, content=content)
+                    render("review/privacy#content", label=rel, content=text)
                 )
 
-    for att_name in sorted(ws.inspected_attachments):
-        mount = ws.attachments[att_name]
-        for label, content in iter_path_texts(
-            ws.mounts[mount], prefix=f"{ATTACHMENTS_ROOT}/{att_name}"
-        ):
+    for _, att_files in content.inspected_attachments:
+        for label, text in att_files:
             sections.append(
-                render("review/privacy#content", label=label, content=content)
+                render(
+                    "review/privacy#content",
+                    label=f"{ATTACHMENTS_ROOT}/{label}",
+                    content=text,
+                )
             )
 
     ref_atts = [
@@ -119,13 +118,13 @@ def _build_change_sections(ws: FrozenWorkspace) -> list[str]:
     return sections
 
 
-def build_inline_privacy_prompt(
+def _build_inline_privacy_prompt(
     ws: FrozenWorkspace,
     spec: ClassifierSpec,
     *,
     repo_slug: str | None = None,
+    content: WorkspaceContent | None = None,
 ) -> str:
-    """Assemble one static-prefix-first single-turn prompt covering the entire change."""
     header = _inline_static_header(spec)
     repo_block = ""
     if repo_slug is not None:
@@ -134,7 +133,7 @@ def build_inline_privacy_prompt(
             render("review/change#repository", slug=repo_slug, name=repo_name) + "\n\n"
         )
     footer = render("review/privacy#footer")
-    body = "\n\n".join(_build_change_sections(ws)) or "(empty)"
+    body = "\n\n".join(_build_change_sections(ws, content)) or "(empty)"
     return render(
         "review/privacy#prompt",
         header=header,
@@ -142,6 +141,16 @@ def build_inline_privacy_prompt(
         body=body,
         footer=footer,
     )
+
+
+def build_inline_privacy_prompt(
+    ws: FrozenWorkspace,
+    spec: ClassifierSpec,
+    *,
+    repo_slug: str | None = None,
+) -> str:
+    """Assemble one static-prefix-first single-turn prompt covering the entire change."""
+    return _build_inline_privacy_prompt(ws, spec, repo_slug=repo_slug)
 
 
 def _fits_inline_window(
@@ -230,14 +239,19 @@ def run_fast_privacy_stage(
 ) -> tuple[ClassifyResult, SeatRunner | None, PrivacyStage]:
     """Run the regex and gitleaks pre-scans, then, unless the repo is pre-scan-only, the model classifiers."""
     privacy = host.privacy_check
+    active_regex = privacy.regex_rules_for_repo(repo_slug)
     hits: dict[str, tuple[str, ...]] = {}
-    if active_regex := privacy.regex_rules_for_repo(repo_slug):
-        hits["regex"] = scan_workspace_regex(ws, active_regex, repo_slug=repo_slug)
-    if privacy.gitleaks:
-        hits["gitleaks"] = scan_gitleaks(
-            workspace_texts(ws),
-            scratch_dir=host.limits.scratch_dir,
-        )
+    content: WorkspaceContent | None = None
+    if active_regex or privacy.gitleaks:
+        content = read_workspace_content(ws)
+        texts = workspace_texts_from_content(ws, content)
+        if active_regex:
+            hits["regex"] = scan_texts_regex(texts, active_regex, repo_slug=repo_slug)
+        if privacy.gitleaks:
+            hits["gitleaks"] = scan_gitleaks(
+                texts,
+                scratch_dir=host.limits.scratch_dir,
+            )
     if any(hits.values()) or privacy.is_prescan_only(repo_slug):
         return prescan_result(run_id, spec, ws, hits), None, "fast"
 
@@ -245,7 +259,9 @@ def run_fast_privacy_stage(
     inline_seats: SeatRunner | None = None
     inline_failures: tuple[StepFailure, ...] = ()
     if privacy.mode == "inline":
-        prompt = build_inline_privacy_prompt(ws, spec, repo_slug=repo_slug)
+        prompt = _build_inline_privacy_prompt(
+            ws, spec, repo_slug=repo_slug, content=content
+        )
         if _fits_inline_window(
             scrubber.scrub_text(prompt), classifiers, host.runners, runner_override
         ):
