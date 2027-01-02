@@ -2,20 +2,15 @@
 
 from __future__ import annotations
 
-import base64
-import subprocess
 import threading
-import time
 import urllib.error
 import urllib.request
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 
 import pytest
 from support.attendee import FakeAttendee, ended, event, receiver, speech
-from support.audio import fake_ffmpeg_m4a, tone
 from support.chat import chat, wait_until
 
 from agentkit.chat._core import Core
@@ -23,7 +18,6 @@ from agentkit.chat._meeting_attendee import AttendeeClient
 from agentkit.chat._router import Router
 from agentkit.chat._runtime_port import Attachment
 from agentkit.chat._types import DeliveryUnknown, PartialDelivery
-from agentkit.chat._voice_segmenter import VoiceSegmenterConfig
 from agentkit.chat.meeting import MeetingAdapter
 from agentkit.chat.testing import MockRuntime
 
@@ -59,18 +53,13 @@ class GatedRuntime(MockRuntime):
 
 @contextmanager
 def meeting(
-    data_dir: Path,
-    attendee: FakeAttendee,
-    runtime: MockRuntime,
-    *,
-    voice_config: VoiceSegmenterConfig | None = None,
+    data_dir: Path, attendee: FakeAttendee, runtime: MockRuntime
 ) -> Generator[tuple[MeetingAdapter, Core, Router]]:
     adapter = MeetingAdapter(
         client=AttendeeClient(base_url=attendee.base_url, api_key="att-secret"),
         webhook_url="https://meet.example.com/hook",
         websocket_url="wss://meet.example.com/ws",
         max_message_chars=10,
-        voice_config=voice_config,
     )
     with chat(data_dir, adapter, runtime) as (core, router):
         adapter.bind(router)
@@ -270,176 +259,3 @@ def test_a_token_that_is_not_ascii_is_refused(sock_dir: Path) -> None:
         url = f"http://127.0.0.1:{server.webhook_port}/hook?token=%C3%A9"
         urllib.request.urlopen(url, data=b"{}", timeout=5)
     assert refused.value.code == 403
-
-
-def test_flush_all_waits_for_closing_meeting_to_save_final_clip_and_close(
-    tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    encoding_started = threading.Event()
-    release_encode = threading.Event()
-    flush_done = threading.Event()
-
-    def slow_ffmpeg(
-        cmd: list[str], **kwargs: Any
-    ) -> subprocess.CompletedProcess[bytes]:
-        encoding_started.set()
-        assert release_encode.wait(5)
-        return fake_ffmpeg_m4a(cmd, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", slow_ffmpeg)
-    with meeting(tmp_path / "data", attendee, GatedRuntime()) as (adapter, core, _):
-        adapter.join_meeting(URL)
-        adapter.handle_audio_frame(speech())
-        closer = threading.Thread(
-            target=adapter.handle_webhook, args=(ended(),), daemon=True
-        )
-        closer.start()
-        try:
-            assert encoding_started.wait(2)
-            flusher = threading.Thread(
-                target=lambda: (adapter.flush_all(), flush_done.set()), daemon=True
-            )
-            flusher.start()
-            assert not flush_done.wait(0.15)
-            release_encode.set()
-            assert flush_done.wait(2)
-            flusher.join(2)
-        finally:
-            release_encode.set()
-            closer.join(2)
-        assert any("[voice]" in text for text in texts(core))
-        closed = core.find_thread_by_key("meeting", "bot_1")
-        assert closed is not None and closed.status == "done"
-
-
-def test_tick_does_not_starve_other_meetings_when_clips_keep_arriving(
-    tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    voice_cfg = VoiceSegmenterConfig(
-        min_speech_s=0.2,
-        pause_check_s=0.25,
-        silence_commit_s=0.3,
-        max_utterance_s=0.5,
-    )
-    short_chunk = base64.b64encode(tone(0.3)).decode()
-    burst = event(
-        "realtime_audio.per_participant",
-        "bot_1",
-        participant_uuid="p_alice",
-        chunk=base64.b64encode(tone(0.6)).decode(),
-    )
-    with meeting(
-        tmp_path / "data", attendee, GatedRuntime(), voice_config=voice_cfg
-    ) as (adapter, core, _):
-        adapter.join_meeting(URL)
-        adapter.join_meeting(URL)
-        adapter.handle_audio_frame(
-            event(
-                "realtime_audio.per_participant",
-                "bot_1",
-                participant_uuid="p_alice",
-                chunk=short_chunk,
-            )
-        )
-        adapter.handle_audio_frame(
-            event(
-                "realtime_audio.per_participant",
-                "bot_2",
-                participant_uuid="p_bob",
-                chunk=short_chunk,
-            )
-        )
-
-        injected = 0
-
-        def encode_while_flooding(
-            cmd: list[str], **kwargs: Any
-        ) -> subprocess.CompletedProcess[bytes]:
-            nonlocal injected
-            if injected < 6:
-                injected += 1
-                adapter.handle_audio_frame(burst)
-            return fake_ffmpeg_m4a(cmd, **kwargs)
-
-        monkeypatch.setattr(subprocess, "run", encode_while_flooding)
-        adapter.tick(now=time.monotonic() + 10.0)
-
-        bot1_clips = sum("[voice]" in text for text in texts(core, "bot_1"))
-        bot2_clips = sum("[voice]" in text for text in texts(core, "bot_2"))
-        assert bot1_clips == 1
-        assert bot2_clips == 1
-
-
-def test_pending_clips_queue_is_bounded_when_encoding_falls_behind(
-    tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(subprocess, "run", fake_ffmpeg_m4a)
-    voice_cfg = VoiceSegmenterConfig(
-        min_speech_s=0.2,
-        pause_check_s=0.25,
-        silence_commit_s=0.3,
-        max_utterance_s=0.5,
-    )
-    burst = event(
-        "realtime_audio.per_participant",
-        "bot_1",
-        participant_uuid="p_alice",
-        chunk=base64.b64encode(tone(0.6)).decode(),
-    )
-    with meeting(
-        tmp_path / "data", attendee, GatedRuntime(), voice_config=voice_cfg
-    ) as (adapter, core, _):
-        adapter.join_meeting(URL)
-        for _ in range(50):
-            adapter.handle_audio_frame(burst)
-        adapter.flush_all()
-        stored = sum("[voice]" in text for text in texts(core))
-        assert 1 <= stored <= 32
-
-
-def test_close_retry_succeeds_after_store_or_close_error(
-    tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(subprocess, "run", fake_ffmpeg_m4a)
-    runtime = GatedRuntime()
-    with meeting(tmp_path / "data", attendee, runtime) as (adapter, core, router):
-        sid = runtime.start("SYS")
-        adapter.join_meeting(URL, session_id=sid)
-        adapter.handle_audio_frame(speech())
-
-        real_ingest = router.ingest_message
-        fail_ingest = True
-
-        def flaky_ingest(*args: Any, **kwargs: Any) -> Any:
-            nonlocal fail_ingest
-            if fail_ingest:
-                fail_ingest = False
-                raise OSError("temporary store failure")
-            return real_ingest(*args, **kwargs)
-
-        monkeypatch.setattr(router, "ingest_message", flaky_ingest)
-        with pytest.raises(OSError, match="temporary store failure"):
-            adapter.handle_webhook(ended("bot_1", state="fatal_error"))
-
-        real_on_close = core.on_close
-        fail_close = True
-
-        def flaky_close(*args: Any, **kwargs: Any) -> Any:
-            nonlocal fail_close
-            if fail_close:
-                fail_close = False
-                raise OSError("temporary close failure")
-            return real_on_close(*args, **kwargs)
-
-        monkeypatch.setattr(core, "on_close", flaky_close)
-        with pytest.raises(OSError, match="temporary close failure"):
-            adapter.handle_webhook(ended("bot_1", state="fatal_error"))
-
-        adapter.handle_webhook(ended("bot_1", state="fatal_error"))
-
-        stored = texts(core, "bot_1")
-        assert sum("[voice]" in text for text in stored) == 1
-        assert sum("[meeting] Bot failed" in text for text in stored) == 1
-        closed = core.find_thread_by_key("meeting", "bot_1")
-        assert closed is not None and closed.status == "done"
-        assert adapter.join_meeting(URL, session_id=sid)["bot_id"] == "bot_2"

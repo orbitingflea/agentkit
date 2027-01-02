@@ -79,9 +79,12 @@ class MeetingReceiverServer:
         self._zoom_oauth = zoom_oauth
         self._tick_interval = tick_interval
         self._stop = threading.Event()
+        self._webhook_cond = threading.Condition()
+        self._active_webhooks = 0
         with contextlib.ExitStack() as stack:
             if zoom_oauth is not None:
                 stack.callback(zoom_oauth.close)
+            stack.callback(self._wait_active_webhooks)
             webhook = HTTPServer(
                 (webhook_listen.host, webhook_listen.port), self._make_http_handler()
             )
@@ -125,8 +128,28 @@ class MeetingReceiverServer:
 
     def close(self) -> None:
         """Stop all listeners and wait for worker threads to exit."""
-        self._stop.set()
+        with self._webhook_cond:
+            self._stop.set()
         self._running.close()
+
+    def _wait_active_webhooks(self) -> None:
+        with self._webhook_cond:
+            while self._active_webhooks > 0:
+                self._webhook_cond.wait()
+
+    def _dispatch_webhook(self, payload: Mapping[str, Any]) -> bool:
+        with self._webhook_cond:
+            if self._stop.is_set():
+                return False
+            self._active_webhooks += 1
+        try:
+            self._on_webhook(payload)
+        finally:
+            with self._webhook_cond:
+                self._active_webhooks -= 1
+                if self._active_webhooks == 0:
+                    self._webhook_cond.notify_all()
+        return True
 
     def _tick_loop(self) -> None:
         while not self._stop.wait(self._tick_interval):
@@ -137,7 +160,7 @@ class MeetingReceiverServer:
 
     def _make_http_handler(self) -> type[http.server.BaseHTTPRequestHandler]:
         secret = self._secret
-        on_webhook = self._on_webhook
+        dispatch_webhook = self._dispatch_webhook
         zoom_oauth = self._zoom_oauth
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -201,10 +224,13 @@ class MeetingReceiverServer:
                     self._send(400, b'{"error":"invalid_payload"}', "application/json")
                     return
                 try:
-                    on_webhook(payload)
+                    accepted = dispatch_webhook(payload)
                 except Exception:
                     logger.warning("Meeting webhook handler failed", exc_info=True)
                     self._send(500, b'{"error":"handler_failed"}', "application/json")
+                    return
+                if not accepted:
+                    self._send(503, b'{"error":"shutting_down"}', "application/json")
                     return
                 self._send(200, b'{"ok":true}', "application/json")
 

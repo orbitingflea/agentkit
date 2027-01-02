@@ -6,10 +6,8 @@ import base64
 import logging
 import threading
 import time
-from collections import deque
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
@@ -18,16 +16,12 @@ from agentkit.chat._meeting_attendee import (
     AttendeeError,
     detect_meeting_platform,
 )
+from agentkit.chat._meeting_call import MeetingCall
 from agentkit.chat._router import Ingested, Router
 from agentkit.chat._types import Channel, DeliveryUnknown, Thread
 from agentkit.chat._validate import opt_str, segment
-from agentkit.chat._voice_connector import (
-    DEFAULT_MAX_CHAT_CHARS,
-    CallChat,
-    ingest_clip,
-)
+from agentkit.chat._voice_connector import DEFAULT_MAX_CHAT_CHARS, CallChat
 from agentkit.chat._voice_segmenter import (
-    AudioClip,
     MultiSpeakerSegmenter,
     TurnEndpointFn,
     VoiceSegmenterConfig,
@@ -42,24 +36,6 @@ logger = logging.getLogger("agentkit.chat.meeting")
 _TERMINAL_BOT_STATES = frozenset({"ended", "fatal_error"})
 _LAST_MESSAGES_TIMEOUT_S = 10.0
 _NAMES_RETRY_S = 30.0
-_MAX_PENDING_CLIPS = 32
-_MAX_TICK_CLIPS = 4
-
-
-@dataclass
-class _Meeting:
-    """One live call. `cond` guards state and close waits; `store_lock` serializes writes."""
-
-    bot_id: str
-    segmenter: MultiSpeakerSegmenter
-    chat: CallChat
-    cond: threading.Condition = field(
-        default_factory=lambda: threading.Condition(threading.Lock())
-    )
-    store_lock: threading.Lock = field(default_factory=threading.Lock)
-    pending_clips: deque[AudioClip] = field(default_factory=deque)
-    closing: bool = False
-    closed: bool = False
 
 
 class MeetingAdapter:
@@ -97,7 +73,7 @@ class MeetingAdapter:
         self._join_lock = threading.Lock()
         self._router: Router | None = None
         self._validate_session: Callable[[str], None] | None = None
-        self._meetings: dict[str, _Meeting] = {}
+        self._meetings: dict[str, MeetingCall] = {}
 
     def bind(
         self,
@@ -120,7 +96,7 @@ class MeetingAdapter:
     def list_channels(self) -> list[Channel]:
         return [Channel(self._project, "Meetings")]
 
-    def _find(self, bot_id: str) -> _Meeting | None:
+    def _find(self, bot_id: str) -> MeetingCall | None:
         """Return the live meeting of `bot_id`; its open thread is the only saved state."""
         with self._lock:
             if (meeting := self._meetings.get(bot_id)) is not None:
@@ -130,7 +106,7 @@ class MeetingAdapter:
             thread = self._router.core.find_thread_by_key(self._project, bot_id)
             if thread is None or thread.status != "open":
                 return None
-            meeting = self._meetings[bot_id] = _Meeting(
+            meeting = self._meetings[bot_id] = MeetingCall(
                 bot_id,
                 MultiSpeakerSegmenter(
                     config=self._voice_config, turn_endpoint_fn=self._turn_endpoint_fn
@@ -141,18 +117,18 @@ class MeetingAdapter:
         return meeting
 
     @contextmanager
-    def _live(self, bot_id: object) -> Generator[_Meeting | None]:
+    def _live(self, bot_id: object) -> Generator[MeetingCall | None]:
         """Hold the lock of a meeting that is still open, or yield `None`."""
         meeting = self._find(bot_id) if isinstance(bot_id, str) and bot_id else None
         if meeting is None:
             yield None
             return
-        with meeting.cond:
-            yield None if meeting.closing or meeting.closed else meeting
+        with meeting.live() as live:
+            yield live
 
-    def _load_names(self, meeting: _Meeting) -> None:
+    def _load_names(self, meeting: MeetingCall) -> None:
         """Ask who is in the meeting until Attendee answers, while the call goes on."""
-        while not meeting.closing and not meeting.closed:
+        while meeting.is_open:
             try:
                 names = self._client.participant_names(meeting.bot_id)
             except AttendeeError:
@@ -291,8 +267,14 @@ class MeetingAdapter:
         trigger, data = payload.get("trigger"), payload.get("data")
         if not isinstance(data, Mapping):
             return
-        closing_meeting: _Meeting | None = None
-        with self._live(payload.get("bot_id")) as meeting:
+        bot_id = payload.get("bot_id")
+        if (
+            trigger == "bot.state_change"
+            and data.get("new_state") in _TERMINAL_BOT_STATES
+        ):
+            self._handle_terminal_state(bot_id, data)
+            return
+        with self._live(bot_id) as meeting:
             if meeting is None:
                 return
             if trigger == "participant_events.join_leave":
@@ -304,15 +286,24 @@ class MeetingAdapter:
                 metadata = payload.get("bot_metadata")
                 saved = isinstance(metadata, Mapping) and metadata.get("bot_name")
                 self._store_chat(meeting, data, str(saved or self._bot_name))
-            elif (
-                trigger == "bot.state_change"
-                and data.get("new_state") in _TERMINAL_BOT_STATES
-            ):
-                meeting.closing = True
-                self._enqueue_clips(meeting, meeting.segmenter.flush_all())
-                closing_meeting = meeting
-        if closing_meeting is not None:
-            self._finish_close(closing_meeting, data)
+
+    def _handle_terminal_state(self, bot_id: object, data: Mapping[str, Any]) -> None:
+        meeting = self._find(bot_id) if isinstance(bot_id, str) and bot_id else None
+        if meeting is None:
+            return
+        state, event = data.get("new_state"), data.get("event_type")
+        reasons = (state, event, data.get("event_sub_type"))
+        detail = "/".join(part for part in reasons if isinstance(part, str) and part)
+        failed = state == "fatal_error" or event == "could_not_join_meeting"
+        closed = meeting.close(
+            partial(self._store, meeting.bot_id),
+            partial(self._bound_router().core.on_close, self._project, meeting.bot_id),
+            failed=failed,
+            detail=detail,
+        )
+        if closed:
+            with self._lock:
+                self._meetings.pop(meeting.bot_id, None)
 
     def handle_audio_frame(self, payload: Mapping[str, Any]) -> None:
         """Ingest one Attendee WebSocket audio frame and queue finalized clips."""
@@ -335,53 +326,33 @@ class MeetingAdapter:
         speaker_id = str(data.get("participant_uuid") or "mixed")
         with self._live(payload.get("bot_id")) as meeting:
             if meeting is not None:
-                self._enqueue_clips(
-                    meeting,
-                    meeting.segmenter.push_pcm16(speaker_id, pcm, sample_rate=rate),
+                meeting.enqueue(
+                    meeting.segmenter.push_pcm16(speaker_id, pcm, sample_rate=rate)
                 )
 
     def tick(self, now: float | None = None) -> None:
         """Advance silence timers on all active meetings and dispatch emitted clips."""
         with self._lock:
-            bot_ids = list(self._meetings)
-        for bot_id in bot_ids:
-            segmenter: MultiSpeakerSegmenter | None = None
-            live_meeting: _Meeting | None = None
-            with self._live(bot_id) as meeting:
-                if meeting is not None:
-                    self._enqueue_clips(meeting, meeting.segmenter.tick(now=now))
-                    live_meeting = meeting
-                    if meeting.segmenter.has_pending_turn_endpoints(now=now):
-                        segmenter = meeting.segmenter
-            if live_meeting is not None:
-                self._drain_clips(live_meeting, max_clips=_MAX_TICK_CLIPS)
-            if segmenter is not None:
-                segmenter.check_turn_endpoints(now=now)
-                live_meeting = None
-                with self._live(bot_id) as meeting:
-                    if meeting is not None:
-                        self._enqueue_clips(meeting, meeting.segmenter.tick(now=now))
-                        live_meeting = meeting
-                if live_meeting is not None:
-                    self._drain_clips(live_meeting, max_clips=_MAX_TICK_CLIPS)
-
-    def _wait_closing(self, meeting: _Meeting) -> None:
-        while meeting.closing and not meeting.closed:
-            meeting.cond.wait()
+            meetings = list(self._meetings.values())
+        for meeting in meetings:
+            try:
+                meeting.tick(partial(self._store, meeting.bot_id), now=now)
+            except Exception:
+                logger.warning(
+                    "Meeting audio tick failed for %s", meeting.bot_id, exc_info=True
+                )
 
     def flush_all(self) -> None:
         """Flush buffered audio across all active meetings on shutdown."""
         with self._lock:
             meetings = list(self._meetings.values())
         for meeting in meetings:
-            with meeting.cond:
-                self._wait_closing(meeting)
-                if meeting.closed:
-                    continue
-                self._enqueue_clips(meeting, meeting.segmenter.flush_all())
-            self._drain_clips(meeting)
-            with meeting.cond:
-                self._wait_closing(meeting)
+            try:
+                meeting.flush(partial(self._store, meeting.bot_id))
+            except Exception:
+                logger.warning(
+                    "Meeting audio flush failed for %s", meeting.bot_id, exc_info=True
+                )
 
     def handle_control_command(
         self, session_id: str, cmd: str, args: dict[str, Any]
@@ -396,63 +367,15 @@ class MeetingAdapter:
             bot_name=opt_str(args, "bot_name"),
         )
 
-    def _store(self, meeting: _Meeting, text: str, **opts: Any) -> Ingested:
+    def _store(self, bot_id: str, text: str, **opts: Any) -> Ingested:
         """Save one message, then wake the agent in the background."""
         router = self._bound_router()
-        ingested = router.ingest_message(self._project, meeting.bot_id, text, **opts)
+        ingested = router.ingest_message(self._project, bot_id, text, **opts)
         router.wake(ingested.thread.id, sync=False)
         return ingested
 
-    def _enqueue_clips(self, meeting: _Meeting, clips: Iterable[AudioClip]) -> None:
-        dropped = 0
-        for clip in clips:
-            if len(meeting.pending_clips) >= _MAX_PENDING_CLIPS:
-                meeting.pending_clips.popleft()
-                dropped += 1
-            meeting.pending_clips.append(clip)
-        if dropped:
-            logger.warning(
-                "Dropped %d queued audio clip(s) for meeting %s: encoding fell behind",
-                dropped,
-                meeting.bot_id,
-            )
-
-    def _drain_clips(self, meeting: _Meeting, *, max_clips: int | None = None) -> None:
-        with meeting.store_lock:
-            self._drain_clips_locked(meeting, max_clips=max_clips)
-
-    def _drain_clips_locked(
-        self,
-        meeting: _Meeting,
-        *,
-        allow_closing: bool = False,
-        max_clips: int | None = None,
-    ) -> None:
-        budget: int | None = None
-        while True:
-            with meeting.cond:
-                if (
-                    meeting.closed
-                    or (meeting.closing and not allow_closing)
-                    or not meeting.pending_clips
-                ):
-                    return
-                if max_clips is not None:
-                    if budget is None:
-                        budget = min(max_clips, len(meeting.pending_clips))
-                    if budget <= 0:
-                        return
-                    budget -= 1
-                clip = meeting.pending_clips.popleft()
-            try:
-                ingest_clip(partial(self._store, meeting), clip)
-            except BaseException:
-                with meeting.cond:
-                    meeting.pending_clips.appendleft(clip)
-                raise
-
     def _store_chat(
-        self, meeting: _Meeting, data: Mapping[str, Any], bot_name: str
+        self, meeting: MeetingCall, data: Mapping[str, Any], bot_name: str
     ) -> None:
         text = data.get("text")
         if not isinstance(text, str) or not (text := text.strip()):
@@ -462,35 +385,8 @@ class MeetingAdapter:
             return
         meeting.segmenter.set_speaker_name(str(data.get("sender_uuid") or ""), sender)
         self._store(
-            meeting, f"[chat] {sender}: {text}", ext_id=str(data.get("id") or "")
+            meeting.bot_id, f"[chat] {sender}: {text}", ext_id=str(data.get("id") or "")
         )
-
-    def _finish_close(self, meeting: _Meeting, data: Mapping[str, Any]) -> None:
-        state, event = data.get("new_state"), data.get("event_type")
-        reasons = (state, event, data.get("event_sub_type"))
-        detail = "/".join(part for part in reasons if isinstance(part, str) and part)
-        failed = state == "fatal_error" or event == "could_not_join_meeting"
-        level = logging.WARNING if failed else logging.INFO
-        logger.log(level, "Meeting bot %s left (%s)", meeting.bot_id, detail)
-        try:
-            with meeting.store_lock:
-                self._drain_clips_locked(meeting, allow_closing=True)
-                if failed:
-                    self._store(
-                        meeting,
-                        f"[meeting] Bot failed to join or left with error ({detail}).",
-                        ext_id=f"meeting-failed:{meeting.bot_id}",
-                    )
-                self._bound_router().core.on_close(self._project, meeting.bot_id)
-                with meeting.cond:
-                    meeting.closed = True
-            with self._lock:
-                self._meetings.pop(meeting.bot_id, None)
-        finally:
-            with meeting.cond:
-                if not meeting.closed:
-                    meeting.closing = False
-                meeting.cond.notify_all()
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:

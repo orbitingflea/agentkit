@@ -1,0 +1,173 @@
+"""Per-meeting concurrency state, bounded clip queue, and close lifecycle."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections import deque
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
+from functools import partial
+from typing import Any
+
+from agentkit.chat._voice_connector import CallChat, ingest_clip
+from agentkit.chat._voice_segmenter import AudioClip, MultiSpeakerSegmenter
+
+__all__ = ["MeetingCall"]
+
+logger = logging.getLogger("agentkit.chat.meeting")
+_MAX_PENDING_CLIPS = 32
+_MAX_TICK_CLIPS = 4
+StoreFn = Callable[..., Any]
+
+
+class MeetingCall:
+    """One live meeting's locking, bounded clip queue, and close lifecycle."""
+
+    def __init__(
+        self,
+        bot_id: str,
+        segmenter: MultiSpeakerSegmenter,
+        chat: CallChat,
+    ) -> None:
+        self.bot_id = bot_id
+        self.segmenter = segmenter
+        self.chat = chat
+        self._cond = threading.Condition(threading.Lock())
+        self._store_lock = threading.Lock()
+        self._pending_clips: deque[AudioClip] = deque()
+        self._closing = False
+        self._closed = False
+
+    @property
+    def is_open(self) -> bool:
+        return not self._closing and not self._closed
+
+    @contextmanager
+    def live(self) -> Generator[MeetingCall | None]:
+        with self._cond:
+            yield self if self.is_open else None
+
+    def enqueue(self, clips: Iterable[AudioClip]) -> None:
+        dropped = 0
+        for clip in clips:
+            if len(self._pending_clips) >= _MAX_PENDING_CLIPS:
+                self._pending_clips.popleft()
+                dropped += 1
+            self._pending_clips.append(clip)
+        if dropped:
+            logger.warning(
+                "Dropped %d queued audio clip(s) for meeting %s: encoding fell behind",
+                dropped,
+                self.bot_id,
+            )
+
+    def drain(self, store: StoreFn, *, max_clips: int | None = None) -> None:
+        with self._store_lock:
+            self._drain_locked(store, max_clips=max_clips)
+
+    def tick(self, store: StoreFn, now: float | None = None) -> None:
+        segmenter: MultiSpeakerSegmenter | None = None
+        should_drain = False
+        with self.live() as call:
+            if call is not None:
+                call.enqueue(call.segmenter.tick(now=now))
+                should_drain = True
+                if call.segmenter.has_pending_turn_endpoints(now=now):
+                    segmenter = call.segmenter
+        if should_drain:
+            self.drain(store, max_clips=_MAX_TICK_CLIPS)
+        if segmenter is not None:
+            segmenter.check_turn_endpoints(now=now)
+            should_drain = False
+            with self.live() as call:
+                if call is not None:
+                    call.enqueue(call.segmenter.tick(now=now))
+                    should_drain = True
+            if should_drain:
+                self.drain(store, max_clips=_MAX_TICK_CLIPS)
+
+    def flush(self, store: StoreFn) -> None:
+        with self._cond:
+            self._wait_closing()
+            if self._closed:
+                return
+            self.enqueue(self.segmenter.flush_all())
+        self.drain(store)
+        with self._cond:
+            self._wait_closing()
+
+    def close(
+        self,
+        store: StoreFn,
+        on_close: Callable[[], object],
+        *,
+        failed: bool,
+        detail: str,
+    ) -> bool:
+        with self._cond:
+            self._wait_closing()
+            if self._closed:
+                return False
+            self.enqueue(self.segmenter.flush_all())
+            self._closing = True
+        level = logging.WARNING if failed else logging.INFO
+        logger.log(level, "Meeting bot %s left (%s)", self.bot_id, detail)
+        try:
+            with self._store_lock:
+                self._drain_locked(store, allow_closing=True)
+                if failed:
+                    store(
+                        f"[meeting] Bot failed to join or left with error ({detail}).",
+                        ext_id=f"meeting-failed:{self.bot_id}",
+                    )
+                on_close()
+                with self._cond:
+                    self._closed = True
+            return True
+        finally:
+            with self._cond:
+                if not self._closed:
+                    self._closing = False
+                self._cond.notify_all()
+
+    def _wait_closing(self) -> None:
+        while self._closing and not self._closed:
+            self._cond.wait()
+
+    def _drain_locked(
+        self,
+        store: StoreFn,
+        *,
+        allow_closing: bool = False,
+        max_clips: int | None = None,
+    ) -> None:
+        budget: int | None = None
+        while True:
+            with self._cond:
+                if (
+                    self._closed
+                    or (self._closing and not allow_closing)
+                    or not self._pending_clips
+                ):
+                    return
+                if max_clips is not None:
+                    if budget is None:
+                        budget = min(max_clips, len(self._pending_clips))
+                    if budget <= 0:
+                        return
+                    budget -= 1
+                clip = self._pending_clips.popleft()
+            try:
+                ingest_clip(
+                    partial(
+                        store,
+                        ext_id=f"voice:{clip.utterance_id}:{clip.chunk_index}",
+                    ),
+                    clip,
+                )
+            except Exception as exc:
+                if not isinstance(exc, (ValueError, TypeError)):
+                    with self._cond:
+                        self._pending_clips.appendleft(clip)
+                raise
