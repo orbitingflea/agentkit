@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import ssl
+import sys
 import tempfile
 import threading
 import urllib.error
@@ -40,8 +41,9 @@ _TIMEOUT = 60.0
 _MAX_ALIAS_QUERY_BYTES = 4096
 _EARLY_CLOSE_ERRORS = (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError)
 _StatSig = tuple[int, int, int, int, int]
+_DirSig = tuple[_StatSig, tuple[tuple[str, _StatSig | None], ...]]
 _SslCacheKey = tuple[
-    str | None, str | None, _StatSig | None, str | None, _StatSig | None
+    str | None, str | None, _StatSig | None, str | None, _DirSig | None
 ]
 _DEFAULT_SSL_CONTEXT_FACTORY = ssl.create_default_context
 _SSL_CONTEXT_LOCK = threading.Lock()
@@ -58,16 +60,33 @@ def _stat_sig(path: str | None) -> _StatSig | None:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def _ssl_context_key() -> _SslCacheKey:
+def _dir_sig(path: str) -> _DirSig | None:
+    dir_stat = _stat_sig(path)
+    if dir_stat is None:
+        return None
+    try:
+        with os.scandir(path) as entries:
+            items = sorted((entry.name, _stat_sig(entry.path)) for entry in entries)
+    except (OSError, ValueError):
+        return None
+    return (dir_stat, tuple(items))
+
+
+def _ssl_context_key() -> _SslCacheKey | None:
     paths = ssl.get_default_verify_paths()
-    cafile = paths.cafile or paths.openssl_cafile
-    capath = paths.capath or paths.openssl_capath
+    if paths.openssl_capath_env in os.environ:
+        return None
+    capath_sig: _DirSig | None = None
+    if paths.capath is not None:
+        capath_sig = _dir_sig(paths.capath)
+        if capath_sig is None:
+            return None
     return (
-        os.environ.get("SSL_CERT_FILE"),
-        cafile,
-        _stat_sig(cafile),
-        capath,
-        _stat_sig(capath),
+        os.environ.get(paths.openssl_cafile_env),
+        paths.cafile,
+        _stat_sig(paths.cafile),
+        paths.capath,
+        capath_sig,
     )
 
 
@@ -83,10 +102,12 @@ def _default_ssl_context() -> ssl.SSLContext:
     global _SSL_CONTEXT_CACHE
     if ssl.create_default_context is not _DEFAULT_SSL_CONTEXT_FACTORY:
         return ssl.create_default_context()
-    if os.environ.get("SSLKEYLOGFILE") or os.environ.get("SSL_CERT_DIR"):
+    if sys.platform == "win32" or os.environ.get("SSLKEYLOGFILE"):
         return _new_https_ssl_context()
     with _SSL_CONTEXT_LOCK:
         key = _ssl_context_key()
+        if key is None:
+            return _new_https_ssl_context()
         if _SSL_CONTEXT_CACHE is not None and _SSL_CONTEXT_CACHE[0] == key:
             return _SSL_CONTEXT_CACHE[1]
         context = _new_https_ssl_context()

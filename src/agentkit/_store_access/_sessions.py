@@ -79,9 +79,6 @@ def iter_stored_aliases(
         active_client.request_json("GET", "/healthz")
 
 
-_iter_stored = iter_stored_aliases
-
-
 def _merge_native_lists(
     current: object, incoming: list[object]
 ) -> list[dict[str, str]]:
@@ -336,13 +333,10 @@ def read_stored_native_sessions(
     unresolved: list[tuple[str, str]] = []
     if not sessions:
         return located, missing, unresolved
-    client: StoreClient | None = None
-    if _iter_stored is iter_stored_aliases:
-        try:
-            client = StoreClient.from_config()
-        except (OSError, StoreError):
-            return located, missing, list(sessions)
-    store_verified = False
+    try:
+        client = StoreClient.from_config()
+    except (OSError, StoreError):
+        return located, missing, list(sessions)
     for mapped_provider, uid in sessions:
         try:
             found = read_stored_session(
@@ -351,16 +345,21 @@ def read_stored_native_sessions(
                 limit=limit,
                 provider=view_provider_name(mapped_provider),
                 client=client,
-                check_health=not store_verified,
+                check_health=False,
             )
         except SessionViewError:
             unresolved.append((mapped_provider, uid))
             continue
-        store_verified = True
         if found is None:
             missing.append((mapped_provider, uid))
         else:
             located.append((mapped_provider, uid, found))
+    if missing:
+        try:
+            client.request_json("GET", "/healthz")
+        except (OSError, StoreError):
+            unresolved.extend(missing)
+            missing.clear()
     return located, missing, unresolved
 
 
@@ -389,12 +388,9 @@ def read_stored_session(
 ) -> SessionView | None:
     """Return the view of the first matching alias that the store has, if any."""
     try:
-        stored = (
-            iter_stored_aliases(aliases, client=client, check_health=check_health)
-            if _iter_stored is iter_stored_aliases
-            else _iter_stored(aliases)
-        )
-        for alias, data, content_type in stored:
+        for alias, data, content_type in iter_stored_aliases(
+            aliases, client=client, check_health=check_health
+        ):
             media_type = content_type.split(";", 1)[0].strip().lower()
             is_t3_alias = alias.split(":", 1)[0] in _T3_SPACES
             if is_t3_alias:
@@ -438,7 +434,7 @@ def fetch_session_excerpt(ref: SourceRef) -> ResolvedSessionExcerpt:
     reason = "source_not_in_store"
     fallback: ResolvedSessionExcerpt | None = None
     try:
-        for alias, data, _ in _iter_stored(list_aliases(ref.session_id)):
+        for alias, data, _ in iter_stored_aliases(list_aliases(ref.session_id)):
             reason = "excerpt_not_in_store"
             excerpt = excerpt_exported_session(ref, data)
             if excerpt is None:
