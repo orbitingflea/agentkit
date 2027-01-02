@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TextIO
@@ -26,6 +27,7 @@ from agentkit.review._config import (
 )
 from agentkit.review._egress import unix_socket
 from agentkit.review._egress.git_push_args import (
+    _GLOBAL_OPTS_WITH_VALUE,
     ParsedPushCommand,
     classify_git_remote,
     parse_git_push_args,
@@ -42,7 +44,7 @@ from agentkit.review._egress.git_push_commits import (
     prepare_ref_update,
     read_published_commits,
 )
-from agentkit.review._git import discover_repo, git_program
+from agentkit.review._git import clean_env, discover_repo, git_program
 from agentkit.review._workflow.privacy import CHECK_ERRORS, execute_privacy_check
 from agentkit.review._workspace import PUSH_GATE_STAGE_PREFIX, open_stage
 from agentkit.review._workspace.inputs import repo_roots
@@ -93,17 +95,443 @@ def _sh_path(path: Path) -> str:
     return shlex.quote(path.as_posix())
 
 
-def _locate_repo(real_git: str, global_opts: Sequence[str], cwd: Path | None) -> Path:
+def _split_git_lines(data: bytes) -> list[bytes]:
+    """Split Git newline-delimited output without breaking on Unix carriage returns."""
+    lines = data.split(b"\n")
+    if lines and lines[-1] == b"":
+        lines.pop()
+    if sys.platform == "win32":
+        return [line[:-1] if line.endswith(b"\r") else line for line in lines]
+    return lines
+
+
+def _locate_repo_dirs(
+    real_git: str, global_opts: Sequence[str], cwd: Path | None
+) -> tuple[Path, Path, tuple[Path, ...]]:
     gdir = subprocess.run(
-        [real_git, *global_opts, "rev-parse", "--path-format=absolute", "--git-dir"],
+        [
+            real_git,
+            *global_opts,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ],
         cwd=None if cwd is None else str(cwd),
         capture_output=True,
         check=False,
     )
-    if gdir.returncode == 0 and (val := gdir.stdout.decode("utf-8", "replace").strip()):
-        return Path(os.path.realpath(val))
+    lines = [os.fsdecode(line) for line in _split_git_lines(gdir.stdout) if line]
+    if gdir.returncode == 0 and len(lines) >= 2:
+        raw_git, raw_common = Path(lines[0]), Path(lines[1])
+        return (
+            Path(os.path.realpath(raw_git)),
+            Path(os.path.realpath(raw_common)),
+            (raw_git, raw_common),
+        )
     detail = gdir.stderr.decode("utf-8", "replace").strip() or "not a git repository"
     raise InputError(f"cannot locate git repository: {detail}")
+
+
+def _locate_work_tree(
+    real_git: str, global_opts: Sequence[str], cwd: Path | None
+) -> Path | None:
+    proc = subprocess.run(
+        [
+            real_git,
+            *global_opts,
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+        ],
+        cwd=None if cwd is None else str(cwd),
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode == 0 and (lines := _split_git_lines(proc.stdout)) and lines[0]:
+        return Path(os.fsdecode(lines[0]))
+    return None
+
+
+def _global_opt_paths(
+    global_opts: Sequence[str], cwd: Path | None
+) -> tuple[list[Path], Path]:
+    """Return raw path arguments from cwd/global options and the final effective cwd."""
+    base = (
+        cwd
+        if cwd is not None and cwd.is_absolute()
+        else (Path.cwd() if cwd is None else Path.cwd() / cwd)
+    )
+    cur = base
+    paths: list[Path] = [base]
+    deferred: list[str] = []
+    i = 0
+    n = len(global_opts)
+    while i < n:
+        tok = global_opts[i]
+        if tok == "-C" and i + 1 < n:
+            val = global_opts[i + 1]
+            if val:
+                cur = cur / val
+                paths.append(cur)
+            i += 2
+            continue
+        if tok.startswith("-C") and len(tok) > 2:
+            val = tok[2:]
+            if val:
+                cur = cur / val
+                paths.append(cur)
+            i += 1
+            continue
+        if tok in ("--git-dir", "--work-tree") and i + 1 < n:
+            val = global_opts[i + 1]
+            if val:
+                deferred.append(val)
+            i += 2
+            continue
+        if tok in _GLOBAL_OPTS_WITH_VALUE:
+            i += 2
+            continue
+        if tok.startswith(("--git-dir=", "--work-tree=")):
+            val = tok.partition("=")[2]
+            if val:
+                deferred.append(val)
+            i += 1
+            continue
+        i += 1
+    for env_key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
+        if val := os.environ.get(env_key):
+            deferred.append(val)
+    for val in deferred:
+        paths.append(cur / val)
+    return paths, cur
+
+
+def _local_remote_path(remote_url: str) -> Path | None:
+    """Return the local filesystem path for a local Git remote URL, or None."""
+    if not remote_url:
+        return None
+    if remote_url.startswith("file://"):
+        rest = remote_url[7:]
+        if rest.startswith("/"):
+            raw_path = rest
+        else:
+            host, sep, tail = rest.partition("/")
+            if not sep:
+                return None
+            if sys.platform == "win32" and host and host.lower() != "localhost":
+                raw_path = f"//{host}/{tail}"
+            else:
+                raw_path = f"/{tail}"
+        if sys.platform == "win32":
+            decoded = urllib.parse.unquote(raw_path)
+            if (
+                len(decoded) >= 3
+                and decoded[0] == "/"
+                and decoded[1].isalpha()
+                and decoded[2] == ":"
+            ):
+                decoded = decoded[1:]
+        else:
+            decoded = os.fsdecode(
+                urllib.parse.unquote_to_bytes(
+                    raw_path.encode("utf-8", "surrogateescape")
+                )
+            )
+        return Path(decoded)
+    if os.path.splitdrive(remote_url)[0]:
+        return Path(remote_url)
+    colon = remote_url.find(":")
+    if colon != -1:
+        slash = remote_url.find("/")
+        if sys.platform == "win32":
+            bslash = remote_url.find("\\")
+            if bslash != -1 and (slash == -1 or bslash < slash):
+                slash = bslash
+        if slash == -1 or colon < slash:
+            return None
+    path = Path(remote_url)
+    if remote_url.startswith("~"):
+        with contextlib.suppress(RuntimeError):
+            path = path.expanduser()
+    return path
+
+
+def _push_remote_urls(
+    real_git: str,
+    global_opts: Sequence[str],
+    cwd: Path | None,
+    remote_name: str,
+    remote_url: str,
+) -> list[str]:
+    """Return remote_url plus configured push URLs for remote_name if it is a named remote."""
+    urls: list[str] = [remote_url]
+    if remote_name:
+        proc = subprocess.run(
+            [
+                real_git,
+                *global_opts,
+                "remote",
+                "get-url",
+                "--push",
+                "--all",
+                "--",
+                remote_name,
+            ],
+            cwd=None if cwd is None else str(cwd),
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            for raw_line in _split_git_lines(proc.stdout):
+                line = os.fsdecode(raw_line)
+                if line and line not in urls:
+                    urls.append(line)
+    return urls
+
+
+_GIT_C_ESCAPES: dict[int, int] = {
+    ord("a"): 0x07,
+    ord("b"): 0x08,
+    ord("t"): 0x09,
+    ord("n"): 0x0A,
+    ord("v"): 0x0B,
+    ord("f"): 0x0C,
+    ord("r"): 0x0D,
+    ord('"'): 0x22,
+    ord("\\"): 0x5C,
+}
+
+
+def _unquote_git_bytes(raw: bytes) -> bytes:
+    """Decode Git C-style quoted path bytes (including octal escapes)."""
+    if len(raw) < 2 or raw[0] != 0x22 or raw[-1] != 0x22:
+        return raw
+    body = raw[1:-1]
+    out = bytearray()
+    i = 0
+    n = len(body)
+    while i < n:
+        b = body[i]
+        if b != 0x5C or i + 1 >= n:
+            out.append(b)
+            i += 1
+            continue
+        nxt = body[i + 1]
+        if nxt in _GIT_C_ESCAPES:
+            out.append(_GIT_C_ESCAPES[nxt])
+            i += 2
+        elif 0x30 <= nxt <= 0x37:
+            end = min(i + 4, n)
+            j = i + 1
+            val = 0
+            while j < end and 0x30 <= body[j] <= 0x37:
+                val = (val << 3) | (body[j] - 0x30)
+                j += 1
+            out.append(val & 0xFF)
+            i = j
+        else:
+            out.append(nxt)
+            i += 2
+    return bytes(out)
+
+
+def _dir_and_symlinks(directory: Path) -> list[Path]:
+    """Return directory plus any direct symlink children so their targets stay protected."""
+    out = [directory]
+    with contextlib.suppress(OSError), os.scandir(directory) as it:
+        for entry in it:
+            with contextlib.suppress(OSError):
+                if entry.is_symlink():
+                    out.append(Path(entry.path))
+    return out
+
+
+def _object_dir_paths(obj_dir: Path) -> list[Path]:
+    """Return an object directory and symlinked entries in its root, pack, and info dirs."""
+    return [
+        *_dir_and_symlinks(obj_dir),
+        *_dir_and_symlinks(obj_dir / "pack"),
+        *_dir_and_symlinks(obj_dir / "info"),
+    ]
+
+
+def _repo_protected_paths(
+    real_git: str,
+    git_dir: Path,
+    common_dir: Path,
+    *,
+    cwd: Path | None,
+    effective_cwd: Path | None = None,
+    preserve_source_env: bool = False,
+) -> list[Path]:
+    """Return metadata, object storage, alternates, and worktrees for one Git repository."""
+    obj_dirs: list[Path] = [common_dir / "objects"]
+    extra_env: dict[str, str] = {}
+    if preserve_source_env:
+        if raw_common := os.environ.get("GIT_COMMON_DIR"):
+            extra_env["GIT_COMMON_DIR"] = raw_common
+        if raw_obj := os.environ.get("GIT_OBJECT_DIRECTORY"):
+            obj_dir = (
+                effective_cwd / raw_obj if effective_cwd is not None else Path(raw_obj)
+            )
+            obj_dirs.append(obj_dir)
+            extra_env["GIT_OBJECT_DIRECTORY"] = str(obj_dir)
+        if raw_alts := os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+            extra_env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = raw_alts
+
+    paths: list[Path] = [
+        *_dir_and_symlinks(git_dir),
+        *_dir_and_symlinks(common_dir),
+        *_dir_and_symlinks(common_dir / "refs"),
+    ]
+    for obj_dir in obj_dirs:
+        paths.extend(_object_dir_paths(obj_dir))
+
+    env = clean_env(extra_env or None, preserve_user_config=True)
+    run_cwd = None if cwd is None else str(cwd)
+    base_cmd = [real_git]
+    if effective_cwd is not None:
+        base_cmd.extend(("-C", str(effective_cwd)))
+    base_cmd.extend(
+        (
+            "--git-dir",
+            str(git_dir),
+            "-c",
+            "safe.bareRepository=all",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+        )
+    )
+    alt_envs: list[dict[str, str]] = []
+    if bool(extra_env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")) or (
+        (obj_dirs[-1] / "info" / "alternates").is_file()
+    ):
+        alt_envs.append(env)
+    if (
+        "GIT_OBJECT_DIRECTORY" in extra_env
+        and (common_dir / "objects" / "info" / "alternates").is_file()
+    ):
+        common_extra = (
+            {"GIT_COMMON_DIR": extra_env["GIT_COMMON_DIR"]}
+            if "GIT_COMMON_DIR" in extra_env
+            else None
+        )
+        alt_envs.append(clean_env(common_extra, preserve_user_config=True))
+    for alt_env in alt_envs:
+        count = subprocess.run(
+            [*base_cmd, "-c", "core.quotePath=false", "count-objects", "-v"],
+            cwd=run_cwd,
+            capture_output=True,
+            env=alt_env,
+            check=False,
+        )
+        if count.returncode == 0:
+            for raw_line in _split_git_lines(count.stdout):
+                if not raw_line.startswith(b"alternate: "):
+                    continue
+                raw = os.fsdecode(
+                    _unquote_git_bytes(raw_line.removeprefix(b"alternate: "))
+                )
+                if raw:
+                    paths.extend(_object_dir_paths(Path(raw)))
+    wt_list = subprocess.run(
+        [*base_cmd, "worktree", "list", "--porcelain", "-z"],
+        cwd=run_cwd,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    if wt_list.returncode == 0:
+        for entry in wt_list.stdout.split(b"\0"):
+            if entry.startswith(b"worktree "):
+                wt_raw = os.fsdecode(entry.removeprefix(b"worktree "))
+                if wt_raw:
+                    paths.append(Path(wt_raw))
+    top = subprocess.run(
+        [*base_cmd, "rev-parse", "--path-format=absolute", "--show-toplevel"],
+        cwd=run_cwd,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    if (
+        top.returncode == 0
+        and (top_lines := _split_git_lines(top.stdout))
+        and top_lines[0]
+    ):
+        paths.append(Path(os.fsdecode(top_lines[0])))
+    return paths
+
+
+def _destination_repo_paths(
+    real_git: str, probe: Path, *, cwd: Path | None
+) -> list[Path]:
+    """Return metadata, object storage, and worktrees of a local destination."""
+    args = (
+        [real_git, "--git-dir", str(probe)]
+        if probe.is_file()
+        else [real_git, "-C", str(probe)]
+    )
+    proc = subprocess.run(
+        [
+            *args,
+            "-c",
+            "safe.bareRepository=all",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ],
+        cwd=None if cwd is None else str(cwd),
+        capture_output=True,
+        env=clean_env(preserve_user_config=True),
+        check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    lines = [Path(os.fsdecode(line)) for line in _split_git_lines(proc.stdout) if line]
+    if len(lines) < 2:
+        return lines
+    return _repo_protected_paths(real_git, lines[0], lines[1], cwd=cwd)
+
+
+def _local_destination_paths(
+    real_git: str,
+    urls: Sequence[str],
+    base_dirs: Sequence[Path],
+    *,
+    cwd: Path | None,
+) -> list[Path]:
+    """Resolve existing local Git destination paths and their repo roots for stage protection."""
+    protected: list[Path] = []
+    seen_candidates: set[Path] = set()
+    for url in urls:
+        local = _local_remote_path(url)
+        if local is None:
+            continue
+        candidates = (
+            [local] if local.is_absolute() else [base / local for base in base_dirs]
+        )
+        for cand in candidates:
+            probes = [cand]
+            if cand.name not in ("", ".", ".."):
+                probes.append(cand.with_name(f"{cand.name}.git"))
+            for probe in probes:
+                if probe in seen_candidates:
+                    continue
+                seen_candidates.add(probe)
+                if not os.path.lexists(probe):
+                    continue
+                protected.append(probe)
+                protected.extend(_destination_repo_paths(real_git, probe, cwd=cwd))
+    return protected
 
 
 def _find_original_pre_push_hook(
@@ -147,7 +575,7 @@ def _read_bounded(conn: socket.socket, limit: int) -> bytes:
 
 def _serve_hook_socket(
     sock: socket.socket,
-    on_invocation: Callable[[str, bytes], bool],
+    on_invocation: Callable[[str, str, bytes], bool],
     err_out: TextIO,
 ) -> None:
     while True:
@@ -162,9 +590,9 @@ def _serve_hook_socket(
                 header, sep, body = raw.partition(b"\n")
                 if sep:
                     hdr_str = header.decode("utf-8", "surrogateescape")
-                    _, tab, remote_url = hdr_str.partition("\t")
+                    remote_name, tab, remote_url = hdr_str.partition("\t")
                     if tab:
-                        allow = on_invocation(remote_url, body)
+                        allow = on_invocation(remote_name, remote_url, body)
             except CHECK_ERRORS as exc:
                 print(f"error: git push blocked: {exc}", file=err_out)
             with contextlib.suppress(OSError):
@@ -173,6 +601,7 @@ def _serve_hook_socket(
 
 def _check_invocation(
     *,
+    remote_name: str = "",
     remote_url: str,
     stdin_bytes: bytes,
     host: HostConfig,
@@ -209,17 +638,41 @@ def _check_invocation(
         if not _ZERO_SHA_RE.fullmatch(u.local_sha) and u.local_sha != u.remote_sha
     ]
     if is_gated and active_updates:
-        repo_path = _locate_repo(real_git, parsed.global_opts, cwd)
+        repo_path, common_dir, raw_repo_dirs = _locate_repo_dirs(
+            real_git, parsed.global_opts, cwd
+        )
+        work_tree = _locate_work_tree(real_git, parsed.global_opts, cwd)
+        opt_paths, effective_cwd = _global_opt_paths(parsed.global_opts, cwd)
+        dest_base_dirs = list(
+            dict.fromkeys(
+                p for p in (work_tree, effective_cwd, repo_path) if p is not None
+            )
+        )
+        remote_urls = _push_remote_urls(
+            real_git, parsed.global_opts, cwd, remote_name, remote_url
+        )
         active_checks = [
             check for check in host.push_gate.checks if not check.should_skip(repo_slug)
         ]
         checks: list[BranchCheck] = []
+        source_repo = discover_repo(repo_path)
         protected_paths = [
             *host.stage_protected_paths(),
-            *repo_roots(discover_repo(repo_path)),
+            *repo_roots(source_repo),
+            *raw_repo_dirs,
+            *_repo_protected_paths(
+                real_git,
+                repo_path,
+                common_dir,
+                cwd=cwd,
+                effective_cwd=effective_cwd,
+                preserve_source_env=True,
+            ),
+            *opt_paths,
+            *_local_destination_paths(real_git, remote_urls, dest_base_dirs, cwd=cwd),
         ]
-        if cwd is not None:
-            protected_paths.append(cwd)
+        if work_tree is not None:
+            protected_paths.append(work_tree)
         host.limits.staging_dir.mkdir(parents=True, exist_ok=True)
         with open_stage(
             host.limits.staging_dir,
@@ -420,10 +873,13 @@ def run_git_push_gate(
         blocked_by_gate = False
         rebuttal = " ".join(os.environ.get(PUSH_REBUTTAL_ENV, "").split())
 
-        def _on_invocation(remote_url: str, stdin_bytes: bytes) -> bool:
+        def _on_invocation(
+            remote_name: str, remote_url: str, stdin_bytes: bytes
+        ) -> bool:
             nonlocal hook_calls, blocked_by_gate, rebuttal
             hook_calls += 1
             allow, used_rebuttal = _check_invocation(
+                remote_name=remote_name,
                 remote_url=remote_url,
                 stdin_bytes=stdin_bytes,
                 host=host,
