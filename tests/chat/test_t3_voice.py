@@ -655,7 +655,10 @@ def test_delivery_unknown_reports_confirmed_earlier_sentences(
             if sent_count > 1:
                 raise DeliveryUnknown(TimeoutError("uncertain second part"))
 
-        adapter.on_send = lambda _p, _k, text: chat_sender.send(text, send_part)
+        def on_send(_p: str, _k: str, text: str) -> None:
+            chat_sender.send(text, send_part)
+
+        adapter.on_send = on_send
         report = _say(fake, thread_id, "One.", "Two.", "Three.")
         assert "Do not send it again" in report.pop("error")
         assert report == {"outcome": "error", "spokenSentenceCount": 2}
