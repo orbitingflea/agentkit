@@ -140,11 +140,17 @@ def work(roots: list[Path], conf: Config) -> bool:
     from agentkit.helper._workers import take_worker
 
     groups: dict[Path, list[Path]] = {}
+    ok = True
     for root in roots:
-        groups.setdefault(Root(root).state_root, []).append(root)
+        try:
+            state_root = Root(root).state_root
+        except IndexError:
+            logging.getLogger(__name__).exception("worker failed for %s", root)
+            ok = False
+            continue
+        groups.setdefault(state_root, []).append(root)
     cap = max_concurrency(conf)
     until = time.monotonic() + WORKER_S
-    ok = True
     for state_root, group in groups.items():
         lease = take_worker(state_root, cap)
         if lease is None:
@@ -161,17 +167,37 @@ def work(roots: list[Path], conf: Config) -> bool:
     return ok
 
 
+def _root_arg_bytes(root: Path) -> int:
+    encoded = os.fsencode(root)
+    return len(encoded) + encoded.count(b"$") + 1
+
+
 def _cap_share(roots: list[Path]) -> list[Path]:
     kept: list[Path] = []
     used = 0
     for root in roots:
-        encoded = os.fsencode(root)
-        size = len(encoded) + encoded.count(b"$") + 1
+        size = _root_arg_bytes(root)
         if kept and used + size > _MAX_WORKER_ARG_BYTES:
             break
         kept.append(root)
         used += size
     return kept
+
+
+def _release_one_claim(
+    state_root: Path,
+    preferred: tuple[int, int],
+    pool: list[tuple[int, int]],
+) -> None:
+    from agentkit.helper._workers import release_claim
+
+    candidates = [preferred, *(c for c in pool if c != preferred)]
+    for candidate in candidates:
+        if candidate not in pool:
+            continue
+        if release_claim(state_root, *candidate):
+            pool.remove(candidate)
+            return
 
 
 def _spawn_workers(
@@ -182,7 +208,7 @@ def _spawn_workers(
     wait_s: float,
 ) -> list[Path]:
     """Split the ready roots between the free worker slots."""
-    from agentkit.helper._workers import claim_slots, release_claim
+    from agentkit.helper._workers import claim_slots
 
     if not ready:
         return []
@@ -197,9 +223,19 @@ def _spawn_workers(
         log.exception("worker slots unavailable in %s", state_root)
         return []
     workers = len(claimed)
+    ordered = ready
+    if any(
+        sum(_root_arg_bytes(root) for root in ready[i::workers]) > _MAX_WORKER_ARG_BYTES
+        for i in range(workers)
+    ):
+        import random
+
+        start = random.randrange(len(ready))
+        ordered = ready[start:] + ready[:start]
+    unreleased = list(claimed)
     started: set[Path] = set()
-    for i, (slot, mtime_ns) in enumerate(claimed):
-        share = _cap_share(ready[i::workers])
+    for i, claim in enumerate(claimed):
+        share = _cap_share(ordered[i::workers])
         ok = False
         try:
             ok = spawn(*share, extra_env=extra_env) is not False
@@ -208,7 +244,7 @@ def _spawn_workers(
         if ok:
             started.update(share)
         else:
-            release_claim(state_root, slot, mtime_ns)
+            _release_one_claim(state_root, claim, unreleased)
     return [root for root in ready if root in started]
 
 

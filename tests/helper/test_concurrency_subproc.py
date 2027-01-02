@@ -394,12 +394,20 @@ def test_take_worker_prefers_claimed_slot_when_earlier_slot_frees(tree: Any) -> 
     now = time.time()
     os.utime(workers_dir / "slot-0.lock", (now - 20.0, now - 20.0))
     os.utime(workers_dir / "slot-1.lock", (now, now))
-    newest = _workers.take_worker(state_root, 2)
+    oldest = _workers.take_worker(state_root, 2)
     try:
-        assert newest is not None and newest.slot == 1
+        assert oldest is not None and oldest.slot == 0
     finally:
-        if newest is not None:
-            newest.release()
+        if oldest is not None:
+            oldest.release()
+
+    huge_cap_state = tree.tmp / "huge-cap" / "agentkit-helper"
+    huge = _workers.take_worker(huge_cap_state, 10**9)
+    try:
+        assert huge is not None and huge.slot == 0
+    finally:
+        if huge is not None:
+            huge.release()
 
 
 def test_claim_workers_skips_corrupt_slot_and_rejects_symlink_dir(tree: Any) -> None:
@@ -463,6 +471,29 @@ def test_spawn_fallback_tries_next_root_log_and_releases_claim_on_total_failure(
     assert _workers.claim_workers(solo_state, 1, 1) == 1
     assert secret.read_text(encoding="utf-8") == "keep"
 
+    race_state = tree.tmp / "race-state" / "agentkit-helper"
+    r1 = _queue_one(race_state, "race-1")
+    r2 = _queue_one(race_state, "race-2")
+    held_leases: list[_slots.SlotLease] = []
+
+    def spawn_race(*roots: Path, **_kw: Any) -> bool:
+        if len(held_leases) == 0:
+            lease = _slots.try_acquire_slot(race_state / "workers", 2, order=[1])
+            assert lease is not None
+            lease.clear_mtime()
+            held_leases.append(lease)
+            return True
+        return False
+
+    monkeypatch.setattr(_cli, "spawn", spawn_race)
+    try:
+        assert _cli.sweep(race_state, cap=2) == [r1]
+        assert _workers.claim_workers(race_state, 2, 1) == 1
+    finally:
+        for lease in held_leases:
+            lease.release()
+    assert r2.is_dir()
+
 
 def test_sweep_caps_worker_command_line_size(
     tree: Any, monkeypatch: pytest.MonkeyPatch
@@ -475,12 +506,21 @@ def test_sweep_caps_worker_command_line_size(
     shares: list[tuple[Path, ...]] = []
     monkeypatch.setattr(_cli, "spawn", lambda *r, **_kw: (shares.append(r), True)[1])
 
-    started = _cli.sweep(state_root, cap=2)
-    assert len(shares) == 2
-    assert all(len(share) == 2 for share in shares)
-    assert len(started) == 4
-    assert set(started) == {root for share in shares for root in share}
-    assert started == [root for root in roots if root in set(started)]
+    seen_across_sweeps: set[Path] = set()
+    for _ in range(30):
+        shares.clear()
+        for slot in (state_root / "workers").glob("slot-*.lock"):
+            os.utime(slot, (0, 0))
+        started = _cli.sweep(state_root, cap=2)
+        assert len(shares) == 2
+        assert all(len(share) == 2 for share in shares)
+        assert len(started) == 4
+        assert set(started) == {root for share in shares for root in share}
+        assert started == [root for root in roots if root in set(started)]
+        seen_across_sweeps.update(started)
+        if seen_across_sweeps == set(roots):
+            break
+    assert seen_across_sweeps == set(roots)
 
     monkeypatch.setattr(_cli, "_MAX_WORKER_ARG_BYTES", 1)
     shares.clear()
@@ -510,6 +550,6 @@ def test_work_acquires_slot_per_state_directory(
         held_b.release()
 
     ran.clear()
-    assert _cli.work([root_b], {"max_concurrency": 1}) is True
+    assert _cli.work([root_b, Path("/")], {"max_concurrency": 1}) is False
     assert ran == [root_b]
     assert _cli.work([], {"max_concurrency": 1}) is True

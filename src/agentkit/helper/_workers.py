@@ -7,6 +7,7 @@ import fcntl
 import os
 import stat
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from agentkit._slots import SlotLease, ensure_slots_dir, open_private_file
@@ -19,26 +20,43 @@ def _is_claimed(st: os.stat_result) -> bool:
     return 0 <= time.time() - st.st_mtime < CLAIM_S
 
 
-def _slot_order(slots: Path, cap: int) -> list[int]:
+def _parse_slot_index(name: str, cap: int) -> int | None:
+    if not (name.startswith("slot-") and name.endswith(".lock")):
+        return None
+    raw = name[5:-5]
+    if not raw.isascii() or not raw.isdigit():
+        return None
+    slot = int(raw)
+    if raw != str(slot) or not 0 <= slot < cap:
+        return None
+    return slot
+
+
+def _slot_order(slots: Path, cap: int) -> Iterator[int]:
+    claimed: list[tuple[int, int]] = []
     try:
-        if not stat.S_ISDIR(os.lstat(slots).st_mode):
-            return list(range(cap))
+        if stat.S_ISDIR(os.lstat(slots).st_mode):
+            with os.scandir(slots) as entries:
+                for entry in entries:
+                    slot = _parse_slot_index(entry.name, cap)
+                    if slot is None:
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(st.st_mode) and _is_claimed(st):
+                        claimed.append((st.st_mtime_ns, slot))
     except OSError:
-        return list(range(cap))
-    claimed: list[tuple[float, int]] = []
-    unclaimed: list[int] = []
-    for slot in range(cap):
-        try:
-            st = os.lstat(slots / f"slot-{slot}.lock")
-        except OSError:
-            unclaimed.append(slot)
-            continue
-        if stat.S_ISREG(st.st_mode) and _is_claimed(st):
-            claimed.append((-st.st_mtime, slot))
-        else:
-            unclaimed.append(slot)
+        pass
     claimed.sort()
-    return [slot for _, slot in claimed] + unclaimed
+    seen: set[int] = set()
+    for _, slot in claimed:
+        seen.add(slot)
+        yield slot
+    for slot in range(cap):
+        if slot not in seen:
+            yield slot
 
 
 def take_worker(state_root: Path, cap: int) -> SlotLease | None:
@@ -120,22 +138,24 @@ def claim_workers(state_root: Path, cap: int, wanted: int) -> int:
     return len(claim_slots(state_root, cap, wanted))
 
 
-def release_claim(state_root: Path, slot: int, claimed_mtime_ns: int) -> None:
+def release_claim(state_root: Path, slot: int, claimed_mtime_ns: int) -> bool:
     """Clear a slot claim if this claim is still active and unlocked."""
     if slot < 0 or claimed_mtime_ns <= 0:
-        return
+        return False
     slots = state_root / "workers"
     try:
         if not stat.S_ISDIR(os.lstat(slots).st_mode):
-            return
+            return False
         fd = open_private_file(slots / f"slot-{slot}.lock")
     except OSError:
-        return
+        return False
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if os.fstat(fd).st_mtime_ns == claimed_mtime_ns:
             os.utime(fd, (0, 0))
+            return True
     except OSError:
         pass
     finally:
         os.close(fd)
+    return False
