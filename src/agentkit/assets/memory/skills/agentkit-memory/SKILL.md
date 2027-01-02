@@ -20,15 +20,15 @@ Each item under `<pool>/v3/items/<id>.md` carries:
 - `sources`: anchored pointers to verbatim primary sources (transcripts, repository files, URLs, or issues).
 - `body`: one atomic fact (`1..800` chars).
 
-Items are filed into `1..2` topic channels under `<pool>/v3/channels/*.md` (including always-scanned `global`), while unfiled items surface immediately in the derived L0 buffer. Catalog lines appear as:
+Items are filed into `1..2` topic channels under `<pool>/v3/channels/*.md` (including always-scanned `global`), while unfiled items surface immediately in the derived L0 buffer. `agentkit memory list` prints one line per item:
 
 `- <id> [<as_of>]: <keywords> | <summary>` (or `[new <as_of>]` for buffered items).
 
-Unresolved conflicts deliver as paired groups with dates and source pointers. Verify both sides via `agentkit memory source show` before acting on a conflicted rule.
+Delivered items show their full body, so they need no `read`. Unresolved conflicts deliver as paired groups with dates, bodies and source pointers. Verify both sides via `agentkit memory source show` before acting on a conflicted rule.
 
 ## Commands
 
-Read an injected item using the `<session_id>` from the `[agentkit-memory]` header:
+Read another item using the `<session_id>` from the `[agentkit-memory]` header:
 
 ```bash
 agentkit memory read <id> --session <session_id>

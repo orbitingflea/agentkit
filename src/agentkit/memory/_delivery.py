@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Any
 
 from agentkit.memory import ValidationError
@@ -20,7 +19,7 @@ from agentkit.memory._selector_snapshot import (
     _record_node_ids,
     build_conflict_groups,
     format_conflict_group,
-    format_item_line,
+    format_note,
 )
 
 DEFAULT_RESURFACE_AFTER_ROUNDS: int = 12
@@ -268,7 +267,6 @@ def plan_delivery(
     read_map: Mapping[str, Mapping[str, Any]],
     seen_conflicts: Mapping[str, Mapping[str, Any]],
     min_grade: int = MIN_DELIVERY_GRADE,
-    host_config: Path | None = None,
 ) -> DeliveryPlan:
     """Plan the conflict-safe delivery of the picks from `min_grade` up, best first."""
     next_round = session_round + 1
@@ -314,16 +312,14 @@ def plan_delivery(
             _RankedUnit(
                 canonical_id=snap_item.id,
                 grade=grade,
-                rendered=format_item_line(snap_item),
+                rendered=format_note(snap_item),
                 item=snap_item,
             )
         )
     units.sort(key=lambda u: -u.grade)
 
-    first_header = delivery_header(
-        session_id, is_first=(not injected), host_config=host_config
-    )
-    cont_header = delivery_header(session_id, is_first=False, host_config=host_config)
+    first_header = delivery_header(session_id, is_first=not injected)
+    cont_header = delivery_header(session_id, is_first=False)
     chunks = _chunk_units(
         units,
         first_header=first_header,

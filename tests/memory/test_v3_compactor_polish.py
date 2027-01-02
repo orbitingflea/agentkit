@@ -196,6 +196,15 @@ def test_zero_read_signals_gated_on_telemetry_span_and_item_age(
     assert id_old_read not in zero_lines[0]
     assert id_young_unread not in zero_lines[0]
 
+    # 4. A delivery shows the body, so a delivered item is not unread.
+    (state / "selector.jsonl").write_text(
+        json.dumps({"ts": _iso_days_ago(now, 1), "newly_injected": [id_old_unread]})
+        + "\n",
+        encoding="utf-8",
+    )
+    delivered = compute_channel_signals(state, snap.routing, now=now)["global"]
+    assert delivered.zero_read_ids == ()
+
 
 def test_cross_pool_orphaned_synced_partner_closeout_and_redirect_strictness(
     tmp_path: Path,

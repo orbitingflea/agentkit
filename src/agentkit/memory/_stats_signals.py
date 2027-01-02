@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -63,9 +63,12 @@ class ChannelSignal:
 
 
 def _iter_jsonl_since(
-    path: Path, cutoff: float
+    path: Path,
+    cutoff: float,
+    *,
+    raw_filter: Callable[[bytes], bool] | None = None,
 ) -> Iterator[tuple[float, dict[str, Any]]]:
-    for row in iter_jsonl(path, reverse=True):
+    for row in iter_jsonl(path, reverse=True, raw_filter=raw_filter):
         ts = parse_iso_epoch(row.get("ts"))
         if ts is None:
             continue
@@ -231,7 +234,7 @@ def compute_channel_signals(
         ),
         None,
     )
-    read_counts: Counter[str] = Counter()
+    used: set[str] = set()
     miss_by_item: Counter[str] = Counter()
     session_reads: list[tuple[str, str, float]] = []
     if target_members is None or target_members:
@@ -241,7 +244,7 @@ def compute_channel_signals(
                 target_members is not None and iid not in target_members
             ):
                 continue
-            read_counts[iid] += 1
+            used.add(iid)
             sid = row.get("session")
             if isinstance(sid, str) and sid:
                 session_reads.append((sid, iid, ts))
@@ -272,8 +275,17 @@ def compute_channel_signals(
                     and (target_members is None or i in target_members)
                 )
 
+    # A delivery shows the full body, so it counts as a read.
+    if zero_read_ready:
+        for _ts, row in _iter_jsonl_since(
+            state_dir / _SELECTOR_LOG_FILENAME,
+            cutoff,
+            raw_filter=_may_have_newly_injected,
+        ):
+            used.update(row.get("newly_injected") or ())
+
     def _is_aged_zero_read(item_id: str) -> bool:
-        if not zero_read_ready or read_counts.get(item_id, 0) != 0:
+        if not zero_read_ready or item_id in used:
             return False
         created = (item_created_epochs or {}).get(item_id) or item_id_created_epoch(
             item_id

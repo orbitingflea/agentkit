@@ -388,7 +388,6 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
             batch_token=batch_token,
             min_grade=_options_from_ctx(ctx).get("min_grade", MIN_DELIVERY_GRADE),
             common_log=common_log,
-            host_config=_host_config_from_ctx(ctx),
             target=target_from_ctx(events, cursor),
         )
     except (AgentKitMemoryError, OSError) as exc:

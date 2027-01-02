@@ -146,7 +146,7 @@ def test_agentkit_lifecycle_freshness_replay_and_stop(
     assert call("PromptSubmit", prompt="Again") is None
 
     compact = _context(call("PostCompact"))
-    assert f"- {S1} [new 2026-12-13]: test | Synced retries v2." in compact
+    assert f"- {S1} [2026-12-13]: Synced retries v2.. Use jittered backoff." in compact
     assert L1 not in compact
 
     assert _stop(env.paths, session, agent=agent, cwd=str(env.ws)) is None
@@ -259,19 +259,6 @@ def test_hook_notices_include_custom_host_config(env: _Env, tmp_path: Path) -> N
         f"agentkit memory read <id> --session {session} --host '{custom_host}'" in fresh
     )
 
-    replayed = _context(
-        handle_agentkit_hook_payload(
-            {"event": "PostCompact", "session_id": session},
-            env.paths,
-            host_config=custom_host,
-            spawn_on_stop=False,
-        )
-    )
-    assert (
-        f"agentkit memory read <id> --session {session} --host '{custom_host}'"
-        in replayed
-    )
-
 
 def test_a_card_that_cannot_be_checked_is_logged(env: _Env) -> None:
     read_item(env.synced, env.local, S1, session="s1", state_dir=env.state)
@@ -372,4 +359,4 @@ def test_cli_hook_agentkit_stdio_reads_host_toml(
         "session_id": "cli-s1",
     }
     reply = json.loads(run(json.dumps(event), "--no-spawn"))
-    assert f"- {S1} [new 2026-12-13]: test | Default host config." in reply["context"]
+    assert f"- {S1} [2026-12-13]: Default host config.. Works." in reply["context"]

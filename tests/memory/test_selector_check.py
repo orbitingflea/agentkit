@@ -110,11 +110,14 @@ def test_only_notes_from_the_minimum_grade_up_are_delivered(
     cfg, synced, _, state = write_paths_config(tmp_path)
     ids = [synced_id(n) for n in range(1, 4)]
     for item_id in ids:
-        write_item(synced, item_id)
+        write_item(synced, item_id, summary="Rule", body=f"Body of {item_id}.")
     ctx = _ctx(tmp_path, cfg, prompt="Fix it", **min_grade)
     grades = dict(zip(ids, (4, 3, 2), strict=True))
-    for post in handle_checked(ctx, _scan(ctx, ids), grades):
-        post.on_delivered()
+    (post,) = handle_checked(ctx, _scan(ctx, ids), grades)
+    for item_id in ids:
+        shown = f"]: Rule. Body of {item_id}." in post.text
+        assert shown == (item_id in ids[:expected])
+    post.on_delivered()
     delivered = load_session_context(SESSION, state_dir=state).injected
     assert sorted(delivered) == ids[:expected]
 

@@ -290,7 +290,6 @@ def test_t3_cli_nudge_extract_and_selector_thread_id_delivery(
         batch_token="a1b2c3d4",
         min_grade=4,
         common_log=make_common_log("s-sel", {}, cwd="", repo="", wave=0),
-        host_config=None,
         target=t3_target,
     )
     assert load_session_context("s-sel", state_dir=state_dir).target == t3_target

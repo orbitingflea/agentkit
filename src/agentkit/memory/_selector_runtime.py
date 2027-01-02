@@ -362,7 +362,6 @@ def plan_batch(
     batch_token: str,
     min_grade: int,
     common_log: Mapping[str, Any],
-    host_config: Path | None,
     target: SessionTarget | None,
 ) -> SessionDelivery:
     """Save and return the posts of one completed selector run, after earlier unsent posts."""
@@ -383,7 +382,6 @@ def plan_batch(
             read_map=s_state.read,
             seen_conflicts=s_state.seen_conflicts,
             min_grade=min_grade,
-            host_config=host_config,
         )
         delivery = SessionDelivery(
             batch=batch_token,

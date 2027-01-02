@@ -4,14 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
 from agentkit.agent._limits import estimate_text_tokens as _est_tokens
 from agentkit.memory._routing import MergedChannel
 from agentkit.memory._selector_parse import MAX_MATCHED_CHANNELS
-from agentkit.memory._session_state import format_read_cmd
 
 _DEFAULT_MAX_INPUT_TOKENS = 75_000
 _MAX_PROMPTS_CHARS = 4000
@@ -285,11 +283,8 @@ def collect_prompts(events: Sequence[Mapping[str, Any]]) -> str:
     return separator.join(event_prompts(events))[-_MAX_PROMPTS_CHARS:]
 
 
-def delivery_header(
-    session: str, *, is_first: bool, host_config: Path | None = None
-) -> str:
+def delivery_header(session: str, *, is_first: bool) -> str:
     """Format the top header line of a selector inbox delivery."""
-    read_cmd = format_read_cmd(session, host_config=host_config)
     if is_first:
-        return render("memory/selector#session", session=session, command=read_cmd)
-    return render("memory/selector#additional", command=read_cmd)
+        return render("memory/selector#session", session=session)
+    return render("memory/selector#additional")

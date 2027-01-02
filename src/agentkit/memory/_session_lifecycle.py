@@ -163,7 +163,6 @@ def replay_session(
     session: str,
     state_dir: Path,
     target: SessionTarget | None = None,
-    host_config: Path | None = None,
 ) -> ReplayPlan:
     """Replay the cards that the session read since the last replay, and update its state.
 
@@ -228,7 +227,6 @@ def replay_session(
             session_id=session,
             read_map=state.read,
             unsent=unsent_grades,
-            host_config=host_config,
         )
         state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
         if plan.overflow:
