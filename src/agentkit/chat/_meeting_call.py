@@ -206,11 +206,11 @@ class MeetingCall:
                     with self._cond:
                         if len(self._pending_clips) < _MAX_PENDING_CLIPS:
                             self._pending_clips.appendleft((clip, failures + 1))
-                else:
-                    logger.warning(
-                        "Dropped audio clip for meeting %s after %d failed attempts",
-                        self.bot_id,
-                        failures + 1,
-                    )
-                raise
+                    raise
+                logger.warning(
+                    "Dropped audio clip for meeting %s after %d failed attempts",
+                    self.bot_id,
+                    failures + 1,
+                    exc_info=True,
+                )
             drained += 1

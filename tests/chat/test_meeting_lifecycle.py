@@ -294,8 +294,6 @@ def test_rejected_attachment_and_wake_error_do_not_starve_or_lose_clips(
         monkeypatch.setattr(router, "ingest_message", fail_bad_speaker)
         for offset in (20.0, 30.0):
             adapter.tick(now=time.monotonic() + offset)
-        with pytest.raises(UnicodeEncodeError):
-            adapter.handle_webhook(ended("bot_2"))
         adapter.handle_webhook(ended("bot_2"))
         bot2 = core.find_thread_by_key("meeting", "bot_2")
         assert bot2 is not None and bot2.status == "done"
