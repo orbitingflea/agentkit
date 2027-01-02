@@ -80,6 +80,7 @@ class MeetingReceiverServer:
         self._zoom_oauth = zoom_oauth
         self._tick_interval = tick_interval
         self._stop = threading.Event()
+        self._close_lock = threading.Lock()
         self._active_cond = threading.Condition()
         self._active_callbacks = 0
         with contextlib.ExitStack() as stack:
@@ -135,7 +136,8 @@ class MeetingReceiverServer:
     def close(self) -> None:
         """Stop all listeners and wait for worker threads to exit."""
         self._set_stop()
-        self._running.close()
+        with self._close_lock:
+            self._running.close()
 
     def _wait_active_callbacks(self) -> None:
         with self._active_cond:

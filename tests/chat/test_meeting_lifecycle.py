@@ -239,7 +239,7 @@ def test_close_retry_succeeds_after_store_or_close_error(
         assert adapter.join_meeting(URL, session_id=sid)["bot_id"] == "bot_2"
 
 
-def test_permanent_clip_error_does_not_starve_and_wake_retry_deduplicates(
+def test_failing_clip_does_not_starve_other_meetings_and_wake_retry_deduplicates(
     tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(subprocess, "run", fake_ffmpeg_m4a)
@@ -251,18 +251,17 @@ def test_permanent_clip_error_does_not_starve_and_wake_retry_deduplicates(
         adapter.join_meeting(URL)
         adapter.join_meeting(URL)
         adapter.handle_audio_frame(speech("p_alice", "bot_1"))
-        adapter.handle_audio_frame(speech("p_carol", "bot_1"))
         adapter.handle_audio_frame(speech("p_bob", "bot_2"))
 
         real_ingest = router.ingest_message
         real_wake = router.wake
         wake_calls = 0
 
-        def ingest_with_bad_alice(
+        def ingest_with_corrupt_bot1(
             project: str, key: str, text: str, *args: Any, **kwargs: Any
         ) -> Any:
-            if key == "bot_1" and "p_alice" in text:
-                raise ValueError("attachment too large")
+            if key == "bot_1":
+                raise ValueError("corrupt message log")
             return real_ingest(project, key, text, *args, **kwargs)
 
         def flaky_wake(*args: Any, **kwargs: Any) -> None:
@@ -272,17 +271,124 @@ def test_permanent_clip_error_does_not_starve_and_wake_retry_deduplicates(
                 raise OSError("temporary wake failure")
             real_wake(*args, **kwargs)
 
-        monkeypatch.setattr(router, "ingest_message", ingest_with_bad_alice)
-        adapter.handle_webhook(ended("bot_1"))
+        monkeypatch.setattr(router, "ingest_message", ingest_with_corrupt_bot1)
         monkeypatch.setattr(router, "wake", flaky_wake)
         adapter.tick(now=time.monotonic() + 10.0)
         adapter.tick(now=time.monotonic() + 20.0)
 
-        bot1 = core.find_thread_by_key("meeting", "bot_1")
-        assert bot1 is not None and bot1.status == "done"
-        assert sum("p_carol" in text for text in texts(core, "bot_1")) == 1
         assert wake_calls == 2
         assert sum("[voice]" in text for text in texts(core, "bot_2")) == 1
+        with pytest.raises(ValueError, match="corrupt message log"):
+            adapter.handle_webhook(ended("bot_1"))
+        bot1 = core.find_thread_by_key("meeting", "bot_1")
+        assert bot1 is not None and bot1.status == "open"
+
+
+def test_close_error_after_store_marks_done_prevents_reopening(
+    tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(subprocess, "run", fake_ffmpeg_m4a)
+    with meeting(tmp_path / "data", attendee, AudioRuntime()) as (
+        adapter,
+        core,
+        _router,
+    ):
+        adapter.join_meeting(URL)
+        adapter.handle_audio_frame(speech("p_alice", "bot_1"))
+        real_on_close = core.on_close
+
+        def fail_after_save(project: str, key: str) -> bool:
+            real_on_close(project, key)
+            raise OSError("directory sync failed")
+
+        monkeypatch.setattr(core, "on_close", fail_after_save)
+        with pytest.raises(OSError, match="directory sync failed"):
+            adapter.handle_webhook(ended("bot_1"))
+
+        adapter.handle_webhook(
+            {
+                "trigger": "chat_messages.update",
+                "bot_id": "bot_1",
+                "data": {"id": "c1", "sender_name": "Alice", "text": "late msg"},
+            }
+        )
+        bot1 = core.find_thread_by_key("meeting", "bot_1")
+        assert bot1 is not None and bot1.status == "done"
+        assert not any("late msg" in text for text in texts(core, "bot_1"))
+
+
+def test_flush_all_flushes_other_meetings_and_propagates_failure(
+    tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(subprocess, "run", fake_ffmpeg_m4a)
+    with meeting(tmp_path / "data", attendee, AudioRuntime()) as (
+        adapter,
+        core,
+        router,
+    ):
+        adapter.join_meeting(URL)
+        adapter.join_meeting(URL)
+        adapter.handle_audio_frame(speech("p_alice", "bot_1"))
+        adapter.handle_audio_frame(speech("p_bob", "bot_2"))
+        real_ingest = router.ingest_message
+
+        def fail_bot1(project: str, key: str, *args: Any, **kwargs: Any) -> Any:
+            if key == "bot_1":
+                raise OSError("disk full")
+            return real_ingest(project, key, *args, **kwargs)
+
+        monkeypatch.setattr(router, "ingest_message", fail_bot1)
+        with pytest.raises(OSError, match="disk full"):
+            adapter.flush_all()
+
+        assert sum("[voice]" in text for text in texts(core, "bot_2")) == 1
+
+
+def test_flush_drains_clip_requeued_after_concurrent_close_failure(
+    tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(subprocess, "run", fake_ffmpeg_m4a)
+    close_started, allow_close_fail = threading.Event(), threading.Event()
+    with meeting(tmp_path / "data", attendee, AudioRuntime()) as (
+        adapter,
+        core,
+        router,
+    ):
+        adapter.join_meeting(URL)
+        adapter.handle_audio_frame(speech("p_alice", "bot_1"))
+        real_ingest = router.ingest_message
+        fail_once = True
+
+        def fail_in_close(*args: Any, **kwargs: Any) -> Any:
+            nonlocal fail_once
+            if fail_once:
+                fail_once = False
+                close_started.set()
+                assert allow_close_fail.wait(5)
+                raise OSError("transient close error")
+            return real_ingest(*args, **kwargs)
+
+        monkeypatch.setattr(router, "ingest_message", fail_in_close)
+        close_errors: list[Exception] = []
+
+        def run_close() -> None:
+            try:
+                adapter.handle_webhook(ended("bot_1"))
+            except OSError as exc:
+                close_errors.append(exc)
+
+        closer = threading.Thread(target=run_close, daemon=True)
+        closer.start()
+        assert close_started.wait(2)
+        flusher = threading.Thread(target=adapter.flush_all, daemon=True)
+        flusher.start()
+        time.sleep(0.05)
+        allow_close_fail.set()
+        closer.join(5)
+        flusher.join(5)
+
+        assert len(close_errors) == 1
+        assert sum("[voice]" in text for text in texts(core, "bot_1")) == 1
 
 
 def test_receiver_close_waits_for_active_webhook(sock_dir: Path) -> None:

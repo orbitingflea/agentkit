@@ -287,23 +287,31 @@ class MeetingAdapter:
                 saved = isinstance(metadata, Mapping) and metadata.get("bot_name")
                 self._store_chat(meeting, data, str(saved or self._bot_name))
 
+    def _is_closed_in_store(self, router: Router, bot_id: str) -> bool:
+        thread = router.core.find_thread_by_key(self._project, bot_id)
+        return thread is None or thread.status != "open"
+
     def _handle_terminal_state(self, bot_id: object, data: Mapping[str, Any]) -> None:
         meeting = self._find(bot_id) if isinstance(bot_id, str) and bot_id else None
         if meeting is None:
             return
+        router = self._bound_router()
         state, event = data.get("new_state"), data.get("event_type")
         reasons = (state, event, data.get("event_sub_type"))
         detail = "/".join(part for part in reasons if isinstance(part, str) and part)
         failed = state == "fatal_error" or event == "could_not_join_meeting"
-        closed = meeting.close(
-            partial(self._store, meeting.bot_id),
-            partial(self._bound_router().core.on_close, self._project, meeting.bot_id),
-            failed=failed,
-            detail=detail,
-        )
-        if closed:
-            with self._lock:
-                self._meetings.pop(meeting.bot_id, None)
+        try:
+            meeting.close(
+                partial(self._store, meeting.bot_id),
+                partial(router.core.on_close, self._project, meeting.bot_id),
+                is_closed=partial(self._is_closed_in_store, router, meeting.bot_id),
+                failed=failed,
+                detail=detail,
+            )
+        finally:
+            if meeting.is_closed:
+                with self._lock:
+                    self._meetings.pop(meeting.bot_id, None)
 
     def handle_audio_frame(self, payload: Mapping[str, Any]) -> None:
         """Ingest one Attendee WebSocket audio frame and queue finalized clips."""
@@ -346,13 +354,18 @@ class MeetingAdapter:
         """Flush buffered audio across all active meetings on shutdown."""
         with self._lock:
             meetings = list(self._meetings.values())
+        first_error: Exception | None = None
         for meeting in meetings:
             try:
                 meeting.flush(partial(self._store, meeting.bot_id))
-            except Exception:
+            except Exception as exc:
                 logger.warning(
                     "Meeting audio flush failed for %s", meeting.bot_id, exc_info=True
                 )
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
 
     def handle_control_command(
         self, session_id: str, cmd: str, args: dict[str, Any]

@@ -43,6 +43,10 @@ class MeetingCall:
     def is_open(self) -> bool:
         return not self._closing and not self._closed
 
+    @property
+    def is_closed(self) -> bool:
+        return self._closed
+
     @contextmanager
     def live(self) -> Generator[MeetingCall | None]:
         with self._cond:
@@ -95,22 +99,27 @@ class MeetingCall:
                 self.drain(store, max_clips=remaining, blocking=False)
 
     def flush(self, store: StoreFn) -> None:
-        with self._cond:
-            self._wait_closing()
-            if self._closed:
-                return
-            self.enqueue(self.segmenter.flush_all())
-        try:
-            self.drain(store)
-        finally:
+        while True:
             with self._cond:
                 self._wait_closing()
+                if self._closed:
+                    return
+                self.enqueue(self.segmenter.flush_all())
+                if not self._pending_clips:
+                    return
+            try:
+                self.drain(store)
+            except BaseException:
+                with self._cond:
+                    self._wait_closing()
+                raise
 
     def close(
         self,
         store: StoreFn,
         on_close: Callable[[], object],
         *,
+        is_closed: Callable[[], bool],
         failed: bool,
         detail: str,
     ) -> bool:
@@ -122,6 +131,7 @@ class MeetingCall:
             self._closing = True
         level = logging.WARNING if failed else logging.INFO
         logger.log(level, "Meeting bot %s left (%s)", self.bot_id, detail)
+        close_attempted = False
         try:
             with self._store_lock:
                 self._drain_locked(store, allow_closing=True)
@@ -130,11 +140,23 @@ class MeetingCall:
                         f"[meeting] Bot failed to join or left with error ({detail}).",
                         ext_id=f"meeting-failed:{self.bot_id}",
                     )
+                close_attempted = True
                 on_close()
                 with self._cond:
                     self._closed = True
             return True
         finally:
+            if close_attempted and not self._closed:
+                try:
+                    if is_closed():
+                        with self._cond:
+                            self._closed = True
+                except Exception:
+                    logger.warning(
+                        "Could not verify closed state for meeting %s",
+                        self.bot_id,
+                        exc_info=True,
+                    )
             with self._cond:
                 if not self._closed:
                     self._closing = False
@@ -175,12 +197,6 @@ class MeetingCall:
                         ext_id=f"voice:{clip.utterance_id}:{clip.chunk_index}",
                     ),
                     clip,
-                )
-            except (ValueError, TypeError):
-                logger.warning(
-                    "Dropped unrecoverable audio clip for meeting %s",
-                    self.bot_id,
-                    exc_info=True,
                 )
             except Exception:
                 with self._cond:
