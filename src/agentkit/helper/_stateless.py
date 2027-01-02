@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from agentkit.helper import (
@@ -206,8 +207,36 @@ def _run_batch_requests(
     req_fn: Callable[[Ctx], Sequence[Any]],
 ) -> bool:
     name, row, plugin, _ = item
+    try:
+        named_launches = parse_request_launches(b.helper.get("request_launches"))
+    except (TypeError, ValueError) as exc:
+        return b.retain(f"invalid request_launches config: {exc}", clear_crashes=False)
+    tools, _ = b.tools_and_preamble([item])
+    request_limits = MappingProxyType(
+        {
+            launch_name: _agent.resolve_max_input_tokens(launch_dist, b.helper)
+            for launch_name, launch_dist in named_launches.items()
+        }
+    )
+    request_overheads = MappingProxyType(
+        {
+            "": _agent.resolve_prompt_overhead_tokens(b.dist, b.helper, tools),
+            **{
+                launch_name: _agent.resolve_prompt_overhead_tokens(
+                    launch_dist, b.helper, tools
+                )
+                for launch_name, launch_dist in named_launches.items()
+            },
+        }
+    )
     ctx = _reply.make_ctx(
-        b.events, cur, row, b.max_input_tokens, b.delivered_receipts(name)
+        b.events,
+        cur,
+        row,
+        b.max_input_tokens,
+        b.delivered_receipts(name),
+        request_max_input_tokens=request_limits,
+        request_overhead_tokens=request_overheads,
     )
     posts: tuple[Any, ...] | None = None
     reqs: tuple[BatchRequest, ...] = ()
@@ -233,11 +262,6 @@ def _run_batch_requests(
         b.handled_plugins.append(name)
         return b.finish_idle(talk=None)
 
-    try:
-        named_launches = parse_request_launches(b.helper.get("request_launches"))
-    except (TypeError, ValueError) as exc:
-        return b.retain(f"invalid request_launches config: {exc}", clear_crashes=False)
-    tools, _ = b.tools_and_preamble([item])
     max_rounds = _config.positive_int(
         b.helper, "max_rounds", _config.DEFAULT_MAX_ROUNDS
     )

@@ -196,6 +196,7 @@ def build_wave0_specs(
     turn_context: str,
     *,
     max_input_tokens: int | None,
+    overhead_tokens: int | None = None,
 ) -> list[PageSpec]:
     routing = snapshot.routing
     matched_chs = [
@@ -209,7 +210,11 @@ def build_wave0_specs(
         if (it := snapshot.items.get(bid)) is not None
     ]
     specs = paginate_root_requests(
-        matched_chs, buf_items, turn_context, max_input_tokens=max_input_tokens
+        matched_chs,
+        buf_items,
+        turn_context,
+        max_input_tokens=max_input_tokens,
+        overhead_tokens=overhead_tokens,
     )
     always_chs = sorted(
         (ch for ch in routing.channels.values() if ch.scan == "always"),
@@ -225,6 +230,7 @@ def build_wave0_specs(
                 turn_context,
                 key_prefix=prefix,
                 max_input_tokens=max_input_tokens,
+                overhead_tokens=overhead_tokens,
             )
         )
     return specs
@@ -236,6 +242,7 @@ def build_wave1_specs(
     turn_context: str,
     *,
     max_input_tokens: int | None,
+    overhead_tokens: int | None = None,
 ) -> list[PageSpec]:
     specs: list[PageSpec] = []
     for slug in slugs:
@@ -250,6 +257,7 @@ def build_wave1_specs(
                 turn_context,
                 key_prefix=f"channel:{slug}",
                 max_input_tokens=max_input_tokens,
+                overhead_tokens=overhead_tokens,
             )
         )
     return specs
@@ -328,6 +336,19 @@ def parse_wave_batch(
 
         page_ids = page_item_ids.get(batch_key, frozenset())
         valid_ids = [item_id for item_id in named if item_id in page_ids]
+        if scores is not None and (missing := sorted(page_ids - set(valid_ids))):
+            all_permanent = False
+            msg = f"check reply omitted {len(missing)} item(s): {', '.join(missing)}"
+            error_rows.append(
+                {
+                    **base_row,
+                    "status": "error",
+                    "error_kind": "incomplete_check",
+                    "error_message": msg[:_MAX_ERROR_CHARS],
+                }
+            )
+            failed_keys.append(batch_key)
+            continue
         ok_row = {
             **base_row,
             "status": "ok",

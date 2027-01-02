@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
+from agentkit.agent._limits import CLI_OVERHEAD_TOKENS
 from agentkit.agent._limits import estimate_text_tokens as _est_tokens
 from agentkit.memory._routing import MergedChannel
 from agentkit.memory._selector_parse import MAX_MATCHED_CHANNELS
 from agentkit.memory._session_state import format_read_cmd
 
 _DEFAULT_MAX_INPUT_TOKENS = 75_000
+_DEFAULT_OVERHEAD_RESERVE = CLI_OVERHEAD_TOKENS + 2
 _MAX_PROMPTS_CHARS = 4000
 
 _ROOT_SYSTEM_HEADER = render("memory/selector#root", limit=MAX_MATCHED_CHANNELS)
@@ -29,10 +31,16 @@ class PageSpec:
     item_ids: frozenset[str] = frozenset()
 
 
-def available_input_tokens(max_input_tokens: int | None) -> int:
-    """Compute available prompt input token budget after response/framing reserve."""
+def available_input_tokens(
+    max_input_tokens: int | None,
+    *,
+    overhead_tokens: int | None = None,
+) -> int:
+    """Compute available prompt input token budget after launcher/framing overhead."""
     total = max_input_tokens or _DEFAULT_MAX_INPUT_TOKENS
-    return total - min(2048, total // 5)
+    if overhead_tokens is not None:
+        return max(0, total - overhead_tokens)
+    return total - min(_DEFAULT_OVERHEAD_RESERVE, total // 5)
 
 
 BULLET = render("memory/selector#bullet", text="")
@@ -138,11 +146,12 @@ def paginate_root_requests(
     turn_context: str,
     *,
     max_input_tokens: int | None = None,
+    overhead_tokens: int | None = None,
 ) -> list[PageSpec]:
     """Build token-budget-paginated Wave 0 `root` `PageSpec` requests."""
     if not matched_channels and not buffer_items:
         return []
-    budget = available_input_tokens(max_input_tokens)
+    budget = available_input_tokens(max_input_tokens, overhead_tokens=overhead_tokens)
     reply_format = render("memory/selector#router_reply")
     buf_hdr = "\n\n" + render("memory/selector#buffer") + "\n"
     none_tok = _est_tokens("\n(none on this page)")
@@ -240,11 +249,12 @@ def paginate_channel_requests(
     *,
     key_prefix: str,
     max_input_tokens: int | None = None,
+    overhead_tokens: int | None = None,
 ) -> list[PageSpec]:
     """Build token-budget-paginated `PageSpec` requests for one channel."""
     if not channel_items:
         return []
-    budget = available_input_tokens(max_input_tokens)
+    budget = available_input_tokens(max_input_tokens, overhead_tokens=overhead_tokens)
     header = render("memory/selector#channel", slug=slug)
     reply_format = render("memory/selector#reply")
     static_tok = _est_tokens(header) + _est_tokens(_scan_prompt("\n", reply_format)) + 4

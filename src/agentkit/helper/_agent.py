@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,35 @@ def resolve_max_input_tokens(
     if vals:
         return min(vals)
     return None if explicit_disabled else helper_max_input_tokens(helper_cfg)
+
+
+def resolve_prompt_overhead_tokens(
+    dist: LaunchDistribution,
+    helper_cfg: Config,
+    tools: Sequence[str] = (),
+) -> int:
+    """Return the worst-case launcher overhead tokens for any positive-weight option."""
+    from agentkit.agent import _limits as aa_limits
+
+    cli_overhead = getattr(aa_limits, "CLI_OVERHEAD_TOKENS", 4_000)
+    sys_overhead = getattr(aa_limits, "CUSTOM_SYSTEM_PROMPT_OVERHEAD_TOKENS", 1_000)
+    readonly_overhead = getattr(aa_limits, "ALLOWLIST_READONLY_OVERHEAD_TOKENS", 4_000)
+    mcp_overhead = getattr(aa_limits, "ALLOWLIST_MCP_TOOL_OVERHEAD_TOKENS", 500)
+    extra = (
+        readonly_overhead if allow_read_files(helper_cfg) else 0
+    ) + mcp_overhead * len(tools)
+    overheads: list[int] = []
+    for opt in dist:
+        if opt.weight <= 0.0:
+            continue
+        runner = opt.config.get("runner")
+        if runner in ("codex", "agy"):
+            overheads.append(cli_overhead + 2 + extra)
+        elif isinstance(runner, str):
+            overheads.append(sys_overhead + extra)
+        else:
+            overheads.append(0)
+    return max(overheads, default=0)
 
 
 def open_session(

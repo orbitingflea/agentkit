@@ -4,7 +4,8 @@ import importlib
 import json
 import logging
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
+from types import MappingProxyType
 from typing import Any
 
 from agentkit._markdown import render
@@ -82,6 +83,9 @@ def make_ctx(
     row: Config,
     max_input_tokens: int | None,
     delivered_receipts: tuple[str, ...],
+    *,
+    request_max_input_tokens: Mapping[str, int | None] = MappingProxyType({}),
+    request_overhead_tokens: Mapping[str, int] = MappingProxyType({}),
 ) -> Ctx:
     return Ctx(
         events,
@@ -89,6 +93,8 @@ def make_ctx(
         row.get("options", {}),
         max_input_tokens=max_input_tokens,
         delivered_receipts=delivered_receipts,
+        request_max_input_tokens=request_max_input_tokens,
+        request_overhead_tokens=request_overhead_tokens,
     )
 
 

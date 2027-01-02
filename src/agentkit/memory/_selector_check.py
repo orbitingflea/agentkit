@@ -62,6 +62,7 @@ def build_check_specs(
     session: str,
     rules: str,
     max_input_tokens: int | None = None,
+    overhead_tokens: int | None = None,
 ) -> list[PageSpec]:
     """Build the paginated check requests for the candidates that the session does not have yet."""
     state = state_with_unsent(state_dir, session_id)
@@ -81,7 +82,7 @@ def build_check_specs(
     if rules:
         system_prompt += render("memory/selector#rules", text=rules)
     remaining = (
-        available_input_tokens(max_input_tokens)
+        available_input_tokens(max_input_tokens, overhead_tokens=overhead_tokens)
         - estimate_text_tokens(system_prompt)
         - estimate_text_tokens(
             render("memory/selector#session_so_far", text=session, notes="")

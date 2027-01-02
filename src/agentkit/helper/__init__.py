@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict
 
 if TYPE_CHECKING:
@@ -76,6 +77,8 @@ class Ctx(NamedTuple):
     max_input_tokens: int | None = None
     delivered_receipts: tuple[str, ...] = ()
     final_round: bool = False
+    request_max_input_tokens: Mapping[str, int | None] = MappingProxyType({})
+    request_overhead_tokens: Mapping[str, int] = MappingProxyType({})
 
 
 class Post(NamedTuple):
