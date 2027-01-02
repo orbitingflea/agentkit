@@ -454,7 +454,6 @@ def test_spawn_fallback_tries_next_root_log_and_releases_claim_on_total_failure(
     assert (r_good / "worker.log").is_file()
     assert secret.read_text(encoding="utf-8") == "keep"
 
-    # Now only a root with a broken worker.log is queued: sweep must report failure and release the claim.
     popens.clear()
     solo_state = tree.tmp / "solo-state" / "agentkit-helper"
     r_only_bad = _queue_one(solo_state, "only-bad")
@@ -483,7 +482,6 @@ def test_sweep_caps_worker_command_line_size(
     assert set(started) == {root for share in shares for root in share}
     assert started == [root for root in roots if root in set(started)]
 
-    # Even a single root larger than the cap is still attempted.
     monkeypatch.setattr(_cli, "_MAX_WORKER_ARG_BYTES", 1)
     shares.clear()
     single_state = tree.tmp / "single-cap" / "agentkit-helper"

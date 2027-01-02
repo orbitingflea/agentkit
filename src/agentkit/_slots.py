@@ -10,6 +10,7 @@ import random
 import stat
 import tempfile
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,6 +36,11 @@ class SlotLease:
                 fcntl.flock(fd, fcntl.LOCK_UN)
             finally:
                 os.close(fd)
+
+    def clear_mtime(self) -> None:
+        """Reset the locked slot file's modification time to the epoch."""
+        if self._fd is not None:
+            os.utime(self._fd, (0, 0))
 
 
 def open_private_file(path: Path) -> int:
@@ -117,10 +123,8 @@ def last_line_end(fd: int) -> int:
     return 0
 
 
-def try_acquire_slot(slots_dir: Path, cap: int) -> SlotLease | None:
-    """Lock one free slot file. None means all slots are busy; no usable slot raises."""
-    if cap <= 0:
-        return SlotLease(slot=-1, cap=0, wait_ms=0)
+def ensure_slots_dir(slots_dir: Path) -> None:
+    """Create `slots_dir` (0700) if missing and verify it is a real directory."""
     with contextlib.suppress(FileExistsError):
         slots_dir.mkdir(mode=0o700, parents=True)
     if not stat.S_ISDIR(os.lstat(slots_dir).st_mode):
@@ -128,9 +132,18 @@ def try_acquire_slot(slots_dir: Path, cap: int) -> SlotLease | None:
             errno.ENOTDIR, "slots path is a symlink or not a directory", str(slots_dir)
         )
     os.chmod(slots_dir, 0o700)
+
+
+def try_acquire_slot(
+    slots_dir: Path, cap: int, *, order: Iterable[int] | None = None
+) -> SlotLease | None:
+    """Lock one free slot file. None means all slots are busy; no usable slot raises."""
+    if cap <= 0:
+        return SlotLease(slot=-1, cap=0, wait_ms=0)
+    ensure_slots_dir(slots_dir)
     is_busy = False
     last_err: OSError | None = None
-    for slot in range(cap):
+    for slot in range(cap) if order is None else order:
         try:
             fd = open_private_file(slots_dir / f"slot-{slot}.lock")
         except OSError as exc:
