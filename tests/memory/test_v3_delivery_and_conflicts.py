@@ -21,11 +21,17 @@ from agentkit.memory import (
     plan_delivery,
 )
 from agentkit.memory._conflicts import partner_snapshot_from_item
+from agentkit.memory._ids import item_sort_key
+from agentkit.memory._selector_snapshot import (
+    build_conflict_groups,
+    format_conflict_group,
+)
 from agentkit.memory._store import load_item
 from tests.memory._support import local_id, synced_id, write_channel
 
 SRC_A = "session:s-a@a1b2c3d4#L1-L5#sha:0123456789ab"
 SRC_B = "session:s-b@b2c3d4e5#L10-L15#sha:abcdef012345"
+SRC_C = "session:s-c@c3d4e5f6#L20-L25#sha:112233445566"
 TS = "2026-12-13T20:15:00Z"
 
 
@@ -363,3 +369,151 @@ def test_12_round_resurfacing_and_read_suppression(
         seen_conflicts={},
     )
     assert [m.id for m in p12.chunks[0].delivered_items] == [s1]
+
+
+def test_single_redirected_conflict_record_splits_across_posts(
+    tmp_path: Path,
+) -> None:
+    synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
+    l1, s_old = local_id(1), synced_id(1)
+    targets = [synced_id(n) for n in range(2, 87)]
+    p_old, rev_old = _write_item(
+        synced, s_old, summary="Original broad synced rule", sources=(SRC_A,)
+    )
+    _, rev_l = _write_item(local, l1, summary="Local override rule", sources=(SRC_B,))
+    snap_old = partner_snapshot_from_item(load_item(p_old, pool=Pool.SYNCED))
+    (local / "v3" / "conflicts.json").write_text(
+        format_conflicts_json(
+            [
+                ConflictRecord(
+                    id_a=l1,
+                    id_b=s_old,
+                    rev_a=rev_l,
+                    rev_b=rev_old,
+                    noted_at=TS,
+                    partner_snapshot=snap_old,
+                )
+            ]
+        ),
+        encoding="utf-8",
+    )
+    p_old.unlink()
+    for tid in targets:
+        _write_item(
+            synced,
+            tid,
+            summary=f"Split synced rule {tid}",
+            body=f"Detailed body for {tid}: " + ("x" * 740),
+            sources=(SRC_A,),
+        )
+    (synced / "v3" / "redirects.tsv").write_text(
+        format_redirects(
+            [RedirectEntry(old_id=s_old, new_ids=tuple(targets), date="2026-12-13")]
+        ),
+        encoding="utf-8",
+    )
+
+    snap = load_selector_snapshot(
+        StoreLayout(synced=synced, local=local), state_dir=state
+    )
+    full_group = build_conflict_groups(snap.routing, snap.items)[l1]
+    unsplit = format_conflict_group(full_group, snap.items)
+    assert len(unsplit.encode("utf-16-le")) // 2 > 8500
+    assert len(unsplit.encode("utf-8")) > 65_536
+
+    plan = plan_delivery(
+        [CandidatePick(id=l1, grade=8)],
+        snap,
+        session_id="sess-redir-split",
+        session_round=0,
+        injected={},
+        read_map={},
+        seen_conflicts={},
+    )
+    assert len(plan.chunks) >= 2
+    live_ids = [l1, *targets]
+    for chunk in plan.chunks:
+        assert len(chunk.text.encode("utf-16-le")) // 2 <= 8500
+        assert len(chunk.text.encode("utf-8")) <= 60_000
+        assert "[CONFLICT" in chunk.text
+        assert l1 in chunk.text and s_old in chunk.text
+        assert "redirected ->" in chunk.text
+        assert sorted((i for i in live_ids if i in chunk.text), key=item_sort_key) == [
+            m.id for m in chunk.delivered_items
+        ]
+    delivered = {m.id for chunk in plan.chunks for m in chunk.delivered_items}
+    assert delivered == set(live_ids)
+    assert [len(c.delivered_conflicts) for c in plan.chunks] == [
+        *([0] * (len(plan.chunks) - 1)),
+        1,
+    ]
+    cg_key, cg_hash = next(iter(plan.chunks[-1].delivered_conflicts.items()))
+    suppressed = plan_delivery(
+        [CandidatePick(id=l1, grade=8)],
+        snap,
+        session_id="sess-redir-split",
+        session_round=1,
+        injected={
+            m.id: {"round": 1, "line_hash": m.line_hash}
+            for c in plan.chunks
+            for m in c.delivered_items
+        },
+        read_map={},
+        seen_conflicts={cg_key: {"state_hash": cg_hash, "round": 1}},
+    )
+    assert suppressed.chunks == ()
+
+
+def test_partner_changed_conflict_includes_current_live_sources(
+    tmp_path: Path,
+) -> None:
+    synced, local, state = tmp_path / "synced", tmp_path / "local", tmp_path / "state"
+    s1, l1 = synced_id(1), local_id(1)
+    p_s1, rev_s = _write_item(
+        synced, s1, summary="Original synced claim", body="Old body.", sources=(SRC_A,)
+    )
+    _, rev_l = _write_item(local, l1, summary="Local claim", sources=(SRC_B,))
+    snap_s = partner_snapshot_from_item(load_item(p_s1, pool=Pool.SYNCED))
+    (local / "v3" / "conflicts.json").write_text(
+        format_conflicts_json(
+            [
+                ConflictRecord(
+                    id_a=l1,
+                    id_b=s1,
+                    rev_a=rev_l,
+                    rev_b=rev_s,
+                    noted_at=TS,
+                    partner_snapshot=snap_s,
+                )
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    _write_item(
+        synced,
+        s1,
+        summary="Updated synced claim",
+        body="Updated body.",
+        sources=(SRC_C,),
+    )
+    snap = load_selector_snapshot(
+        StoreLayout(synced=synced, local=local), state_dir=state
+    )
+    plan = plan_delivery(
+        [CandidatePick(id=l1, grade=8)],
+        snap,
+        session_id="sess-partner-sources",
+        session_round=0,
+        injected={},
+        read_map={},
+        seen_conflicts={},
+    )
+    text = plan.chunks[0].text
+    assert SRC_A in text
+    assert SRC_B in text
+    assert SRC_C in text
+    current_lines = [line for line in text.splitlines() if "(current live " in line]
+    assert len(current_lines) == 1
+    assert "Updated body." in current_lines[0]
+    assert SRC_C in current_lines[0]
