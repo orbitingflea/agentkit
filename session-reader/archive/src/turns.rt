@@ -1,7 +1,7 @@
 use crate::message::Messages;
 use crate::rows::{payload, table};
 use events::text::filled;
-use events::{Event, Kind, arguments, is_dialogue_tool, unwrap};
+use events::{Event, Kind, arguments, is_dialogue_tool, is_proxy, unwrap};
 use json::{Value, object};
 
 fn inputs(kind: &str) -> Option<&'static [&'static str]> {
@@ -54,12 +54,19 @@ fn call(kind: &str, row: &Value, record: &Value) -> Option<Event> {
 }
 
 /// A call below another turn is of a different agent, but the user hears the speech of every agent.
-fn is_finished_here(row: &Value, record: &Value) -> bool {
+fn is_finished_here(kind: &str, row: &Value, record: &Value) -> bool {
     let is_absent = |value: Option<&Value>| matches!(value, None | Some(Value::Null));
     let status = row.get("status");
-    let name = record.get("toolName").and_then(Value::as_text);
-    (is_absent(record.get("parentItemId")) || name.is_some_and(is_dialogue_tool))
-        && (is_absent(status) || status.and_then(Value::as_text) == Some("completed"))
+    if !(is_absent(status) || status.and_then(Value::as_text) == Some("completed")) {
+        return false;
+    }
+    if is_absent(record.get("parentItemId")) {
+        return true;
+    }
+    filled(record.get("toolName")).is_some_and(|raw| {
+        is_dialogue_tool(&raw)
+            || (is_proxy(&raw) && is_dialogue_tool(&unwrap(&raw, given(kind, record).flatten()).name))
+    })
 }
 
 /// Returns the author of a turn that is a message.
@@ -108,7 +115,7 @@ pub fn decode(
         let kind = row.get("type")?.as_text()?;
         let items = if let Some(role) = role(kind) {
             messages.turn(role, row, &record)?
-        } else if !is_for_messages || !is_call(kind) || is_finished_here(row, &record) {
+        } else if !is_for_messages || !is_call(kind) || is_finished_here(kind, row, &record) {
             vec![event(row, &record, is_for_messages)?]
         } else {
             Vec::new()
@@ -123,4 +130,81 @@ pub fn decode(
         }
     }
     Some((out, count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_proxied_child_dialogue_calls_in_messages_view() {
+        let speech_payload = json::write(&object(vec![
+            ("type", json::text("dynamic_tool")),
+            ("toolName", json::text("mcp__t3-code__tool_call")),
+            ("parentItemId", json::text("parent-1")),
+            (
+                "input",
+                object(vec![
+                    ("name", json::text("voice_speak")),
+                    ("arguments", object(vec![("text", json::text("Spoken."))])),
+                ]),
+            ),
+            (
+                "output",
+                object(vec![(
+                    "spokenMessage",
+                    object(vec![
+                        ("status", json::text("completed")),
+                        ("text", json::text("Spoken.")),
+                        ("heardCount", Value::Number("1".to_string())),
+                        ("cutoffCharIndex", Value::Number("7".to_string())),
+                    ]),
+                )]),
+            ),
+        ]));
+        let send_payload = json::write(&object(vec![
+            ("type", json::text("dynamic_tool")),
+            ("toolName", json::text("mcp__t3-code__tool_call")),
+            ("parentItemId", json::text("parent-1")),
+            (
+                "input",
+                object(vec![
+                    ("name", json::text("send_to_user")),
+                    ("arguments", object(vec![("message", json::text("Sent."))])),
+                ]),
+            ),
+            ("output", object(vec![("sentMessage", json::text("Sent."))])),
+        ]));
+        let other_payload = json::write(&object(vec![
+            ("type", json::text("dynamic_tool")),
+            ("toolName", json::text("mcp__t3-code__tool_call")),
+            ("parentItemId", json::text("parent-1")),
+            ("input", object(vec![("name", json::text("t3_thread_read"))])),
+            ("output", json::text("{}")),
+        ]));
+        let row = |id: &str, payload_json: String| {
+            object(vec![
+                ("turn_item_id", json::text(id)),
+                ("type", json::text("dynamic_tool")),
+                ("status", json::text("completed")),
+                ("payload_json", json::text(&payload_json)),
+            ])
+        };
+        let tables = object(vec![
+            ("orchestration_v2_projection_messages", Value::List(Vec::new())),
+            (
+                "orchestration_v2_projection_turn_items",
+                Value::List(vec![
+                    row("t1", speech_payload),
+                    row("t2", send_payload),
+                    row("t3", other_payload),
+                ]),
+            ),
+        ]);
+        let mut messages = Messages::open(&tables).unwrap();
+        let (events, _) = decode(&tables, &mut messages, true, None).unwrap();
+        let names: Vec<Option<&str>> =
+            events.iter().map(|ev| ev.tool_name.as_deref()).collect();
+        assert_eq!(names, vec![Some("voice_speak"), Some("send_to_user")]);
+    }
 }
