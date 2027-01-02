@@ -4,7 +4,7 @@ use crate::request::Request;
 use crate::t3::{self, Pages};
 use crate::transcript::trace;
 use crate::window::Window;
-use events::{Event, item};
+use events::{Event, is_dialogue_tool, item};
 use json::{Value, object, text};
 use std::collections::VecDeque;
 use views::{View, project, work};
@@ -13,8 +13,12 @@ fn parse(item: &Value) -> Result<Event, Fault> {
     item::decode(item).map_err(Fault::View)
 }
 
-fn is_child(item: &Value) -> bool {
-    item.get("parentItemId").and_then(Value::as_text).is_some_and(|parent| !parent.is_empty())
+fn is_hidden_child(item: &Value) -> bool {
+    let has_parent = item.get("parentItemId").and_then(Value::as_text).is_some_and(|p| !p.is_empty());
+    if !has_parent {
+        return false;
+    }
+    !item.get("toolName").and_then(Value::as_text).is_some_and(is_dialogue_tool)
 }
 
 fn metadata(page: &Value) -> Result<Value, Fault> {
@@ -36,7 +40,7 @@ fn show<'a>(
 ) -> Result<Vec<Event>, Fault> {
     let mut events = Vec::new();
     for item in items {
-        if view != View::Messages || !is_child(item) {
+        if view != View::Messages || !is_hidden_child(item) {
             events.push(parse(item)?);
         }
     }

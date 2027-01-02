@@ -1,7 +1,7 @@
 use crate::message::Messages;
 use crate::rows::{payload, table};
 use events::text::filled;
-use events::{Event, Kind, arguments, is_speech, unwrap};
+use events::{Event, Kind, arguments, is_dialogue_tool, unwrap};
 use json::{Value, object};
 
 fn inputs(kind: &str) -> Option<&'static [&'static str]> {
@@ -58,7 +58,7 @@ fn is_finished_here(row: &Value, record: &Value) -> bool {
     let is_absent = |value: Option<&Value>| matches!(value, None | Some(Value::Null));
     let status = row.get("status");
     let name = record.get("toolName").and_then(Value::as_text);
-    (is_absent(record.get("parentItemId")) || name.is_some_and(is_speech))
+    (is_absent(record.get("parentItemId")) || name.is_some_and(is_dialogue_tool))
         && (is_absent(status) || status.and_then(Value::as_text) == Some("completed"))
 }
 
