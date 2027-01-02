@@ -454,6 +454,7 @@ elif mode == "no_init_success":
         "result": "no tools used",
         "session_id": "s-no-init",
     }}), flush=True)
+    time.sleep(30)
 """,
     )
     allow = AllowlistTools(

@@ -170,8 +170,10 @@ def claude_mcp_init_watcher(
 ) -> Callable[[bytes], Literal["continue", "done", "abort"]]:
     """Return a stdout-line watcher that aborts Claude on failed or missing MCP init."""
     required = tuple(dict.fromkeys(required_mcp_servers))
+    saw_init = False
 
     def _watch(raw_line: bytes) -> Literal["continue", "done", "abort"]:
+        nonlocal saw_init
         try:
             line = raw_line.decode("utf-8").strip(" \t\r\n")
         except UnicodeDecodeError:
@@ -183,8 +185,17 @@ def claude_mcp_init_watcher(
             return "continue"
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
+            saw_init = True
             return "abort" if _claude_failed_mcp_servers(event, required) else "done"
         if kind == "result":
+            if (
+                not saw_init
+                and required
+                and event.get("is_error") is False
+                and event.get("subtype") == "success"
+                and not event.get("errors")
+            ):
+                return "abort"
             return "done"
         return "continue"
 
@@ -201,6 +212,7 @@ def _parse_claude(
     init_sid: str | None = None
     bad_init_sid = False
     saw_init = False
+    saw_bad_json = False
     failed_mcp: list[str] = []
     result_event: Mapping[str, Any] | None = None
     for raw_line in _split_ascii_lines(text):
@@ -209,24 +221,8 @@ def _parse_claude(
             continue
         event = _json_object(line)
         if event is None:
-            if failed_mcp:
-                detail = (
-                    f"claude MCP servers failed to connect: {', '.join(failed_mcp)}"
-                )
-                return ParsedOutput(
-                    None,
-                    "setup_failed",
-                    detail,
-                    session_id=init_sid,
-                    invalid_session_id=bad_init_sid,
-                )
-            return ParsedOutput(
-                None,
-                "invalid_output",
-                "claude: bad JSON",
-                session_id=init_sid,
-                invalid_session_id=bad_init_sid,
-            )
+            saw_bad_json = True
+            continue
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
             saw_init = True
@@ -238,16 +234,16 @@ def _parse_claude(
             )
         elif kind == "result":
             result_event = event
-    if result_event is None:
-        if failed_mcp:
-            detail = f"claude MCP servers failed to connect: {', '.join(failed_mcp)}"
-            return ParsedOutput(
-                None,
-                "setup_failed",
-                detail,
-                session_id=init_sid,
-                invalid_session_id=bad_init_sid,
-            )
+    if failed_mcp and (saw_bad_json or result_event is None):
+        detail = f"claude MCP servers failed to connect: {', '.join(failed_mcp)}"
+        return ParsedOutput(
+            None,
+            "setup_failed",
+            detail,
+            session_id=init_sid,
+            invalid_session_id=bad_init_sid,
+        )
+    if saw_bad_json or result_event is None:
         return ParsedOutput(
             None,
             "invalid_output",

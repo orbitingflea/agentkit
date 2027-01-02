@@ -107,7 +107,7 @@ def _toml_str(value: str) -> str:
 
 
 def _id_key(msg_id: Any) -> tuple[str, Any] | None:
-    if isinstance(msg_id, bool) or not isinstance(msg_id, (str, int, float)):
+    if isinstance(msg_id, bool) or not isinstance(msg_id, (str, int)):
         return None
     return (type(msg_id).__name__, msg_id)
 
@@ -227,6 +227,11 @@ class _StdioSession:
             return f"write to MCP server {self.name} failed: {exc}"
         return None
 
+    @property
+    def crashed_after_start(self) -> bool:
+        with self._pending_lock:
+            return self._closed and self._start_error is None
+
     def _reply_server_request(self, msg_id: Any, method: Any) -> None:
         if method == "ping":
             reply: dict[str, Any] = {"jsonrpc": "2.0", "id": msg_id, "result": {}}
@@ -236,7 +241,12 @@ class _StdioSession:
                 "id": msg_id,
                 "error": {"code": -32601, "message": "Method not found"},
             }
-        self._write_message(reply)
+        threading.Thread(
+            target=self._write_message,
+            args=(reply,),
+            name=f"mcp-reply-{self.name}",
+            daemon=True,
+        ).start()
 
     def _fail_pending(self) -> None:
         with self._pending_lock:
@@ -350,15 +360,29 @@ class _StdioMcpServer:
         self._command = tuple(command)
         self._env = dict(env)
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
         self._shutdown = False
+        self._closing: set[_StdioSession] = set()
         self._session: _StdioSession | None = _StdioSession(
             self.name, self._command, self._env
         )
 
+    def _close_tracked(self, session: _StdioSession) -> None:
+        try:
+            session.close()
+        finally:
+            with self._lock:
+                self._closing.discard(session)
+                self._cond.notify_all()
+
     def acquire_session(
-        self, requested_session_id: str | None = None
+        self,
+        requested_session_id: str | None = None,
+        *,
+        restart_crashed: bool = False,
     ) -> tuple[_StdioSession | None, bool]:
         """Return ``(session, session_not_found)`` for an incoming HTTP POST."""
+        stale: _StdioSession | None = None
         with self._lock:
             if self._shutdown:
                 return None, False
@@ -368,9 +392,20 @@ class _StdioMcpServer:
                 ):
                     return None, True
                 return self._session, False
+            if (
+                restart_crashed
+                and self._session is not None
+                and self._session.crashed_after_start
+            ):
+                stale = self._session
+                self._closing.add(stale)
+                self._session = None
             if self._session is None:
                 self._session = _StdioSession(self.name, self._command, self._env)
-            return self._session, False
+            session = self._session
+        if stale is not None:
+            self._close_tracked(stale)
+        return session, False
 
     def terminate_session(self, requested_session_id: str | None = None) -> bool:
         """Close the active session on DELETE; return False if session ID mismatches."""
@@ -382,8 +417,10 @@ class _StdioMcpServer:
             ):
                 return False
             self._session = None
+            if session is not None:
+                self._closing.add(session)
         if session is not None:
-            session.close()
+            self._close_tracked(session)
         return True
 
     def close(self) -> None:
@@ -391,8 +428,12 @@ class _StdioMcpServer:
             self._shutdown = True
             session = self._session
             self._session = None
+            if session is not None:
+                self._closing.add(session)
         if session is not None:
-            session.close()
+            self._close_tracked(session)
+        with self._lock:
+            self._cond.wait_for(lambda: not self._closing, timeout=2.0)
 
 
 def _make_handler(
@@ -481,20 +522,22 @@ def _make_handler(
             except (UnicodeDecodeError, ValueError):
                 self._send_text(400, "bad json")
                 return
+            is_single = isinstance(payload, dict)
+            if not is_single and not (
+                isinstance(payload, list) and all(isinstance(x, dict) for x in payload)
+            ):
+                self._send_text(400, "invalid json-rpc payload")
+                return
+            restart_crashed = is_single and payload.get("method") == "initialize"
             session, not_found = server.acquire_session(
-                self.headers.get("Mcp-Session-Id")
+                self.headers.get("Mcp-Session-Id"),
+                restart_crashed=restart_crashed,
             )
             if not_found:
                 self._send_text(404, "unknown session")
                 return
             if session is None:
                 self._send_text(502, "MCP bridge closed")
-                return
-            is_single = isinstance(payload, dict)
-            if not is_single and not (
-                isinstance(payload, list) and all(isinstance(x, dict) for x in payload)
-            ):
-                self._send_text(400, "invalid json-rpc payload")
                 return
             items = [payload] if is_single else payload
             replies: list[dict[str, Any]] = []

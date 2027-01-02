@@ -169,6 +169,22 @@ def test_bridge_reports_502_on_missing_binary_and_child_crash(tmp_path: Path) ->
         assert status == 502
         assert b"boom from mcp" in raw
 
+        status, _, raw = _request(
+            bridge.url_for("crasher"),
+            token=bridge.token,
+            body=json.dumps(
+                {"jsonrpc": "2.0", "id": 3, "method": "initialize"}
+            ).encode(),
+        )
+        assert status == 200 and json.loads(raw)["id"] == 3
+
+        status, _, raw = _request(
+            bridge.url_for("crasher"),
+            token=bridge.token,
+            body=json.dumps({"jsonrpc": "2.0", "id": 1.5, "method": "ping"}).encode(),
+        )
+        assert status == 502 and b"invalid JSON-RPC request id" in raw
+
 
 def test_bridge_cli_injects_http_flags_token_no_proxy_and_passes_stdio(
     tmp_path: Path,

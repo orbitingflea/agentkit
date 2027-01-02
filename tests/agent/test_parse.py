@@ -233,6 +233,23 @@ def test_claude_required_mcp_servers_rejects_omitted_server_and_missing_init() -
     assert parsed_trunc.error_kind == "setup_failed"
     assert "review (failed)" in parsed_trunc.error_message
 
+    noise_before_init = (
+        "warning: noise\n"
+        + json.dumps(
+            {
+                "type": "system",
+                "subtype": "init",
+                "session_id": "s-noise",
+                "mcp_servers": [{"name": "review", "status": "failed"}],
+            }
+        )
+    ).encode()
+    parsed_noise = parse_output(
+        "claude", noise_before_init, required_mcp_servers=("review",)
+    )
+    assert parsed_noise.error_kind == "setup_failed"
+    assert "review (failed)" in parsed_noise.error_message
+
 
 def test_classify_error_marks_mcp_init_failures_as_setup_failed() -> None:
     from agentkit.agent._builtin import classify_error

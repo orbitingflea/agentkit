@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import shutil
@@ -350,7 +351,11 @@ def _start_stdout_reader(
                     if action == "done":
                         watching = False
                 else:
-                    chunk = stream.read(65536)
+                    chunk = (
+                        stream.read1(65536)
+                        if isinstance(stream, io.BufferedIOBase)
+                        else stream.read(65536)
+                    )
                     if not chunk:
                         break
                     chunks.append(chunk)
