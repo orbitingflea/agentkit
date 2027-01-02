@@ -59,6 +59,8 @@ def excerpt_exported_session(ref: SourceRef, data: bytes) -> str | None:
             view = decode_archived_thread(
                 thread, data, view="activity", run_id=ref.run_id
             )
+            if (view.thread or {}).get("thread_id") != ref.session_id:
+                return None
             archived = select_archived_events(
                 view,
                 run_id=ref.run_id,
@@ -68,6 +70,12 @@ def excerpt_exported_session(ref: SourceRef, data: bytes) -> str | None:
             )
             return render_excerpt(archived or ()) or None
         items = _select_t3_items(ref, thread["items"])
+        thread_info = thread.get("thread")
+        raw_id = (
+            thread_info.get("threadId") if isinstance(thread_info, Mapping) else None
+        )
+        if not isinstance(raw_id, str) or raw_id.strip() != ref.session_id:
+            return None
     except (AttributeError, ValueError, KeyError, TypeError) as exc:
         raise SessionViewError(f"invalid stored T3 thread: {exc}") from exc
     if not items or any(item.get("finalized") is not True for item in items):

@@ -88,6 +88,15 @@ def decode_archived_thread(
 ) -> SessionView:
     """Decode the bytes of a `t3thread1` thread whose header fields are already known."""
     uid, version = header["thread_id"], header["version"]
+    if (
+        header["format"] != T3_ARCHIVE_FORMAT
+        or not isinstance(uid, str)
+        or not uid
+        or type(version) is not int
+        or version < 1
+        or not isinstance(header["metadata"], Mapping)
+    ):
+        raise SessionViewError(f"invalid {T3_ARCHIVE_FORMAT} thread header")
     request: dict[str, Any] = {
         "op": "archive",
         "size": len(raw),
@@ -138,8 +147,8 @@ def decode_t3_archive_view(
         check_positive_int(limit, "limit")
     try:
         header = json.loads(data)
-        if header["format"] != T3_ARCHIVE_FORMAT:
-            raise ValueError(header["format"])
+        if not isinstance(header, Mapping):
+            raise TypeError("expected JSON object")
         return decode_archived_thread(header, data, view=resolved_view, limit=limit)
     except (ValueError, KeyError, TypeError) as exc:
         raise SessionViewError(f"invalid {T3_ARCHIVE_FORMAT} thread: {exc}") from exc
