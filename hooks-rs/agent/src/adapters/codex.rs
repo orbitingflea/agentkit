@@ -4,7 +4,7 @@
 //! (<https://github.com/openai/codex/issues/71658>).
 
 use crate::transcript::open_transcript;
-use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::Deserialize;
 use std::fmt;
 use std::fs::File;
@@ -74,14 +74,6 @@ struct PartialTypeState {
 
 struct PartialTypeProbe<'a>(&'a mut PartialTypeState);
 
-impl<'de> DeserializeSeed<'de> for PartialTypeProbe<'_> {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_map(self)
-    }
-}
-
 impl<'de> Visitor<'de> for PartialTypeProbe<'_> {
     type Value = ();
 
@@ -123,8 +115,8 @@ fn truncated_type_value_is_other(bytes: &[u8]) -> bool {
 fn partial_tail_is_other_type(bytes: &[u8]) -> bool {
     let mut state = PartialTypeState::default();
     let mut de = serde_json::Deserializer::from_slice(bytes);
-    let outcome = PartialTypeProbe(&mut state)
-        .deserialize(&mut de)
+    let outcome = de
+        .deserialize_map(PartialTypeProbe(&mut state))
         .and_then(|()| de.end());
     let eof = match outcome {
         Ok(()) => false,
@@ -145,7 +137,6 @@ struct ReverseLines {
     pos: u64,
     buf: Vec<u8>,
     end: usize,
-    tail: Vec<Vec<u8>>,
     assembled: Vec<u8>,
 }
 
@@ -167,50 +158,50 @@ impl ReverseLines {
                 pos,
                 buf,
                 end,
-                tail: Vec::new(),
                 assembled: Vec::new(),
             },
             has_partial_tail,
         ))
     }
 
-    fn assemble(&mut self, left: usize, right: usize) {
-        let total = (right - left) + self.tail.iter().map(Vec::len).sum::<usize>();
-        self.assembled.clear();
-        self.assembled.reserve(total);
-        self.assembled.extend_from_slice(&self.buf[left..right]);
-        for piece in self.tail.iter().rev() {
-            self.assembled.extend_from_slice(piece);
-        }
-    }
-
     fn next_line(&mut self) -> io::Result<Option<&[u8]>> {
         if self.end == 0 && self.pos == 0 {
             return Ok(None);
         }
-        self.tail.clear();
+        if self.assembled.capacity() > self.buf.len() {
+            self.assembled = Vec::new();
+        } else {
+            self.assembled.clear();
+        }
+        let mut multi_chunk = false;
         let single_range = loop {
             if let Some(nl) = self.buf[..self.end].iter().rposition(|&b| b == b'\n') {
                 let left = nl + 1;
                 let right = self.end;
                 self.end = nl;
-                if self.tail.is_empty() {
+                if !multi_chunk {
                     break Some((left, right));
                 }
-                self.assemble(left, right);
+                self.assembled
+                    .extend(self.buf[left..right].iter().rev().copied());
+                self.assembled.reverse();
                 break None;
             }
             if self.pos == 0 {
                 let right = self.end;
                 self.end = 0;
-                if self.tail.is_empty() {
+                if !multi_chunk {
                     break Some((0, right));
                 }
-                self.assemble(0, right);
+                self.assembled
+                    .extend(self.buf[..right].iter().rev().copied());
+                self.assembled.reverse();
                 break None;
             }
             if self.end > 0 {
-                self.tail.push(self.buf[..self.end].to_vec());
+                multi_chunk = true;
+                self.assembled
+                    .extend(self.buf[..self.end].iter().rev().copied());
             }
             let read_len =
                 usize::try_from(self.pos).map_or(self.buf.len(), |p| self.buf.len().min(p));

@@ -78,11 +78,10 @@ fn codex_audio_eviction_fires_no_postcompact() {
         )
     };
     // The run is empty when no PostCompact hook fired.
-    let restores = |lines: &[Value]| {
-        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-        // Codex can still be writing a later record.
-        let text = text + r#"{"type":"response_i"#;
-        fs::write(&transcript, text).unwrap();
+    let restores_raw = |raw: &str, expect_error: bool| {
+        let error_log = home.join(".agentkit").join("state").join("errors.jsonl");
+        let _ = fs::remove_file(&error_log);
+        fs::write(&transcript, raw).unwrap();
         let mut start = recorded_payloads()["codex"]["sessionStartAfterCompaction"].clone();
         start["transcript_path"] = json!(transcript);
         start["cwd"] = json!(root);
@@ -93,7 +92,18 @@ fn codex_audio_eviction_fires_no_postcompact() {
             home.to_str(),
         );
         assert!(out.is_empty() || out.contains("restored"), "{out}");
+        let logged = fs::read_to_string(&error_log).unwrap_or_default();
+        if expect_error {
+            assert!(!logged.is_empty(), "expected rollout parse error");
+        } else {
+            assert!(logged.is_empty(), "unexpected hook errors: {logged}");
+        }
         !out.is_empty()
+    };
+    let restores = |lines: &[Value]| {
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        // Codex can still be writing a later record.
+        restores_raw(&(text + r#"{"type":"response_i"#), false)
     };
 
     // Longer than one read of the backward scan, as real base64 clips are.
@@ -137,29 +147,6 @@ fn codex_audio_eviction_fires_no_postcompact() {
     ]));
     assert!(restores(&[eviction.clone(), new_window, after.clone()]));
     assert!(restores(&[after.clone()]));
-
-    let restores_raw = |raw: &str, expect_error: bool| {
-        let error_log = home.join(".agentkit").join("state").join("errors.jsonl");
-        let _ = fs::remove_file(&error_log);
-        fs::write(&transcript, raw).unwrap();
-        let mut start = recorded_payloads()["codex"]["sessionStartAfterCompaction"].clone();
-        start["transcript_path"] = json!(transcript);
-        start["cwd"] = json!(root);
-        let out = run_hooks(
-            Agent::Codex,
-            "SessionStart",
-            &start.to_string(),
-            home.to_str(),
-        );
-        assert!(out.is_empty() || out.contains("restored"), "{out}");
-        let logged = fs::read_to_string(&error_log).unwrap_or_default();
-        if expect_error {
-            assert!(!logged.is_empty(), "expected rollout parse error");
-        } else {
-            assert!(logged.is_empty(), "unexpected hook errors: {logged}");
-        }
-        !out.is_empty()
-    };
 
     assert!(restores_raw(
         &format!(
