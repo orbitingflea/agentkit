@@ -359,6 +359,114 @@ def test_upload_session_with_include_runners_backs_up_logical_and_physical(
     worker_after = read_session_view(thread_id=LOGICAL, runner="worker-a")
     assert [e.text for e in worker_after.events] == [f"body:{WORKER_PHYS}"]
 
+    def serve_runners_without_native(cmd: list[str], **kwargs: Any) -> ProcOutcome:
+        tid = cmd[-1]
+        payload: dict[str, Any] = {
+            "thread": {"threadId": tid},
+            "items": [
+                {
+                    "position": 0,
+                    "itemId": f"item:{tid}",
+                    "kind": "assistant",
+                    "text": f"body:{tid}",
+                    "finalized": True,
+                }
+            ],
+        }
+        if tid == LOGICAL:
+            payload["sessionViewV1"] = {
+                "runners": [
+                    {
+                        "runnerId": "primary",
+                        "name": "main",
+                        "role": "primary",
+                        "physicalThreadId": LOGICAL,
+                        "status": "active",
+                    },
+                    {
+                        "runnerId": "wrk-1",
+                        "name": "worker-a",
+                        "role": "worker",
+                        "physicalThreadId": WORKER_PHYS,
+                        "status": "active",
+                    },
+                ]
+            }
+        return ProcOutcome(0, json.dumps(payload).encode(), b"", False, False)
+
+    serve_t3(monkeypatch, serve_runners_without_native)
+    upload_session(T3SessionTarget(LOGICAL, base_dir=str(base)))
+    stored_logical = json.loads(
+        client.download_bytes_by_alias(f"t3-trace:{LOGICAL}").decode("utf-8")
+    )
+    stored_runners = stored_logical["sessionViewV1"]["runners"]
+    stored_worker = next(r for r in stored_runners if r["name"] == "worker-a")
+    assert [n["sessionId"] for n in stored_worker["nativeSessions"]] == [NAT_WORKER]
+    assert "nativeSessions" not in stored_logical["sessionViewV1"]
+
+    from agentkit._store_access._sessions import _enrich_t3_trace
+
+    existing_trace = json.dumps(
+        {
+            "thread": {"threadId": LOGICAL},
+            "items": [],
+            "sessionViewV1": {
+                "runners": [
+                    {
+                        "runnerId": "primary",
+                        "name": "main",
+                        "role": "primary",
+                        "physicalThreadId": LOGICAL,
+                        "nativeSessions": [],
+                    },
+                    {
+                        "runnerId": "wrk-1",
+                        "name": "worker-a",
+                        "role": "worker",
+                        "physicalThreadId": WORKER_PHYS,
+                        "nativeSessions": [
+                            {"provider": "claude", "sessionId": NAT_WORKER}
+                        ],
+                    },
+                ]
+            },
+        }
+    ).encode()
+    merged_trace = json.loads(
+        _enrich_t3_trace(
+            existing_trace,
+            {
+                "runners": [
+                    {
+                        "runnerId": "primary",
+                        "name": "main",
+                        "role": "primary",
+                        "physicalThreadId": LOGICAL,
+                        "nativeSessions": [
+                            {"provider": "claude", "sessionId": NAT_1},
+                            {"provider": "codex", "sessionId": NAT_2},
+                        ],
+                    },
+                    {
+                        "runnerId": "wrk-1",
+                        "name": "worker-a",
+                        "role": "worker",
+                        "physicalThreadId": WORKER_PHYS,
+                        "nativeSessions": [],
+                    },
+                ]
+            },
+        ).decode()
+    )
+    merged_by_name = {r["name"]: r for r in merged_trace["sessionViewV1"]["runners"]}
+    assert [n["sessionId"] for n in merged_by_name["main"]["nativeSessions"]] == [
+        NAT_1,
+        NAT_2,
+    ]
+    assert [n["sessionId"] for n in merged_by_name["worker-a"]["nativeSessions"]] == [
+        NAT_WORKER
+    ]
+
 
 def test_store_discovery_handles_plain_trace_rejects_unowned_and_enriches_workers(
     put: Put, monkeypatch: pytest.MonkeyPatch
