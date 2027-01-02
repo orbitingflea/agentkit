@@ -11,9 +11,10 @@ import contextlib
 import copy
 import datetime
 import secrets
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 from agentkit.memory import AgentKitMemoryError
 from agentkit.memory._delivery import DeliveryChunk
@@ -65,6 +66,19 @@ def state_with_unsent(state_dir: Path, session: str) -> _SessionState:
     return with_unsent(_load_session_state(_session_path(state_dir, session)))
 
 
+def _log_delivery(
+    state_dir: Path, log: Mapping[str, Any], item_ids: Sequence[str]
+) -> None:
+    row = {
+        **log,
+        "ts": datetime.datetime.now(datetime.UTC).isoformat(),
+        "status": "ok",
+        "newly_injected": list(item_ids),
+    }
+    with contextlib.suppress(AgentKitMemoryError, OSError):
+        _append_jsonl(state_dir, _SELECTOR_LOG_FILENAME, row)
+
+
 def settle_posts(
     state: _SessionState, state_dir: Path, posts: Sequence[PendingPost]
 ) -> None:
@@ -75,14 +89,26 @@ def settle_posts(
     for post in list(posts):
         state.apply_post(post, delivery.round)
         delivery.posts.remove(post)
-        row = {
-            **delivery.log,
-            "ts": datetime.datetime.now(datetime.UTC).isoformat(),
-            "status": "ok",
-            "newly_injected": [item["id"] for item in post.items],
-        }
-        with contextlib.suppress(AgentKitMemoryError, OSError):
-            _append_jsonl(state_dir, _SELECTOR_LOG_FILENAME, row)
+        _log_delivery(state_dir, delivery.log, [item["id"] for item in post.items])
+    if not delivery.posts:
+        state.round = delivery.round
+
+
+def settle_replayed_posts(
+    state: _SessionState,
+    state_dir: Path,
+    posts: Sequence[PendingPost],
+    replayed_ids: Collection[str],
+) -> None:
+    """Clear unsent `posts` absorbed by a replay and log only the items it showed."""
+    delivery = state.delivery
+    if delivery is None:
+        return
+    for post in list(posts):
+        delivery.posts.remove(post)
+        shown = [item["id"] for item in post.items if item["id"] in replayed_ids]
+        if shown or not post.items:
+            _log_delivery(state_dir, delivery.log, shown)
     if not delivery.posts:
         state.round = delivery.round
 

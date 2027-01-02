@@ -10,7 +10,7 @@ import json
 import os
 import shlex
 import stat
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -238,12 +238,24 @@ class _SessionState:
 
     def delivered(self) -> tuple[str, ...]:
         """Return all items ever shown to or read by the session, the latest one last."""
-        ids = (
-            *self.earlier,
-            *_ordered_seq_ids(self.injected, "seq"),
-            *_ordered_seq_ids(self.read, "read_seq"),
+        return _dedup_latest(
+            (
+                *self.earlier,
+                *_ordered_seq_ids(self.injected, "seq"),
+                *_ordered_seq_ids(self.read, "read_seq"),
+            )
         )
-        return tuple(reversed(dict.fromkeys(reversed(ids))))
+
+    def drop_items(self, item_ids: Collection[str]) -> None:
+        """Remove `item_ids` from `read` and `injected` while keeping them in history."""
+        dropped = {iid for iid in item_ids if iid in self.read or iid in self.injected}
+        if not dropped:
+            return
+        retained = [iid for iid in self.delivered() if iid in dropped]
+        self.earlier = list(_dedup_latest((*self.earlier, *retained)))
+        for item_id in dropped:
+            self.read.pop(item_id, None)
+            self.injected.pop(item_id, None)
 
     def apply_post(self, post: PendingPost, target_round: int) -> None:
         """Mark the items and conflict groups of one confirmed post as injected."""
@@ -293,6 +305,10 @@ def _parse_delivery(raw: Any) -> SessionDelivery | None:
         )
     except (KeyError, TypeError):
         return None
+
+
+def _dedup_latest(ids: Sequence[str]) -> tuple[str, ...]:
+    return tuple(reversed(dict.fromkeys(reversed(ids))))
 
 
 def _ordered_seq_ids(
