@@ -209,3 +209,59 @@ def test_refresh_target_tries_each_tab_that_may_show_the_meeting() -> None:
             with pytest.raises(CdpError):
                 client.evaluate("1")
             assert client.evaluate("1") == "second"
+
+
+@pytest.mark.parametrize("mode", ["discovery", "ws_setup"])
+def test_cdp_client_close_aborts_in_flight_discovery_and_ws_setup(mode: str) -> None:
+    import socket
+    import threading
+    import time
+
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    accepted = threading.Event()
+    release = threading.Event()
+    held: list[socket.socket] = []
+
+    def accept_and_stall() -> None:
+        try:
+            conn, _ = listener.accept()
+            held.append(conn)
+            accepted.set()
+            release.wait(10.0)
+        except OSError:
+            pass
+
+    server_thread = threading.Thread(target=accept_and_stall, daemon=True)
+    server_thread.start()
+    client = CdpClient(f"http://127.0.0.1:{port}")
+    errors: list[Exception] = []
+
+    def run_connect() -> None:
+        try:
+            if mode == "discovery":
+                client.connect()
+            else:
+                client.connect(f"ws://127.0.0.1:{port}/devtools/page/1")
+        except CdpError as exc:
+            errors.append(exc)
+
+    connector = threading.Thread(target=run_connect, daemon=True)
+    connector.start()
+    started = time.monotonic()
+    try:
+        assert accepted.wait(5.0)
+        client.close()
+        connector.join(timeout=2.0)
+    finally:
+        release.set()
+        for conn in held:
+            conn.close()
+        listener.close()
+        server_thread.join(timeout=2.0)
+        connector.join(timeout=2.0)
+
+    assert not connector.is_alive()
+    assert time.monotonic() - started < 2.0
+    assert len(errors) == 1
+    assert client._ws is None

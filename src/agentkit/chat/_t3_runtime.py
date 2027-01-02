@@ -26,7 +26,37 @@ _JS_WHITESPACE = (
     "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
     "\u2028\u2029\u202f\u205f\u3000"
 )
+_SENT_PARTS_CAP = 4096
 logger = logging.getLogger("agentkit.chat.t3code")
+
+
+def _earlier_part_ids(messages: Sequence[Any], utterance_id: str) -> tuple[str, ...]:
+    ids: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        msg_id = message.get("id")
+        context = message.get("context")
+        records = context.get("records") if isinstance(context, dict) else None
+        if not isinstance(msg_id, str) or not msg_id or not isinstance(records, list):
+            continue
+        for record in records:
+            if not isinstance(record, dict) or record.get("kind") != "fork-live-voice":
+                continue
+            payload = record.get("payload")
+            if (
+                not isinstance(payload, dict)
+                or payload.get("utteranceId") != utterance_id
+                or payload.get("chunkRole") != "preliminary"
+            ):
+                continue
+            preceding = payload.get("precedingMessageIds")
+            if isinstance(preceding, list):
+                for prev in preceding:
+                    if isinstance(prev, str) and prev:
+                        ids.append(prev)
+            ids.append(msg_id)
+    return tuple(dict.fromkeys(ids))
 
 
 def _voice_context(part: VoicePart | None, earlier: Sequence[str]) -> dict[str, Any]:
@@ -139,7 +169,7 @@ class T3Runtime:
         self._pending_prompts: BoundedDict[str, str] = BoundedDict(cap)
         self._sent_prompts: BoundedDict[str, str] = BoundedDict(cap)
         self._sent_parts: BoundedDict[tuple[str, str], tuple[str, ...]] = BoundedDict(
-            cap
+            _SENT_PARTS_CAP
         )
         self._watchers: set[object] = set()
         self._voice: T3Voice | None = None
@@ -314,7 +344,17 @@ class T3Runtime:
                         "creationSource": "web",
                     }
                     if used_voice:
-                        command["context"] = _voice_context(voice_part, earlier_parts)
+                        recovered = (
+                            _earlier_part_ids(messages, voice_part.utterance_id)
+                            if voice_part is not None
+                            else ()
+                        )
+                        combined = tuple(
+                            pid
+                            for pid in dict.fromkeys((*recovered, *earlier_parts))
+                            if pid != message_id
+                        )
+                        command["context"] = _voice_context(voice_part, combined)
                     dispatched_command = command
                 result = rpc(
                     ws, "orchestration.dispatchCommand", dispatched_command, deadline

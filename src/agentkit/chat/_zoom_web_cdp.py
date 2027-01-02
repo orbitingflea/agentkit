@@ -15,6 +15,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Self
 
+from agentkit.chat._t3_transport import CloseTracker
+
 __all__ = [
     "MEETING_ID_RE",
     "CdpClient",
@@ -219,7 +221,9 @@ class CdpClient:
         self._cdp_url = validate_cdp_url(cdp_url)
         self._target_url_hint = target_url_hint.strip().lower()
         self._lock = threading.Lock()
-        self._closed = False
+        self._tracker = CloseTracker(
+            urllib.request.ProxyHandler({}), closed_error="CDP client is closed"
+        )
         self._ws: Any = None
         self._target_ws_url = ""
         self._cmd_id = 0
@@ -227,10 +231,13 @@ class CdpClient:
     def _best_page_locked(self) -> str:
         """Return the address of the best tab. In a tie, the tab after this one wins."""
         try:
-            targets = _http_get_json(
-                f"{self._cdp_url}/json/list", timeout=_CDP_TIMEOUT_S
+            body = self._tracker.open_http(
+                urllib.request.Request(f"{self._cdp_url}/json/list"),
+                timeout=_CDP_TIMEOUT_S,
+                max_bytes=16 * 1024 * 1024,
             )
-        except (OSError, ValueError) as exc:
+            targets = json.loads(body.decode("utf-8"))
+        except (OSError, RuntimeError, ValueError) as exc:
             raise CdpError(f"failed to list CDP targets: {exc}") from exc
         here = 0
         pages: list[tuple[int, str]] = []
@@ -247,24 +254,24 @@ class CdpClient:
         return max(pages[here:] + pages[:here], key=lambda page: page[0])[1]
 
     def _ensure_connected_locked(self, tab: str = "") -> Any:
-        if self._closed:
+        if self._tracker.closed:
             raise CdpError("CDP client is closed")
         if self._ws is not None:
             return self._ws
         from websockets.exceptions import WebSocketException
-        from websockets.sync.client import connect
 
         address = self._target_ws_url = tab or self._best_page_locked()
         try:
-            self._ws = connect(
+            ws = self._tracker.connect_ws(
                 address,
                 proxy=None,
                 open_timeout=_CDP_TIMEOUT_S,
                 close_timeout=3.0,
                 max_size=16 * 1024 * 1024,
-            ).__enter__()
-        except (OSError, ValueError, WebSocketException) as exc:
+            )
+        except (OSError, RuntimeError, ValueError, WebSocketException) as exc:
             raise CdpError(f"failed to connect to CDP target: {exc}") from exc
+        self._ws = ws.__enter__()
         return self._ws
 
     def _drop_locked(self) -> None:
@@ -361,14 +368,8 @@ class CdpClient:
         self.command("Input.dispatchKeyEvent", {"type": "keyUp", **base})
 
     def close(self) -> None:
-        """Close any open CDP WebSocket connection."""
-        self._closed = True
-        ws = self._ws
-        if ws is not None:
-            try:
-                getattr(ws, "close_socket", ws.close)()
-            except OSError:
-                pass
+        """Abort any active discovery/connect and close any open CDP WebSocket."""
+        self._tracker.close()
         with self._lock:
             self._drop_locked()
 

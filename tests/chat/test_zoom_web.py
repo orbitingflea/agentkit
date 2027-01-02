@@ -477,6 +477,28 @@ def test_meeting_end_saves_final_chat_after_controls_disappear(
         assert any("see you tomorrow" in text for _, text, _ in runtime.calls)
 
 
+def test_meeting_end_after_transient_missing_controls_wakes_final_chat(
+    tmp_path: Path,
+) -> None:
+    dom = FakeZoomDom(ZoomPageState(in_meeting=True, chat_input_ready=True))
+    runtime = HearingRuntime()
+    adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-1")
+    with chat(tmp_path, adapter, runtime) as (core, router):
+        adapter.bind(router)
+        poll(adapter)
+        dom.state = ZoomPageState(in_meeting=False, has_ended=False)
+        poll(adapter)
+        dom.state = ZoomPageState(
+            in_meeting=False,
+            has_ended=True,
+            chat_messages=(ZoomChatMessage("c-final", "Alice", "wrapping up"),),
+        )
+        poll(adapter)
+        wait_until(lambda: any("wrapping up" in text for _, text, _ in runtime.calls))
+        stored = [m.text for m in core.list_messages("zoom-web", "zoom-1")]
+        assert stored == ["[chat] Alice: wrapping up"]
+
+
 def test_concurrent_tick_and_flush_serialize_waiting_chat_and_room_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

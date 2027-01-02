@@ -379,20 +379,33 @@ def ingest_clip(ingest: Callable[..., _T], clip: AudioClip) -> _T:
         return ingest(text, files=[(name, fp)], **marks)
 
 
-def split_chat_text(text: str, max_chars: int = DEFAULT_MAX_CHAT_CHARS) -> list[str]:
-    """Split `text` into parts of at most `max_chars`, at line ends or spaces if possible."""
+def _split_chat_spans(
+    text: str, max_chars: int = DEFAULT_MAX_CHAT_CHARS
+) -> list[tuple[str, int]]:
     positive_int(max_chars, "max_chars")
     rest = text.strip("\r\n")
-    parts: list[str] = []
+    offset = 0
+    spans: list[tuple[str, int]] = []
     while len(rest) > max_chars:
         cut, skip = rest.rfind("\n", 0, max_chars + 1), 1
         if not rest[: max(cut, 0)].strip():
             cut = rest.rfind(" ", 0, max_chars + 1)
         if not rest[: max(cut, 0)].strip():
             cut, skip = max_chars, 0
-        parts.append(rest[:cut])
+        part = rest[:cut].rstrip()
+        if part.strip():
+            spans.append((part, offset + len(part)))
+        offset += cut + skip
         rest = rest[cut + skip :]
-    return [part.rstrip() for part in (*parts, rest) if part.strip()]
+    tail = rest.rstrip()
+    if tail.strip():
+        spans.append((tail, offset + len(tail)))
+    return spans
+
+
+def split_chat_text(text: str, max_chars: int = DEFAULT_MAX_CHAT_CHARS) -> list[str]:
+    """Split `text` into parts of at most `max_chars`, at line ends or spaces if possible."""
+    return [part for part, _ in _split_chat_spans(text, max_chars)]
 
 
 def _echo_key(text: str) -> str:
@@ -419,11 +432,13 @@ class CallChat:
         A failure after the first part raises `PartialDelivery` or `DeliveryUnknown`
         with the ids of the parts that people in the call can already see.
         """
-        parts = split_chat_text(text, self._max_chars)
-        if not parts:
+        cleaned = text.strip("\r\n")
+        spans = _split_chat_spans(text, self._max_chars)
+        if not spans:
             raise ValueError("chat message must be non-empty")
         seen: list[str] = []
-        for part in parts:
+        delivered_end = 0
+        for part, end in spans:
             entry = (_echo_key(part), self._clock())
             with self._lock:
                 self._sent.append(entry)
@@ -436,9 +451,12 @@ class CallChat:
                     if entry in self._sent:
                         self._sent.remove(entry)
                 if seen:
-                    raise PartialDelivery(",".join(seen), exc) from exc
+                    raise PartialDelivery(
+                        ",".join(seen), exc, delivered_text=cleaned[:delivered_end]
+                    ) from exc
                 raise
             seen.append(f"call-chat-{uuid.uuid4().hex}")
+            delivered_end = end
         return ",".join(seen)
 
     def is_echo(self, text: str) -> bool:

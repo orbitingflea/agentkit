@@ -1,14 +1,18 @@
-"""Abortable HTTP and WebSocket socket tracking for `T3Client`."""
+"""Abortable HTTP and WebSocket socket tracking for `T3Client` and `CdpClient`."""
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import http.client
+import os
+import selectors
 import socket
 import threading
+import time
 import urllib.request
-from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from websockets.sync.client import ClientConnection
@@ -17,13 +21,19 @@ if TYPE_CHECKING:
 class CloseTracker:
     """Track active HTTP sockets and WebSockets so `close()` aborts them immediately."""
 
-    def __init__(self, redirect_handler: urllib.request.BaseHandler) -> None:
+    def __init__(
+        self,
+        *handlers: urllib.request.BaseHandler,
+        closed_error: str = "T3 client is closed",
+    ) -> None:
+        self._closed_error = closed_error
         self._closed = threading.Event()
         self._lock = threading.Lock()
         self._local = threading.local()
+        self._connect_wakes: set[int] = set()
         self._http_socks: set[socket.socket] = set()
         self._ws_conns: set[ClientConnection] = set()
-        self._opener = self._build_opener(redirect_handler)
+        self._opener = self._build_opener(handlers)
 
     @property
     def closed(self) -> bool:
@@ -33,27 +43,115 @@ class CloseTracker:
     def check_open(self) -> None:
         """Raise `RuntimeError` once closed."""
         if self._closed.is_set():
-            raise RuntimeError("T3 client is closed")
+            raise RuntimeError(self._closed_error)
 
     def wait(self, delay: float) -> None:
         """Sleep up to `delay` seconds, raising immediately if closed."""
         if self._closed.wait(delay):
-            raise RuntimeError("T3 client is closed")
+            raise RuntimeError(self._closed_error)
 
     def close(self) -> None:
-        """Abort every active HTTP socket and WebSocket and reject new calls."""
+        """Abort every active HTTP socket, connect attempt, and WebSocket."""
         with self._lock:
             self._closed.set()
-            http_socks = list(self._http_socks)
+            for wake_w in self._connect_wakes:
+                with contextlib.suppress(OSError):
+                    os.write(wake_w, b"\x01")
+            self._connect_wakes.clear()
+            for sock in self._http_socks:
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
             self._http_socks.clear()
             ws_conns = list(self._ws_conns)
             self._ws_conns.clear()
-        for sock in http_socks:
-            with contextlib.suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)
         for ws in ws_conns:
             with contextlib.suppress(OSError):
                 ws.close_socket()
+
+    def create_connection(
+        self,
+        address: tuple[str, int],
+        timeout: object = None,
+        source_address: tuple[str, int] | None = None,
+    ) -> socket.socket:
+        """Open a TCP socket that `close()` aborts immediately while connecting."""
+        self.check_open()
+        host, port = address
+        timeout_s = (
+            float(timeout)
+            if isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+            else None
+        )
+        deadline = time.monotonic() + timeout_s if timeout_s is not None else None
+        infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        if not infos:
+            raise OSError("getaddrinfo returns an empty list")
+        last_err: OSError | None = None
+        for af, socktype, proto, _, sa in infos:
+            self.check_open()
+            sock: socket.socket | None = None
+            try:
+                sock = socket.socket(af, socktype, proto)
+                if source_address:
+                    sock.bind(source_address)
+                self._connect_socket(sock, sa, deadline)
+                sock.settimeout(timeout_s)
+                return sock
+            except OSError as exc:
+                last_err = exc
+                if sock is not None:
+                    with contextlib.suppress(OSError):
+                        sock.close()
+            except BaseException:
+                if sock is not None:
+                    with contextlib.suppress(OSError):
+                        sock.close()
+                raise
+        assert last_err is not None
+        raise last_err
+
+    def _connect_socket(
+        self, sock: socket.socket, sa: Any, deadline: float | None
+    ) -> None:
+        wake_r, wake_w = os.pipe()
+        try:
+            os.set_blocking(wake_w, False)
+            with self._lock:
+                if self._closed.is_set():
+                    raise RuntimeError(self._closed_error)
+                self._connect_wakes.add(wake_w)
+            sock.setblocking(False)
+            err = sock.connect_ex(sa)
+            if err in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EALREADY):
+                with selectors.DefaultSelector() as sel:
+                    sel.register(wake_r, selectors.EVENT_READ, "wake")
+                    sel.register(sock, selectors.EVENT_WRITE, "sock")
+                    while True:
+                        remaining = (
+                            None
+                            if deadline is None
+                            else max(0.0, deadline - time.monotonic())
+                        )
+                        if remaining is not None and remaining <= 0.0:
+                            raise TimeoutError("timed out")
+                        events = sel.select(remaining)
+                        ready = {key.data for key, _ in events}
+                        if "wake" in ready or self._closed.is_set():
+                            raise RuntimeError(self._closed_error)
+                        if "sock" in ready:
+                            break
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise TimeoutError("timed out")
+                err = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+            if err != 0:
+                raise OSError(err, os.strerror(err))
+        finally:
+            with self._lock:
+                self._connect_wakes.discard(wake_w)
+            with contextlib.suppress(OSError):
+                os.close(wake_r)
+            with contextlib.suppress(OSError):
+                os.close(wake_w)
 
     def open_http(
         self, request: urllib.request.Request, timeout: float, max_bytes: int
@@ -68,12 +166,93 @@ class CloseTracker:
                 body: bytes = resp.read(max_bytes)
             finally:
                 self._unregister_http(call_socks)
+                call_socks.clear()
                 resp.close()
+        except Exception as exc:
+            if self._closed.is_set() and not isinstance(exc, RuntimeError):
+                raise RuntimeError(self._closed_error) from exc
+            raise
         finally:
             self._unregister_http(call_socks)
+            call_socks.clear()
             self._local.call_socks = None
         self.check_open()
         return body
+
+    def connect_ws(
+        self,
+        url: str,
+        *,
+        open_timeout: float,
+        close_timeout: float,
+        max_size: int,
+        proxy: str | Literal[True] | None = True,
+    ) -> ClientConnection:
+        """Open a WebSocket with TCP, TLS, and upgrade handshake abortable on close."""
+        from websockets.sync.client import connect
+        from websockets.uri import get_proxy, parse_uri
+
+        self.check_open()
+        ws_uri = parse_uri(url)
+        effective_proxy = get_proxy(ws_uri) if proxy is True else proxy
+        if effective_proxy is not None:
+            try:
+                ws = connect(
+                    url,
+                    proxy=effective_proxy,
+                    open_timeout=open_timeout,
+                    close_timeout=close_timeout,
+                    max_size=max_size,
+                    create_connection=self.ws_connection_type(),
+                )
+            except Exception as exc:
+                if self._closed.is_set() and not isinstance(exc, RuntimeError):
+                    raise RuntimeError(self._closed_error) from exc
+                raise
+            if self._closed.is_set():
+                with contextlib.suppress(OSError):
+                    ws.close_socket()
+                raise RuntimeError(self._closed_error)
+            return ws
+        deadline = time.monotonic() + open_timeout
+        raw_sock = self.create_connection((ws_uri.host, ws_uri.port), open_timeout)
+        raw_sock.settimeout(None)
+        abort_handle = self._register_http(raw_sock)
+        if abort_handle is None:
+            with contextlib.suppress(OSError):
+                raw_sock.shutdown(socket.SHUT_RDWR)
+            with contextlib.suppress(OSError):
+                raw_sock.close()
+            raise RuntimeError(self._closed_error)
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("timed out")
+            ws = connect(
+                url,
+                sock=raw_sock,
+                open_timeout=remaining,
+                close_timeout=close_timeout,
+                max_size=max_size,
+                create_connection=self.ws_connection_type(),
+            )
+            if self._closed.is_set():
+                with contextlib.suppress(OSError):
+                    ws.close_socket()
+                raise RuntimeError(self._closed_error)
+            return ws
+        except BaseException as exc:
+            with contextlib.suppress(OSError):
+                raw_sock.close()
+            if (
+                self._closed.is_set()
+                and isinstance(exc, Exception)
+                and not isinstance(exc, RuntimeError)
+            ):
+                raise RuntimeError(self._closed_error) from exc
+            raise
+        finally:
+            self._unregister_http((abort_handle,))
 
     def ws_connection_type(self) -> type[ClientConnection]:
         """Return a `ClientConnection` subclass registered with this tracker."""
@@ -86,7 +265,7 @@ class CloseTracker:
                 super().__init__(*args, **kwargs)
                 if not tracker._register_ws(self):
                     super().close_socket()
-                    raise RuntimeError("T3 client is closed")
+                    raise RuntimeError(tracker._closed_error)
 
             def close(self, code: int = 1000, reason: str = "") -> None:
                 try:
@@ -100,21 +279,30 @@ class CloseTracker:
 
         return _TrackedWs
 
-    def _register_http(self, sock: socket.socket) -> bool:
+    def _register_http(self, sock: socket.socket) -> socket.socket | None:
+        handle = sock.dup()
         with self._lock:
             if self._closed.is_set():
-                return False
-            self._http_socks.add(sock)
+                with contextlib.suppress(OSError):
+                    handle.close()
+                return None
+            self._http_socks.add(handle)
         call_socks: list[socket.socket] | None = getattr(
             self._local, "call_socks", None
         )
         if call_socks is not None:
-            call_socks.append(sock)
-        return True
+            call_socks.append(handle)
+        return handle
 
     def _unregister_http(self, socks: Iterable[socket.socket]) -> None:
+        handles = tuple(socks)
+        if not handles:
+            return
         with self._lock:
-            self._http_socks.difference_update(socks)
+            self._http_socks.difference_update(handles)
+        for handle in handles:
+            with contextlib.suppress(OSError):
+                handle.close()
 
     def _register_ws(self, ws: ClientConnection) -> bool:
         with self._lock:
@@ -128,28 +316,33 @@ class CloseTracker:
             self._ws_conns.discard(ws)
 
     def _build_opener(
-        self, redirect_handler: urllib.request.BaseHandler
+        self, handlers: tuple[urllib.request.BaseHandler, ...]
     ) -> urllib.request.OpenerDirector:
         tracker = self
 
-        def on_connect(
-            conn: http.client.HTTPConnection, connect_fn: Callable[[], None]
-        ) -> None:
-            tracker.check_open()
-            connect_fn()
-            if conn.sock is not None and not tracker._register_http(conn.sock):
+        def create_and_register(
+            address: tuple[str, int],
+            timeout: object = None,
+            source_address: tuple[str, int] | None = None,
+        ) -> socket.socket:
+            sock = tracker.create_connection(address, timeout, source_address)
+            if tracker._register_http(sock) is None:
                 with contextlib.suppress(OSError):
-                    conn.sock.shutdown(socket.SHUT_RDWR)
-                http.client.HTTPConnection.close(conn)
-                raise RuntimeError("T3 client is closed")
+                    sock.shutdown(socket.SHUT_RDWR)
+                with contextlib.suppress(OSError):
+                    sock.close()
+                raise RuntimeError(tracker._closed_error)
+            return sock
 
         class _HttpConn(http.client.HTTPConnection):
-            def connect(self) -> None:
-                on_connect(self, super().connect)
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self._create_connection = create_and_register
 
         class _HttpsConn(http.client.HTTPSConnection):
-            def connect(self) -> None:
-                on_connect(self, super().connect)
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self._create_connection = create_and_register
 
         class _HttpHandler(urllib.request.HTTPHandler):
             def http_open(
@@ -163,6 +356,4 @@ class CloseTracker:
             ) -> http.client.HTTPResponse:
                 return self.do_open(_HttpsConn, req)
 
-        return urllib.request.build_opener(
-            redirect_handler, _HttpHandler(), _HttpsHandler()
-        )
+        return urllib.request.build_opener(*handlers, _HttpHandler(), _HttpsHandler())
