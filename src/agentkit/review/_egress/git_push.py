@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 import shlex
@@ -96,15 +95,34 @@ def _sh_path(path: Path) -> str:
     return shlex.quote(path.as_posix())
 
 
-def _locate_repo(real_git: str, global_opts: Sequence[str], cwd: Path | None) -> Path:
+def _locate_repo_dirs(
+    real_git: str, global_opts: Sequence[str], cwd: Path | None
+) -> tuple[Path, Path, tuple[Path, ...]]:
     gdir = subprocess.run(
-        [real_git, *global_opts, "rev-parse", "--path-format=absolute", "--git-dir"],
+        [
+            real_git,
+            *global_opts,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ],
         cwd=None if cwd is None else str(cwd),
         capture_output=True,
         check=False,
     )
-    if gdir.returncode == 0 and (val := gdir.stdout.decode("utf-8", "replace").strip()):
-        return Path(os.path.realpath(val))
+    lines = [
+        os.fsdecode(line.rstrip(b"\r"))
+        for line in gdir.stdout.splitlines()
+        if line.rstrip(b"\r")
+    ]
+    if gdir.returncode == 0 and len(lines) >= 2:
+        raw_git, raw_common = Path(lines[0]), Path(lines[1])
+        return (
+            Path(os.path.realpath(raw_git)),
+            Path(os.path.realpath(raw_common)),
+            (raw_git, raw_common),
+        )
     detail = gdir.stderr.decode("utf-8", "replace").strip() or "not a git repository"
     raise InputError(f"cannot locate git repository: {detail}")
 
@@ -175,7 +193,7 @@ def _global_opt_paths(
             i += 1
             continue
         i += 1
-    for env_key in ("GIT_DIR", "GIT_WORK_TREE"):
+    for env_key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
         if val := os.environ.get(env_key):
             deferred.append(val)
     for val in deferred:
@@ -266,6 +284,63 @@ def _push_remote_urls(
     return urls
 
 
+_GIT_C_ESCAPES: dict[int, int] = {
+    ord("a"): 0x07,
+    ord("b"): 0x08,
+    ord("t"): 0x09,
+    ord("n"): 0x0A,
+    ord("v"): 0x0B,
+    ord("f"): 0x0C,
+    ord("r"): 0x0D,
+    ord('"'): 0x22,
+    ord("\\"): 0x5C,
+}
+
+
+def _unquote_git_bytes(raw: bytes) -> bytes:
+    """Decode Git C-style quoted path bytes (including octal escapes)."""
+    if len(raw) < 2 or raw[0] != 0x22 or raw[-1] != 0x22:
+        return raw
+    body = raw[1:-1]
+    out = bytearray()
+    i = 0
+    n = len(body)
+    while i < n:
+        b = body[i]
+        if b != 0x5C or i + 1 >= n:
+            out.append(b)
+            i += 1
+            continue
+        nxt = body[i + 1]
+        if nxt in _GIT_C_ESCAPES:
+            out.append(_GIT_C_ESCAPES[nxt])
+            i += 2
+        elif 0x30 <= nxt <= 0x37:
+            end = min(i + 4, n)
+            j = i + 1
+            val = 0
+            while j < end and 0x30 <= body[j] <= 0x37:
+                val = (val << 3) | (body[j] - 0x30)
+                j += 1
+            out.append(val & 0xFF)
+            i = j
+        else:
+            out.append(nxt)
+            i += 2
+    return bytes(out)
+
+
+def _dir_and_symlinks(directory: Path) -> list[Path]:
+    """Return directory plus any direct symlink children so their targets stay protected."""
+    out = [directory]
+    with contextlib.suppress(OSError), os.scandir(directory) as it:
+        for entry in it:
+            with contextlib.suppress(OSError):
+                if entry.is_symlink():
+                    out.append(Path(entry.path))
+    return out
+
+
 def _repo_protected_paths(
     real_git: str,
     git_dir: Path,
@@ -273,12 +348,14 @@ def _repo_protected_paths(
     *,
     cwd: Path | None,
     effective_cwd: Path | None = None,
-    preserve_object_env: bool = False,
+    preserve_source_env: bool = False,
 ) -> list[Path]:
     """Return metadata, object storage, alternates, and worktrees for one Git repository."""
     obj_dirs: list[Path] = [common_dir / "objects"]
     extra_env: dict[str, str] = {}
-    if preserve_object_env:
+    if preserve_source_env:
+        if raw_common := os.environ.get("GIT_COMMON_DIR"):
+            extra_env["GIT_COMMON_DIR"] = raw_common
         if raw_obj := os.environ.get("GIT_OBJECT_DIRECTORY"):
             obj_dir = (
                 effective_cwd / raw_obj if effective_cwd is not None else Path(raw_obj)
@@ -288,9 +365,14 @@ def _repo_protected_paths(
         if raw_alts := os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES"):
             extra_env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = raw_alts
 
-    paths: list[Path] = [git_dir, common_dir]
+    paths: list[Path] = [
+        *_dir_and_symlinks(git_dir),
+        *_dir_and_symlinks(common_dir),
+        *_dir_and_symlinks(common_dir / "refs"),
+    ]
     for obj_dir in obj_dirs:
-        paths.extend((obj_dir, obj_dir / "pack"))
+        paths.extend(_dir_and_symlinks(obj_dir))
+        paths.extend(_dir_and_symlinks(obj_dir / "info"))
 
     env = clean_env(extra_env or None, preserve_user_config=True)
     run_cwd = None if cwd is None else str(cwd)
@@ -301,6 +383,8 @@ def _repo_protected_paths(
         (
             "--git-dir",
             str(git_dir),
+            "-c",
+            "safe.bareRepository=all",
             "-c",
             "core.hooksPath=/dev/null",
             "-c",
@@ -322,18 +406,15 @@ def _repo_protected_paths(
             for raw_line in count.stdout.splitlines():
                 if not raw_line.startswith(b"alternate: "):
                     continue
-                raw = os.fsdecode(raw_line.removeprefix(b"alternate: ").rstrip(b"\r"))
-                if raw.startswith('"'):
-                    try:
-                        parsed = json.loads(raw)
-                    except ValueError:
-                        continue
-                    if not isinstance(parsed, str):
-                        continue
-                    raw = parsed
+                raw = os.fsdecode(
+                    _unquote_git_bytes(
+                        raw_line.removeprefix(b"alternate: ").rstrip(b"\r")
+                    )
+                )
                 if raw:
                     alt = Path(raw)
-                    paths.extend((alt, alt / "pack"))
+                    paths.extend(_dir_and_symlinks(alt))
+                    paths.extend(_dir_and_symlinks(alt / "info"))
     wt_list = subprocess.run(
         [*base_cmd, "worktree", "list", "--porcelain", "-z"],
         cwd=run_cwd,
@@ -371,6 +452,8 @@ def _destination_repo_paths(
     proc = subprocess.run(
         [
             *args,
+            "-c",
+            "safe.bareRepository=all",
             "-c",
             "core.hooksPath=/dev/null",
             "-c",
@@ -533,7 +616,9 @@ def _check_invocation(
         if not _ZERO_SHA_RE.fullmatch(u.local_sha) and u.local_sha != u.remote_sha
     ]
     if is_gated and active_updates:
-        repo_path = _locate_repo(real_git, parsed.global_opts, cwd)
+        repo_path, common_dir, raw_repo_dirs = _locate_repo_dirs(
+            real_git, parsed.global_opts, cwd
+        )
         work_tree = _locate_work_tree(real_git, parsed.global_opts, cwd)
         opt_paths, effective_cwd = _global_opt_paths(parsed.global_opts, cwd)
         dest_base_dirs = list(
@@ -552,13 +637,14 @@ def _check_invocation(
         protected_paths = [
             *host.stage_protected_paths(),
             *repo_roots(source_repo),
+            *raw_repo_dirs,
             *_repo_protected_paths(
                 real_git,
-                source_repo.git_dir,
-                source_repo.common_dir,
+                repo_path,
+                common_dir,
                 cwd=cwd,
                 effective_cwd=effective_cwd,
-                preserve_object_env=True,
+                preserve_source_env=True,
             ),
             *opt_paths,
             *_local_destination_paths(real_git, remote_urls, dest_base_dirs, cwd=cwd),

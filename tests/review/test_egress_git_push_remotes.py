@@ -1473,3 +1473,86 @@ def test_push_gate_preserves_local_destination_in_sentinel_stage(
     assert git(env_dest, "rev-parse", "refs/heads/main") == git(
         work, "rev-parse", "HEAD"
     )
+
+    # 16. safe.bareRepository=explicit still protects bare destination's external storage.
+    explicit_cfg = tmp_path / "explicit.gitconfig"
+    explicit_cfg.write_text("[safe]\n\tbareRepository = explicit\n", encoding="utf-8")
+    exp_alt_stage = _holder("agentkit-review-run-expalt")
+    exp_alt_bare = init_bare(exp_alt_stage / "shared.git")
+    git(work, "push", str(exp_alt_bare), "main")
+    exp_dest = tmp_path / "outside-explicit-borrowed.git"
+    subprocess.run(
+        ["git", "clone", "--bare", "--shared", str(exp_alt_bare), str(exp_dest)],
+        check=True,
+        capture_output=True,
+    )
+    head_sha4 = _dated_commit(work, "d.txt", "clean 4\n", "fourth", 1700000030)
+    stale12 = _holder("agentkit-review-push-gate-stale12")
+    with monkeypatch.context() as mp:
+        mp.setenv("GIT_CONFIG_GLOBAL", str(explicit_cfg))
+        err_exp = io.StringIO()
+        rc_exp = run_git_push_gate(
+            ["-C", str(work), "push", str(exp_dest), "main"],
+            host_config=host_toml,
+            runner_override={"fake": leak_runner()},
+            stderr=err_exp,
+            execute=True,
+        )
+    assert rc_exp == 0, err_exp.getvalue()
+    assert not stale12.exists()
+    assert (exp_alt_bare / "objects").is_dir()
+    assert git(exp_dest, "rev-parse", "refs/heads/main") == head_sha4
+
+    # 17. Symlinked refs directory and symlinked objects/info/alternates inside a stage.
+    symrefs_stage = _holder("agentkit-review-run-symrefs")
+    symrefs_dest = init_bare(tmp_path / "outside-symrefs.git")
+    symrefs_target = symrefs_stage / "refs"
+    (symrefs_dest / "refs").rename(symrefs_target)
+    symalt_stage = _holder("agentkit-review-run-symaltfile")
+    symalt_file = symalt_stage / "alternates"
+    symalt_file.write_text("", encoding="utf-8")
+    try:
+        os.symlink(symrefs_target, symrefs_dest / "refs")
+        os.symlink(symalt_file, symrefs_dest / "objects" / "info" / "alternates")
+    except OSError:
+        symrefs_target = None
+    if symrefs_target is not None:
+        stale13 = _holder("agentkit-review-push-gate-stale13")
+        err_symrefs = io.StringIO()
+        rc_symrefs = run_git_push_gate(
+            ["-C", str(work), "push", str(symrefs_dest), "main"],
+            host_config=host_toml,
+            runner_override={"fake": leak_runner()},
+            stderr=err_symrefs,
+            execute=True,
+        )
+        assert rc_symrefs == 0, err_symrefs.getvalue()
+        assert not stale13.exists()
+        assert symrefs_target.is_dir()
+        assert symalt_file.is_file()
+        assert git(symrefs_dest, "rev-parse", "refs/heads/main") == head_sha4
+
+    # 18. C-escaped alternate path (vertical tab) inside a stage.
+    if os.name != "nt":
+        cesc_stage = _holder("agentkit-review-run-cesc")
+        cesc_alt = init_bare(cesc_stage / "alt\x0bdir.git")
+        git(work, "push", str(cesc_alt), "main")
+        cesc_dest = init_bare(tmp_path / "outside-cesc.git")
+        rel_alt = os.path.relpath(cesc_alt / "objects", cesc_dest / "objects")
+        quoted = '"' + rel_alt.replace("\\", "\\\\").replace("\x0b", "\\v") + '"\n'
+        (cesc_dest / "objects" / "info" / "alternates").write_text(
+            quoted, encoding="utf-8"
+        )
+        stale14 = _holder("agentkit-review-push-gate-stale14")
+        err_cesc = io.StringIO()
+        rc_cesc = run_git_push_gate(
+            ["-C", str(work), "push", str(cesc_dest), "main"],
+            host_config=host_toml,
+            runner_override={"fake": leak_runner()},
+            stderr=err_cesc,
+            execute=True,
+        )
+        assert rc_cesc == 0, err_cesc.getvalue()
+        assert not stale14.exists()
+        assert (cesc_alt / "objects").is_dir()
+        assert git(cesc_dest, "rev-parse", "refs/heads/main") == head_sha4
