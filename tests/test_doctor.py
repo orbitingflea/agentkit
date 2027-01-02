@@ -14,7 +14,7 @@ import pytest
 from agentkit._doctor import _env as doctor_env
 from agentkit._doctor._config import check_config
 from agentkit._doctor._env import check_agents, check_binaries
-from agentkit._doctor._types import DoctorCheck
+from agentkit._doctor._types import DoctorCheck, format_cli_hint
 
 _CLEAN_ENV_DROP = (
     "AGENTKIT_CLAUDE_BIN",
@@ -300,6 +300,17 @@ def test_binaries_hooks_runner_states_and_node_check(
     assert runner_none is None
     assert {c.name: c for c in checks_env}["agentkit-hooks-runner"].status == "error"
 
+    bare_reader = _make_exec(bin_dir / "custom-session-reader")
+    monkeypatch.delenv("AGENTKIT_HOOKS_RUNNER_BIN", raising=False)
+    monkeypatch.setenv("AGENTKIT_SESSION_READER_BIN", "custom-session-reader")
+    checks_bare, _, _ = check_binaries(
+        tmp_path, frozenset({"task"}), is_windows=False, platform_name="linux"
+    )
+    assert {c.name: c for c in checks_bare}["agentkit-session-reader"].status == "ok"
+    assert {c.name: c for c in checks_bare}["agentkit-session-reader"].summary == str(
+        bare_reader
+    )
+
 
 def test_binaries_windows_mxc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     arch = "arm64" if platform.machine().upper() == "ARM64" else "x64"
@@ -407,3 +418,20 @@ def test_agents_windows_exe_requirement(
     assert "script launcher" in win_checks["codex"].summary
     assert win_checks["agy"].status == "error"
     assert ".exe" in win_checks["agy"].summary
+
+    safe_hint = format_cli_hint(
+        "sync",
+        ["project", "C:\\Users\\Alice\\my project"],
+        home=Path("C:\\Users\\Alice"),
+        default_home=Path("C:\\Users\\Alice"),
+        is_windows=True,
+    )
+    assert safe_hint == 'agentkit sync project "C:\\Users\\Alice\\my project"'
+    unsafe_hint = format_cli_hint(
+        "sync",
+        ["project", "C:\\Users\\$(calc)\\proj"],
+        home=Path("C:\\Users\\$env:USER"),
+        default_home=Path("C:\\Users\\Alice"),
+        is_windows=True,
+    )
+    assert unsafe_hint == "agentkit sync --home <home> project <path>"

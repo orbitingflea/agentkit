@@ -60,6 +60,27 @@ def _resolve_binary(
     if env_var is not None:
         raw = os.environ.get(env_var, "").strip()
         if raw:
+            if not os.path.dirname(raw):
+                if is_windows and require_exe_on_windows:
+                    if not raw.lower().endswith(".exe"):
+                        return (
+                            None,
+                            f"{env_var} must point to an existing {program}.exe file: {raw}",
+                        )
+                    found_bare = _find_windows_exe(raw)
+                    if found_bare is not None:
+                        return found_bare, None
+                    return (
+                        None,
+                        f"{env_var} must point to an existing {program}.exe file: {raw}",
+                    )
+                found_bare = shutil.which(raw)
+                if found_bare is not None:
+                    return found_bare, None
+                return (
+                    None,
+                    f"{env_var} points to missing or non-executable file: {raw}",
+                )
             candidate = Path(os.path.abspath(raw))
             if is_windows and require_exe_on_windows:
                 if candidate.name.lower().endswith(".exe") and candidate.is_file():
@@ -239,6 +260,17 @@ def _check_hooks_runner(
                 "agentkit-hooks-runner",
                 "error",
                 f"installed copy is not executable: {installed}",
+                hint=install_hint,
+            ),
+            source,
+        )
+    if (inst_stat.st_mode & 0o7777) != 0o755:
+        return (
+            DoctorCheck(
+                "binaries",
+                "agentkit-hooks-runner",
+                "warn",
+                f"installed copy mode is {oct(inst_stat.st_mode & 0o7777)}, expected 0o755",
                 hint=install_hint,
             ),
             source,
