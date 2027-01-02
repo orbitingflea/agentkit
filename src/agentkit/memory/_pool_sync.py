@@ -193,6 +193,21 @@ def _send_waiting_cards(client: StoreClient, state_dir: Path, result: PoolSync) 
     return has_sent
 
 
+def _validated_copy_target(root: Path, rel: str) -> tuple[str, Path]:
+    clean_rel = _validate_rel_v3_path(rel)
+    if clean_rel != rel:
+        raise ValidationError(
+            f"publish op path must be a normalized relative path inside v3/: {rel!r}"
+        )
+    target = _safe_pool_target(root, clean_rel)
+    parent = target.parent
+    while parent != root:
+        if parent.is_symlink():
+            raise AgentKitMemoryError(f"directory cannot be a symlink: {parent}")
+        parent = parent.parent
+    return clean_rel, target
+
+
 def _update_copy(client: StoreClient, root: Path, state_dir: Path) -> None:
     mark_pool_copy(root)
     version = client.request_json("GET", "/v1/pool")["version"]
@@ -206,8 +221,7 @@ def _update_copy(client: StoreClient, root: Path, state_dir: Path) -> None:
     with write_locked_pool(state_dir, Pool.SYNCED):
         ops = []
         for rel, text in sorted(changes.items()):
-            clean_rel = _validate_rel_v3_path(rel)
-            target = _safe_pool_target(root, clean_rel)
+            clean_rel, target = _validated_copy_target(root, rel)
             ops.append(
                 build_journal_op(
                     clean_rel,

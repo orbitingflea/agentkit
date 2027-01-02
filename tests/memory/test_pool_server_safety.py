@@ -9,7 +9,13 @@ from typing import Any, cast
 
 import pytest
 
-from agentkit.memory import AgentKitMemoryError, Pool, append_item, lint_store
+from agentkit.memory import (
+    AgentKitMemoryError,
+    Pool,
+    ValidationError,
+    append_item,
+    lint_store,
+)
 from agentkit.memory._compactor_tool_state import verify_requested_sources
 from agentkit.memory._pool_sync import PoolSnapshot, _update_copy
 from agentkit.store import StoreClient, StoreHttpError
@@ -399,4 +405,39 @@ def test_update_copy_empty_changes_skips_journal_and_validates_parent_symlink(
             state_dir,
         )
     assert snapshot_reads == 1
+    assert journal_calls == 1
+
+    (root / "v3" / "items").unlink()
+    (root / "v3" / "channels").mkdir()
+    (root / "v3" / "channels" / "global.md").write_text("keep", encoding="utf-8")
+
+    def read_then_in_root_link(
+        cls: type[PoolSnapshot], target_root: Path
+    ) -> PoolSnapshot:
+        snap = real_read_locked(target_root)
+        (target_root / "v3" / "items").symlink_to(target_root / "v3" / "channels")
+        return snap
+
+    monkeypatch.setattr(
+        PoolSnapshot, "read_locked", classmethod(read_then_in_root_link)
+    )
+    with pytest.raises(AgentKitMemoryError, match="directory cannot be a symlink"):
+        _update_copy(
+            cast(StoreClient, _FakeClient({"v3/items/s-3g0xjr20001.md": "new"})),
+            root,
+            state_dir,
+        )
+    assert journal_calls == 1
+
+    (root / "v3" / "items").unlink()
+    monkeypatch.setattr(PoolSnapshot, "read_locked", real_read_locked)
+    with pytest.raises(ValidationError, match="normalized relative path"):
+        _update_copy(
+            cast(StoreClient, _FakeClient({"v3/channels/global.md ": None})),
+            root,
+            state_dir,
+        )
+    assert (root / "v3" / "channels" / "global.md").read_text(
+        encoding="utf-8"
+    ) == "keep"
     assert journal_calls == 1
