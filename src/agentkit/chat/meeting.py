@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -42,16 +42,20 @@ logger = logging.getLogger("agentkit.chat.meeting")
 _TERMINAL_BOT_STATES = frozenset({"ended", "fatal_error"})
 _LAST_MESSAGES_TIMEOUT_S = 10.0
 _NAMES_RETRY_S = 30.0
+_MAX_PENDING_CLIPS = 32
+_MAX_TICK_CLIPS = 4
 
 
 @dataclass
 class _Meeting:
-    """One live call. `lock` guards state; `store_lock` serializes clip writes and close."""
+    """One live call. `cond` guards state and close waits; `store_lock` serializes writes."""
 
     bot_id: str
     segmenter: MultiSpeakerSegmenter
     chat: CallChat
-    lock: threading.Lock = field(default_factory=threading.Lock)
+    cond: threading.Condition = field(
+        default_factory=lambda: threading.Condition(threading.Lock())
+    )
     store_lock: threading.Lock = field(default_factory=threading.Lock)
     pending_clips: deque[AudioClip] = field(default_factory=deque)
     closing: bool = False
@@ -143,7 +147,7 @@ class MeetingAdapter:
         if meeting is None:
             yield None
             return
-        with meeting.lock:
+        with meeting.cond:
             yield None if meeting.closing or meeting.closed else meeting
 
     def _load_names(self, meeting: _Meeting) -> None:
@@ -305,7 +309,7 @@ class MeetingAdapter:
                 and data.get("new_state") in _TERMINAL_BOT_STATES
             ):
                 meeting.closing = True
-                meeting.pending_clips.extend(meeting.segmenter.flush_all())
+                self._enqueue_clips(meeting, meeting.segmenter.flush_all())
                 closing_meeting = meeting
         if closing_meeting is not None:
             self._finish_close(closing_meeting, data)
@@ -331,8 +335,9 @@ class MeetingAdapter:
         speaker_id = str(data.get("participant_uuid") or "mixed")
         with self._live(payload.get("bot_id")) as meeting:
             if meeting is not None:
-                meeting.pending_clips.extend(
-                    meeting.segmenter.push_pcm16(speaker_id, pcm, sample_rate=rate)
+                self._enqueue_clips(
+                    meeting,
+                    meeting.segmenter.push_pcm16(speaker_id, pcm, sample_rate=rate),
                 )
 
     def tick(self, now: float | None = None) -> None:
@@ -344,34 +349,39 @@ class MeetingAdapter:
             live_meeting: _Meeting | None = None
             with self._live(bot_id) as meeting:
                 if meeting is not None:
-                    meeting.pending_clips.extend(meeting.segmenter.tick(now=now))
+                    self._enqueue_clips(meeting, meeting.segmenter.tick(now=now))
                     live_meeting = meeting
                     if meeting.segmenter.has_pending_turn_endpoints(now=now):
                         segmenter = meeting.segmenter
             if live_meeting is not None:
-                self._drain_clips(live_meeting)
+                self._drain_clips(live_meeting, max_clips=_MAX_TICK_CLIPS)
             if segmenter is not None:
                 segmenter.check_turn_endpoints(now=now)
                 live_meeting = None
                 with self._live(bot_id) as meeting:
                     if meeting is not None:
-                        meeting.pending_clips.extend(meeting.segmenter.tick(now=now))
+                        self._enqueue_clips(meeting, meeting.segmenter.tick(now=now))
                         live_meeting = meeting
                 if live_meeting is not None:
-                    self._drain_clips(live_meeting)
+                    self._drain_clips(live_meeting, max_clips=_MAX_TICK_CLIPS)
+
+    def _wait_closing(self, meeting: _Meeting) -> None:
+        while meeting.closing and not meeting.closed:
+            meeting.cond.wait()
 
     def flush_all(self) -> None:
         """Flush buffered audio across all active meetings on shutdown."""
         with self._lock:
-            bot_ids = list(self._meetings)
-        for bot_id in bot_ids:
-            live_meeting: _Meeting | None = None
-            with self._live(bot_id) as meeting:
-                if meeting is not None:
-                    meeting.pending_clips.extend(meeting.segmenter.flush_all())
-                    live_meeting = meeting
-            if live_meeting is not None:
-                self._drain_clips(live_meeting)
+            meetings = list(self._meetings.values())
+        for meeting in meetings:
+            with meeting.cond:
+                self._wait_closing(meeting)
+                if meeting.closed:
+                    continue
+                self._enqueue_clips(meeting, meeting.segmenter.flush_all())
+            self._drain_clips(meeting)
+            with meeting.cond:
+                self._wait_closing(meeting)
 
     def handle_control_command(
         self, session_id: str, cmd: str, args: dict[str, Any]
@@ -393,23 +403,53 @@ class MeetingAdapter:
         router.wake(ingested.thread.id, sync=False)
         return ingested
 
-    def _drain_clips(self, meeting: _Meeting, *, allow_closing: bool = False) -> None:
+    def _enqueue_clips(self, meeting: _Meeting, clips: Iterable[AudioClip]) -> None:
+        dropped = 0
+        for clip in clips:
+            if len(meeting.pending_clips) >= _MAX_PENDING_CLIPS:
+                meeting.pending_clips.popleft()
+                dropped += 1
+            meeting.pending_clips.append(clip)
+        if dropped:
+            logger.warning(
+                "Dropped %d queued audio clip(s) for meeting %s: encoding fell behind",
+                dropped,
+                meeting.bot_id,
+            )
+
+    def _drain_clips(self, meeting: _Meeting, *, max_clips: int | None = None) -> None:
         with meeting.store_lock:
-            self._drain_clips_locked(meeting, allow_closing=allow_closing)
+            self._drain_clips_locked(meeting, max_clips=max_clips)
 
     def _drain_clips_locked(
-        self, meeting: _Meeting, *, allow_closing: bool = False
+        self,
+        meeting: _Meeting,
+        *,
+        allow_closing: bool = False,
+        max_clips: int | None = None,
     ) -> None:
+        budget: int | None = None
         while True:
-            with meeting.lock:
+            with meeting.cond:
                 if (
                     meeting.closed
                     or (meeting.closing and not allow_closing)
                     or not meeting.pending_clips
                 ):
                     return
+                if max_clips is not None:
+                    if budget is None:
+                        budget = min(max_clips, len(meeting.pending_clips))
+                    if budget <= 0:
+                        return
+                    budget -= 1
                 clip = meeting.pending_clips.popleft()
-            ingest_clip(partial(self._store, meeting), clip)
+            try:
+                ingest_clip(partial(self._store, meeting), clip)
+            except BaseException:
+                with meeting.cond:
+                    meeting.pending_clips.appendleft(clip)
+                raise
 
     def _store_chat(
         self, meeting: _Meeting, data: Mapping[str, Any], bot_name: str
@@ -432,18 +472,25 @@ class MeetingAdapter:
         failed = state == "fatal_error" or event == "could_not_join_meeting"
         level = logging.WARNING if failed else logging.INFO
         logger.log(level, "Meeting bot %s left (%s)", meeting.bot_id, detail)
-        with meeting.store_lock:
-            self._drain_clips_locked(meeting, allow_closing=True)
-            if failed:
-                self._store(
-                    meeting,
-                    f"[meeting] Bot failed to join or left with error ({detail}).",
-                )
-            self._bound_router().core.on_close(self._project, meeting.bot_id)
-            with meeting.lock:
-                meeting.closed = True
-        with self._lock:
-            self._meetings.pop(meeting.bot_id, None)
+        try:
+            with meeting.store_lock:
+                self._drain_clips_locked(meeting, allow_closing=True)
+                if failed:
+                    self._store(
+                        meeting,
+                        f"[meeting] Bot failed to join or left with error ({detail}).",
+                        ext_id=f"meeting-failed:{meeting.bot_id}",
+                    )
+                self._bound_router().core.on_close(self._project, meeting.bot_id)
+                with meeting.cond:
+                    meeting.closed = True
+            with self._lock:
+                self._meetings.pop(meeting.bot_id, None)
+        finally:
+            with meeting.cond:
+                if not meeting.closed:
+                    meeting.closing = False
+                meeting.cond.notify_all()
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
