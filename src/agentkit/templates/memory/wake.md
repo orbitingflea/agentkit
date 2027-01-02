@@ -16,6 +16,9 @@ Wake: ${kind} on channel `${channel}` (${reason})
 <!-- not_in_store -->
 - ${id}: [source_not_in_store: delete this card unless an open conflict names it]
 
+<!-- redirected -->
+- ${id}: [redirected to ${targets}]
+
 <!-- verified -->
 - ${id} (${ref}) [verified, receipt issued]:
 ${excerpt}

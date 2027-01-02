@@ -86,6 +86,8 @@ def format_conflict_line(rec: ConflictRecord) -> str:
         parts.append(f"redirected_to={','.join(rec.resolved_partner_ids)}")
     if rec.status == "orphaned_synced_partner":
         parts.append(render("memory/slice#orphan"))
+    elif rec.status == "partner_changed":
+        parts.append(render("memory/slice#partner_changed"))
     if rec.partner_snapshot is not None:
         snap = rec.partner_snapshot
         parts.append(f"partner_snapshot=[{snap.id} as_of={snap.as_of}: {snap.summary}]")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -200,16 +200,19 @@ class OpState:
             t in self.synced_items for t in self._synced_redirect_targets(iid)
         )
 
-    def add_resolved(self, id_x: str, id_y: str) -> None:
-        pair = canonical_conflict_pair(id_x, id_y)
-        if pair not in self._seen_resolved:
-            self._seen_resolved.add(pair)
-            self.resolved_pairs.append(pair)
+    def _track_pair_reads(self, pair: tuple[str, str]) -> None:
         for pid in pair:
             if pool_for_item_id(pid) is self.pool:
                 self.track_read(item_rel_path(pid))
             elif self.pool is Pool.LOCAL:
                 self._track_synced_partner(pid)
+
+    def add_resolved(self, id_x: str, id_y: str) -> None:
+        pair = canonical_conflict_pair(id_x, id_y)
+        if pair not in self._seen_resolved:
+            self._seen_resolved.add(pair)
+            self.resolved_pairs.append(pair)
+        self._track_pair_reads(pair)
 
     def ch_count(self, iid: str) -> int:
         return sum(1 for ch in self.channels.values() if iid in ch.members)
@@ -224,6 +227,7 @@ class OpState:
         as_of: str,
     ) -> None:
         validate_as_of(as_of)
+        prev_raw = self.item_bytes.get(iid)
         raw = format_item(
             iid, kw, summ, srcs, body, as_of=as_of, recorded_at=self.now_iso
         ).encode("utf-8")
@@ -241,6 +245,14 @@ class OpState:
             path=Path(item_rel_path(iid)),
             revision=rev,
         )
+        if prev_raw is not None and raw != prev_raw:
+            for pair, rec in list(self.conflicts.items()):
+                if rec.id_a == iid and rec.rev_a != rev.sha256:
+                    self.conflicts[pair] = replace(rec, rev_a=rev.sha256)
+                    self._track_pair_reads(pair)
+                elif rec.id_b == iid and rec.rev_b != rev.sha256:
+                    self.conflicts[pair] = replace(rec, rev_b=rev.sha256)
+                    self._track_pair_reads(pair)
 
     def remove_item(self, iid: str, *, reason: str) -> None:
         self.live_items.pop(iid, None)
@@ -281,16 +293,17 @@ class OpState:
             self.synced_read_deps[item_rel_path(id_b)] = s_item.revision.sha256
             rev_b = s_item.revision.sha256
             snap = partner_snapshot_from_item(s_item)
-        if (id_a, id_b) not in self.conflicts:
-            self.conflicts[(id_a, id_b)] = ConflictRecord(
-                id_a=id_a,
-                id_b=id_b,
-                rev_a=hashlib.sha256(self.item_bytes[id_a]).hexdigest(),
-                rev_b=rev_b,
-                noted_at=self.now_iso,
-                status="open",
-                partner_snapshot=snap,
-            )
+        existing = self.conflicts.get((id_a, id_b))
+        self.conflicts[(id_a, id_b)] = ConflictRecord(
+            id_a=id_a,
+            id_b=id_b,
+            rev_a=hashlib.sha256(self.item_bytes[id_a]).hexdigest(),
+            rev_b=rev_b,
+            noted_at=existing.noted_at if existing is not None else self.now_iso,
+            recheck_after=existing.recheck_after if existing is not None else None,
+            status="open",
+            partner_snapshot=snap,
+        )
 
     def apply_resolve_conflict(self, raw_op: Mapping[str, Any]) -> None:
         id_x = validate_item_id(req_str(raw_op, "id_a", "resolve_conflict"))
