@@ -13,7 +13,11 @@ from agentkit.memory import (
     StoreLayout,
     ValidationError,
 )
-from agentkit.memory._delivery_state import pending_posts, settle_replayed_posts
+from agentkit.memory._delivery_state import (
+    log_delivery,
+    pending_posts,
+    settle_replayed_posts,
+)
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._replay import ReplayPlan, fits_hook_reply, plan_replay
@@ -227,12 +231,20 @@ def replay_session(
             unsent=unsent_grades,
             host_config=host_config,
         )
-        if unsent:
-            settle_replayed_posts(
-                state,
-                state_dir,
-                unsent,
-                {m.id for m in plan.replayed_items},
+        replayed_ids = {m.id for m in plan.replayed_items}
+        logged_ids = (
+            settle_replayed_posts(state, state_dir, unsent, replayed_ids)
+            if unsent
+            else set()
+        )
+        direct_replayed = [
+            m.id
+            for m in plan.replayed_items
+            if m.id not in logged_ids and m.id not in state.read
+        ]
+        if direct_replayed:
+            log_delivery(
+                state_dir, {"session": session, "event": "PostCompact"}, direct_replayed
             )
         state.reset_after_replay(plan.replayed_items, plan.replayed_conflicts)
         if plan.overflow:

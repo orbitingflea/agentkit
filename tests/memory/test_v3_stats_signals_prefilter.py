@@ -8,7 +8,16 @@ from pathlib import Path
 
 import pytest
 
-from agentkit.memory import CompactorConfig, Pool, format_channel, init_v3_pool
+from agentkit.memory import (
+    CompactorConfig,
+    ConflictRecord,
+    Pool,
+    format_channel,
+    format_conflicts_json,
+    init_v3_pool,
+    read_item,
+    replay_session,
+)
 from agentkit.memory._compactor_context import (
     channel_sections,
     item_created_epoch,
@@ -473,3 +482,152 @@ def test_compute_channel_signals_single_pass_preserves_window_used_and_old_sessi
     assert sig.zero_read_ids == (id_zero,)
     assert reverse_selector_scans == 1
     assert selector_parsed == 3
+
+
+def test_compute_channel_signals_enforces_exact_cutoff_for_deliveries_within_reverse_slack(
+    tmp_path: Path,
+) -> None:
+    """Deliveries within the 60s reverse-scan slack before cutoff do not count as recent use."""
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    state.mkdir()
+    now = datetime.datetime(2026, 12, 26, tzinfo=datetime.UTC).timestamp()
+
+    def _add(kw: str) -> str:
+        iid, res = append_item(
+            synced,
+            Pool.SYNCED,
+            state_dir=state,
+            host_tag="ef",
+            keywords=kw,
+            summary=f"Summary {kw}.",
+            sources=(SRC,),
+            body=f"Body {kw}.",
+            recorded_at=_iso(now, 40 * 86400),
+            auto_commit=False,
+        )
+        assert res.status == "applied"
+        return iid
+
+    id_just_before = _add("just-before")
+    id_out_of_order = _add("out-of-order")
+    id_seed = _add("seed")
+    (synced / "v3" / "channels" / "global.md").write_text(
+        format_channel(
+            "global",
+            "Global",
+            "always",
+            "2026-12-01",
+            (id_just_before, id_out_of_order, id_seed),
+        ),
+        encoding="utf-8",
+    )
+
+    # Out-of-order row at cutoff+5s precedes row at cutoff-30s (within 60s slack).
+    sel_rows = [
+        {
+            "ts": _iso(now, 25 * 86400),
+            "session": "s-seed",
+            "status": "ok",
+            "newly_injected": [id_seed],
+        },
+        {
+            "ts": _iso(now, 14 * 86400 - 5),
+            "session": "s-ooo",
+            "status": "ok",
+            "newly_injected": [id_out_of_order],
+        },
+        {
+            "ts": _iso(now, 14 * 86400 + 30),
+            "session": "s-slack",
+            "status": "ok",
+            "newly_injected": [id_just_before],
+        },
+    ]
+    (state / "selector.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in sel_rows), encoding="utf-8"
+    )
+
+    snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
+    all_epochs = {iid: item_created_epoch(iid, it) for iid, it in snap.items.items()}
+    sig = compute_channel_signals(
+        state, snap.routing, now=now, item_created_epochs=all_epochs
+    )["global"]
+    assert set(sig.zero_read_ids) == {id_just_before, id_seed}
+
+
+def test_compaction_replay_direct_bodies_count_as_recent_use(
+    tmp_path: Path,
+) -> None:
+    """Bodies shown directly during compaction replay (such as a conflict partner) count as used."""
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    state.mkdir()
+    now = datetime.datetime.now(datetime.UTC).timestamp()
+
+    def _add(kw: str) -> str:
+        iid, res = append_item(
+            synced,
+            Pool.SYNCED,
+            state_dir=state,
+            host_tag="gh",
+            keywords=kw,
+            summary=f"Summary {kw}.",
+            sources=(SRC,),
+            body=f"Body {kw}.",
+            recorded_at=_iso(now, 40 * 86400),
+            auto_commit=False,
+        )
+        assert res.status == "applied"
+        return iid
+
+    id_read = _add("read-item")
+    id_partner = _add("conflict-partner")
+    id_unused = _add("unused-item")
+    (synced / "v3" / "channels" / "global.md").write_text(
+        format_channel(
+            "global",
+            "Global",
+            "always",
+            "2026-12-01",
+            (id_read, id_partner, id_unused),
+        ),
+        encoding="utf-8",
+    )
+
+    read_item(synced, None, id_read, session="s-replay", state_dir=state)
+    snap_before = load_pool_snapshot(
+        synced, Pool.SYNCED, synced_root=None, state_dir=state
+    )
+    id_a, id_b = sorted((id_read, id_partner))
+    (synced / "v3" / "conflicts.json").write_text(
+        format_conflicts_json(
+            [
+                ConflictRecord(
+                    id_a=id_a,
+                    id_b=id_b,
+                    rev_a=snap_before.items[id_a].revision.sha256,
+                    rev_b=snap_before.items[id_b].revision.sha256,
+                    noted_at=_iso(now, 10),
+                )
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    plan = replay_session(synced, None, session="s-replay", state_dir=state)
+    assert {m.id for m in plan.replayed_items} == {id_read, id_partner}
+
+    # Seed an older telemetry row so zero_read_ready is True.
+    old_row = json.dumps(
+        {"ts": _iso(now, 20 * 86400), "id": id_read, "session": "s-old"}
+    )
+    tel_path = state / "telemetry.jsonl"
+    tel_path.write_text(old_row + "\n" + tel_path.read_text("utf-8"), encoding="utf-8")
+
+    snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
+    all_epochs = {iid: now - 40 * 86400 for iid in snap.items}
+    sig = compute_channel_signals(
+        state, snap.routing, now=now + 5, item_created_epochs=all_epochs
+    )["global"]
+    assert sig.zero_read_ids == (id_unused,)
