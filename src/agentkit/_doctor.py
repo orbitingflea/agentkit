@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentkit import __version__
-from agentkit.agent._platform import IS_WINDOWS, find_program
+from agentkit.agent._platform import IS_WINDOWS
 from agentkit.modules import MODULES, WINDOWS_MODULES, enabled
 
 Status = Literal["ok", "warn", "error"]
@@ -132,7 +132,7 @@ def check_runtimes() -> tuple[list[DoctorCheck], str | None]:
     py_ver = f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     checks: list[DoctorCheck] = [DoctorCheck("runtimes", "python", "ok", py_ver)]
 
-    node_path = find_program("node")
+    node_path = shutil.which("node")
     usable_node: str | None = None
     if not node_path:
         checks.append(
@@ -190,7 +190,7 @@ def check_runtimes() -> tuple[list[DoctorCheck], str | None]:
                     DoctorCheck("runtimes", "node", "ok", f"{raw} ({node_path})")
                 )
 
-    git_path = find_program("git")
+    git_path = shutil.which("git")
     checks.append(
         DoctorCheck("runtimes", "git", "ok", git_path)
         if git_path
