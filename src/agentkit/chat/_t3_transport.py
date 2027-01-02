@@ -5,11 +5,9 @@ from __future__ import annotations
 import contextlib
 import errno
 import http.client
-import ipaddress
 import os
 import selectors
 import socket
-import ssl
 import threading
 import time
 import urllib.request
@@ -31,7 +29,6 @@ class CloseTracker:
         self._closed_error = closed_error
         self._closed = threading.Event()
         self._lock = threading.Lock()
-        self._cond = threading.Condition(self._lock)
         self._local = threading.local()
         self._connect_wakes: set[int] = set()
         self._http_socks: set[socket.socket] = set()
@@ -57,7 +54,6 @@ class CloseTracker:
         """Abort every active HTTP socket, connect attempt, and WebSocket."""
         with self._lock:
             self._closed.set()
-            self._cond.notify_all()
             for wake_w in self._connect_wakes:
                 with contextlib.suppress(OSError):
                     os.write(wake_w, b"\x01")
@@ -71,51 +67,6 @@ class CloseTracker:
         for ws in ws_conns:
             with contextlib.suppress(OSError):
                 ws.close_socket()
-
-    def _resolve_host(self, host: str, port: int, deadline: float | None) -> list[Any]:
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            pass
-        else:
-            return socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
-        result: list[Any] | None = None
-        error: BaseException | None = None
-        done = False
-
-        def resolve() -> None:
-            nonlocal result, error, done
-            res: list[Any] | None = None
-            err: BaseException | None = None
-            try:
-                res = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
-            except Exception as exc:  # noqa: BLE001
-                err = exc
-            finally:
-                with self._cond:
-                    result = res
-                    error = err
-                    done = True
-                    self._cond.notify_all()
-
-        threading.Thread(
-            target=resolve, name="agentkit-dns-resolve", daemon=True
-        ).start()
-        with self._cond:
-            while not done:
-                if self._closed.is_set():
-                    raise RuntimeError(self._closed_error)
-                remaining = None if deadline is None else deadline - time.monotonic()
-                if remaining is not None and remaining <= 0.0:
-                    raise TimeoutError("timed out")
-                self._cond.wait(remaining)
-            if self._closed.is_set():
-                raise RuntimeError(self._closed_error)
-            if error is not None:
-                raise error
-            if result is None:
-                raise OSError("address resolution failed")
-            return result
 
     def create_connection(
         self,
@@ -132,7 +83,7 @@ class CloseTracker:
             else None
         )
         deadline = time.monotonic() + timeout_s if timeout_s is not None else None
-        infos = self._resolve_host(host, port, deadline)
+        infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
         if not infos:
             raise OSError("getaddrinfo returns an empty list")
         last_err: OSError | None = None
@@ -238,23 +189,13 @@ class CloseTracker:
         proxy: str | Literal[True] | None = True,
     ) -> ClientConnection:
         """Open a WebSocket with TCP, TLS, and upgrade handshake abortable on close."""
-        from websockets.sync.client import (
-            USER_AGENT,
-            Deadline,
-            connect,
-            parse_proxy,
-            prepare_connect_request,
-            read_connect_response,
-        )
+        from websockets.sync.client import connect
         from websockets.uri import get_proxy, parse_uri
 
         self.check_open()
         ws_uri = parse_uri(url)
         effective_proxy = get_proxy(ws_uri) if proxy is True else proxy
-        proxy_parsed = (
-            parse_proxy(effective_proxy) if effective_proxy is not None else None
-        )
-        if proxy_parsed is not None and proxy_parsed.scheme not in ("http", "https"):
+        if effective_proxy is not None:
             try:
                 ws = connect(
                     url,
@@ -274,12 +215,7 @@ class CloseTracker:
                 raise RuntimeError(self._closed_error)
             return ws
         deadline = time.monotonic() + open_timeout
-        target = (
-            (proxy_parsed.host, proxy_parsed.port)
-            if proxy_parsed is not None
-            else (ws_uri.host, ws_uri.port)
-        )
-        raw_sock = self.create_connection(target, open_timeout)
+        raw_sock = self.create_connection((ws_uri.host, ws_uri.port), open_timeout)
         raw_sock.settimeout(None)
         abort_handle = self._register_http(raw_sock)
         if abort_handle is None:
@@ -288,38 +224,13 @@ class CloseTracker:
             with contextlib.suppress(OSError):
                 raw_sock.close()
             raise RuntimeError(self._closed_error)
-        tunnel_sock: socket.socket = raw_sock
-        proxy_ssl: ssl.SSLContext | None = None
         try:
-            if proxy_parsed is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("timed out")
-                if proxy_parsed.scheme == "https":
-                    proxy_ssl = ssl.create_default_context()
-                    tunnel_sock.settimeout(remaining)
-                    tunnel_sock = proxy_ssl.wrap_socket(
-                        tunnel_sock, server_hostname=proxy_parsed.host
-                    )
-                    tunnel_sock.settimeout(None)
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("timed out")
-                tunnel_sock.settimeout(remaining)
-                tunnel_sock.sendall(
-                    prepare_connect_request(proxy_parsed, ws_uri, USER_AGENT)
-                )
-                tunnel_sock.settimeout(None)
-                read_connect_response(
-                    tunnel_sock, Deadline(max(0.0, deadline - time.monotonic()))
-                )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("timed out")
             ws = connect(
                 url,
-                sock=tunnel_sock,
-                proxy_ssl=proxy_ssl,
+                sock=raw_sock,
                 open_timeout=remaining,
                 close_timeout=close_timeout,
                 max_size=max_size,
@@ -332,10 +243,7 @@ class CloseTracker:
             return ws
         except BaseException as exc:
             with contextlib.suppress(OSError):
-                tunnel_sock.close()
-            if tunnel_sock is not raw_sock:
-                with contextlib.suppress(OSError):
-                    raw_sock.close()
+                raw_sock.close()
             if (
                 self._closed.is_set()
                 and isinstance(exc, Exception)
