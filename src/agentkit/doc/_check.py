@@ -192,23 +192,34 @@ def _extract_frontmatter(text: str) -> tuple[_Frontmatter, str]:
     return _Frontmatter(True, True, page_type, description, source_ids), body
 
 
+def _is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
+    if fence_char not in line:
+        return False
+    stripped = line.strip(" \t")
+    if stripped.startswith(">"):
+        stripped = stripped[1:].lstrip(" \t")
+    return (
+        len(stripped) >= fence_len
+        and stripped[0] == fence_char
+        and not stripped.strip(fence_char)
+    )
+
+
 def _strip_code(body: str) -> list[str]:
     out: list[str] = []
     fence_char = ""
     fence_len = 0
     prev_blank = True
     in_indented = False
+    has_backtick = False
     for line in body.split("\n"):
         if fence_char:
-            if re.match(
-                rf"^[ \t]*(?:>[ \t]*)?{re.escape(fence_char)}{{{fence_len},}}[ \t]*$",
-                line,
-            ):
+            if _is_fence_close(line, fence_char, fence_len):
                 fence_char = ""
                 fence_len = 0
             out.append("")
             continue
-        if match := _FENCE_OPEN_RE.match(line):
+        if ("```" in line or "~~~" in line) and (match := _FENCE_OPEN_RE.match(line)):
             fence_char = match.group(1)[0]
             fence_len = len(match.group(1))
             prev_blank = False
@@ -226,7 +237,11 @@ def _strip_code(body: str) -> list[str]:
             continue
         in_indented = False
         prev_blank = False
+        if "`" in line:
+            has_backtick = True
         out.append(line)
+    if not has_backtick:
+        return out
     cleaned = _INLINE_CODE_RE.sub(
         lambda m: "\n" * m.group(0).count("\n"), "\n".join(out)
     )
@@ -277,7 +292,12 @@ def _extract_links(lines: list[str]) -> list[str]:
     return targets
 
 
-def _check_link(repo_root: Path, page_path: Path, raw_target: str) -> str | None:
+def _check_link(
+    repo_root: Path,
+    page_path: Path,
+    raw_target: str,
+    link_cache: dict[Path, bool] | None = None,
+) -> str | None:
     target = raw_target.strip()
     if not target or target.startswith(("#", "//", "$")) or _SCHEME_RE.match(target):
         return None
@@ -292,17 +312,23 @@ def _check_link(repo_root: Path, page_path: Path, raw_target: str) -> str | None
         if decoded.startswith("/")
         else page_path.parent / decoded
     )
+    if link_cache is not None and candidate in link_cache:
+        return None if link_cache[candidate] else f"broken internal link: {raw_target}"
     try:
         resolved = candidate.resolve(strict=False)
-        if not resolved.is_relative_to(repo_root) or not resolved.exists():
-            return f"broken internal link: {raw_target}"
+        valid = resolved.is_relative_to(repo_root) and resolved.exists()
     except (OSError, ValueError):
-        return f"broken internal link: {raw_target}"
-    return None
+        valid = False
+    if link_cache is not None:
+        link_cache[candidate] = valid
+    return None if valid else f"broken internal link: {raw_target}"
 
 
-def check_page(repo_root: Path, rel_path: str) -> list[CheckIssue]:
-    """Run deterministic OKF v0.2 checks on one Markdown page."""
+def _check_page(
+    repo_root: Path,
+    rel_path: str,
+    link_cache: dict[Path, bool],
+) -> list[CheckIssue]:
     page_path = repo_root / rel_path
     try:
         text = page_path.read_text(encoding="utf-8")
@@ -374,10 +400,15 @@ def check_page(repo_root: Path, rel_path: str) -> list[CheckIssue]:
         )
 
     for raw_target in _extract_links(body_lines):
-        if err := _check_link(repo_root, page_path, raw_target):
+        if err := _check_link(repo_root, page_path, raw_target, link_cache):
             issues.append(CheckIssue(rel_path, "broken_link", err))
 
     return issues
+
+
+def check_page(repo_root: Path, rel_path: str) -> list[CheckIssue]:
+    """Run deterministic OKF v0.2 checks on one Markdown page."""
+    return _check_page(repo_root, rel_path, {})
 
 
 def _check_size(repo: RepoConfig, root: Path, rel_path: str) -> list[CheckIssue]:
@@ -400,12 +431,13 @@ def check_repo(repo: RepoConfig) -> RepoCheckResult:
     root = ensure_git_repo(repo.path)
     files = list_markdown_files(repo)
     issues: list[CheckIssue] = []
+    link_cache: dict[Path, bool] = {}
     for rel in files:
         size_issues = _check_size(repo, root, rel)
         issues.extend(size_issues)
         if any(issue.code == "unreadable_file" for issue in size_issues):
             continue
-        issues.extend(check_page(root, rel))
+        issues.extend(_check_page(root, rel, link_cache))
     return RepoCheckResult(
         repo=repo.name,
         path=root,

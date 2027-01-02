@@ -5,12 +5,9 @@ from __future__ import annotations
 import re
 import shlex
 from dataclasses import dataclass
-from importlib.resources import files
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from agentkit._markdown import render
-from agentkit.agent import AgentKitAgentError, FullTools, HostWorkspace, LaunchConfig
-from agentkit.agent import run as agent_run
 from agentkit.doc._config import (
     ConfigError,
     DocConfig,
@@ -31,9 +28,23 @@ from agentkit.doc._git import (
 )
 from agentkit.doc._state import load_state
 
+if TYPE_CHECKING:
+    from agentkit.agent import CallResult
+
 ORGANIZER_ENV_VAR = "AGENTKIT_MEMORY_ORGANIZER"
-_SKILL_PATH = files("agentkit").joinpath("assets/doc/skills/agentkit-doc/SKILL.md")
 _TILDE_RUN_RE = re.compile(r"~+")
+
+
+def _skill_path() -> object:
+    from importlib.resources import files
+
+    return files("agentkit").joinpath("assets/doc/skills/agentkit-doc/SKILL.md")
+
+
+def agent_run(*args: Any, **kwargs: Any) -> CallResult:
+    from agentkit.agent import run as _run
+
+    return _run(*args, **kwargs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +91,8 @@ def build_incremental_prompt(
     state_dir: Path | None = None,
 ) -> str:
     """Render the verbatim incremental patrol prompt for one repository."""
+    from agentkit._markdown import render
+
     diff = collect_unconfirmed_diff(repo, status)
     shown = len(status.unconfirmed_commits)
     total = status.unconfirmed_commit_count
@@ -90,7 +103,7 @@ def build_incremental_prompt(
     )
     context = render(
         "doc/patrol_context#incremental",
-        skill_path=_SKILL_PATH,
+        skill_path=_skill_path(),
         repo_name=repo.name,
         repo_path=str(status.path),
         checkpoint=status.checkpoint or "none",
@@ -129,10 +142,12 @@ def build_refresh_prompt(
     state_dir: Path | None = None,
 ) -> str:
     """Render the verbatim folder-refresh patrol prompt for one repository folder."""
+    from agentkit._markdown import render
+
     folder_files = list_folder_markdown_files(repo, target_folder)
     context = render(
         "doc/patrol_context#refresh",
-        skill_path=_SKILL_PATH,
+        skill_path=_skill_path(),
         repo_name=repo.name,
         repo_path=str(repo_path),
         target_folder=target_folder,
@@ -172,6 +187,13 @@ def _invoke_patrol(
     patrol_cfg: PatrolConfig,
     target_folder: str | None = None,
 ) -> PatrolRunResult:
+    from agentkit.agent import (
+        AgentKitAgentError,
+        FullTools,
+        HostWorkspace,
+        LaunchConfig,
+    )
+
     tags = {"doc_repo": repo.name, "doc_patrol": mode}
     if target_folder is not None:
         tags["doc_folder"] = target_folder
