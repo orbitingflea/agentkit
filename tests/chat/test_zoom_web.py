@@ -567,6 +567,58 @@ def test_require_in_meeting_false_reload_resets_live_chat_and_preserves_initial_
         msgs = core.list_messages("zoom-web", "zoom-1")
         assert [m.addressed for m in msgs] == [False, True, False, False, True, True]
 
+    dom2 = FakeZoomDom(
+        ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(ZoomChatMessage("p0", "Alice", "before reload"),),
+        )
+    )
+    runtime2 = HearingRuntime()
+    adapter2 = ZoomWebAdapter(dom=dom2, meeting_key="zoom-2", require_in_meeting=False)
+    with chat(tmp_path / "stay-out", adapter2, runtime2) as (core2, router2):
+        adapter2.bind(router2)
+        poll(adapter2)
+        assert runtime2.calls == []
+
+        dom2.state = ZoomPageState(in_meeting=False, has_ended=False)
+        poll(adapter2)
+
+        dom2.state = ZoomPageState(
+            in_meeting=False,
+            has_ended=False,
+            chat_messages=(ZoomChatMessage("r0", "Alice", "before reload"),),
+        )
+        poll(adapter2)
+        assert runtime2.calls == []
+
+        dom2.state = ZoomPageState(
+            in_meeting=False,
+            has_ended=False,
+            chat_messages=(
+                ZoomChatMessage("r0", "Alice", "before reload"),
+                ZoomChatMessage("r1", "Bob", "live while controls hidden"),
+            ),
+        )
+        poll(adapter2)
+        wait_until(lambda: len(runtime2.calls) == 1)
+        assert "live while controls hidden" in runtime2.calls[0][1]
+
+        dom2.state = ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(
+                ZoomChatMessage("r0", "Alice", "before reload"),
+                ZoomChatMessage("r1", "Bob", "live while controls hidden"),
+                ZoomChatMessage("r2", "Carol", "live when controls return"),
+            ),
+        )
+        poll(adapter2)
+        wait_until(lambda: len(runtime2.calls) == 2)
+        assert "live when controls return" in runtime2.calls[1][1]
+        msgs2 = core2.list_messages("zoom-web", "zoom-2")
+        assert [m.addressed for m in msgs2] == [False, False, True, True]
+
 
 def test_concurrent_tick_and_flush_serialize_waiting_chat_and_room_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

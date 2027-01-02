@@ -202,7 +202,8 @@ class ZoomWebAdapter:
                 self._chat_state = "history"
             elif (
                 should_read_chat
-                and self._chat_state == "history"
+                and not has_left
+                and self._chat_state != "live"
                 and (state.chat_messages or state.chat_input_ready)
             ):
                 self._chat_state = "live"
