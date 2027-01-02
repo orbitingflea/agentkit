@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from fakes import (
@@ -153,7 +153,7 @@ _CACHE_VARS = (
 def test_prompt_caching_choice_replaces_inherited_claude_settings(
     runner: RunnerName,
     inherited: tuple[str, ...],
-    prompt_caching: Any,
+    prompt_caching: bool | Literal["5m", "1h"],
     chosen: str | None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

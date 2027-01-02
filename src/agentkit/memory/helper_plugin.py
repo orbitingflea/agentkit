@@ -61,7 +61,7 @@ from agentkit.memory._selector_snapshot import (
     extend_selector_snapshot,
     load_selector_snapshot,
 )
-from agentkit.memory._session_state import SessionDelivery
+from agentkit.memory._session_state import SessionDelivery, _SessionState
 
 __all__ = ["PLUGIN", "handle", "requests"]
 
@@ -275,10 +275,11 @@ def requests(ctx: Any) -> Sequence[Any]:
     )
     turn_ctx = format_turn_context(cwd, repo, prompts_text, delta_text)
     max_in, prompt_budget = _budget_from_ctx(ctx)
+    state = state_with_unsent(host_paths.state_dir, session_id)
     specs = build_wave0_specs(
         snapshot,
         turn_ctx,
-        scan_ids=_scan_ids(snapshot, host_paths, session_id),
+        scan_ids=_scan_ids(snapshot, host_paths, session_id, state=state),
         max_input_tokens=max_in,
         prompt_budget=prompt_budget,
     )
@@ -287,9 +288,7 @@ def requests(ctx: Any) -> Sequence[Any]:
         cwd=cwd,
         repo=repo,
         turn_context=turn_ctx,
-        task=state_with_unsent(host_paths.state_dir, session_id).task.extended(
-            asked, delta_text
-        ),
+        task=state.task.extended(asked, delta_text),
         page_item_ids={s.key: s.item_ids for s in specs},
         page_channel_slugs={s.key: s.channel_slugs for s in specs},
     )
@@ -303,7 +302,11 @@ def requests(ctx: Any) -> Sequence[Any]:
 
 
 def _scan_ids(
-    snapshot: SelectorSnapshot, host_paths: HostPaths, session_id: str
+    snapshot: SelectorSnapshot,
+    host_paths: HostPaths,
+    session_id: str,
+    *,
+    state: _SessionState | None = None,
 ) -> frozenset[str]:
     return frozenset(
         session_undelivered(
@@ -311,6 +314,7 @@ def _scan_ids(
             snapshot,
             state_dir=host_paths.state_dir,
             session_id=session_id,
+            state=state,
         )
     )
 
@@ -330,23 +334,32 @@ def _next_scan(
         for slug, ch in run.snapshot.routing.channels.items()
         if ch.scan == "matched" and ch.all_members
     }
-    nominated = merge_channel_nominations(
-        nominations, valid_matched, limit=max_channels
-    )
-    if not nominated:
+    ranked = merge_channel_nominations(nominations, valid_matched, limit=None)
+    if not ranked:
         return []
     run.snapshot = extend_selector_snapshot(
         run.snapshot,
         host_paths.layout,
         state_dir=host_paths.state_dir,
-        channel_slugs=nominated,
+        channel_slugs=ranked,
     )
+    scan_ids = _scan_ids(run.snapshot, host_paths, session_id)
+    nominated = tuple(
+        slug
+        for slug in ranked
+        if (ch := run.snapshot.routing.channels.get(slug)) is not None
+        and ch.scan == "matched"
+        and any(mid in scan_ids for mid in ch.all_members)
+    )[:max_channels]
+    if not nominated:
+        run.matched_channels = ()
+        return []
     run.matched_channels = nominated
     return build_wave1_specs(
         run.snapshot,
         nominated,
         run.turn_context,
-        scan_ids=_scan_ids(run.snapshot, host_paths, session_id),
+        scan_ids=scan_ids,
         max_input_tokens=max_input_tokens,
         prompt_budget=prompt_budget,
     )

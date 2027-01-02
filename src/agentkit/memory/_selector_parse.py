@@ -102,13 +102,13 @@ def merge_channel_nominations(
     page_nominations: Sequence[Sequence[str]],
     valid_matched_slugs: set[str] | frozenset[str],
     *,
-    limit: int = MAX_MATCHED_CHANNELS,
+    limit: int | None = MAX_MATCHED_CHANNELS,
 ) -> tuple[str, ...]:
-    """Merge the first `limit` channels of the `root` pages, those named first on a page first."""
+    """Merge the channels of the `root` pages, those named first on a page first."""
     ranks: dict[str, list[int]] = {}
     for page in page_nominations:
         named = [slug for slug in page if slug in valid_matched_slugs]
         for rank, slug in enumerate(named):
             ranks.setdefault(slug, []).append(rank)
     ranked = sorted(ranks, key=lambda s: (min(ranks[s]), -len(ranks[s])))
-    return tuple(ranked[:limit])
+    return tuple(ranked if limit is None else ranked[:limit])

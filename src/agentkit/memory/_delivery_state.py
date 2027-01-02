@@ -73,9 +73,11 @@ def session_undelivered(
     *,
     state_dir: Path,
     session_id: str,
+    state: _SessionState | None = None,
 ) -> tuple[str, ...]:
     """Return the live items of `item_ids` that a delivery to the session would include now."""
-    state = state_with_unsent(state_dir, session_id)
+    if state is None:
+        state = state_with_unsent(state_dir, session_id)
     return undelivered_ids(
         item_ids,
         snapshot,
