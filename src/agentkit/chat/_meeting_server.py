@@ -10,7 +10,7 @@ import logging
 import socket
 import threading
 import urllib.parse
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
@@ -101,6 +101,7 @@ class MeetingReceiverServer:
                 control = UnixRpcServer(
                     control_socket_path,
                     on_control,
+                    enter_request=self._enter_control_request,
                     fixed_path=True,
                     thread_name="agentkit-meeting-control",
                     closed_error="meeting control socket is closed",
@@ -134,6 +135,13 @@ class MeetingReceiverServer:
     def close(self) -> None:
         """Stop all listeners and wait for worker threads to exit."""
         self._life.close(on_mark=self._stop.set, after_mark=self._running.close)
+
+    @contextlib.contextmanager
+    def _enter_control_request(
+        self, token: str, _cmd: str, _args: dict[str, Any]
+    ) -> Generator[str]:
+        with self._life.enter():
+            yield token
 
     def _run_callback(self, fn: Callable[[], None]) -> bool:
         ctx = self._life.enter()

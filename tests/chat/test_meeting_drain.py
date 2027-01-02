@@ -192,3 +192,34 @@ def test_queue_overflow_preserves_final_part_of_open_utterance(
             and m.voice_part.role == "final"
         ]
         assert len(finals) == 1
+
+
+def test_evicting_open_utterance_final_clears_open_utterances_tracking() -> None:
+    from agentkit.chat._meeting_call import _MAX_PENDING_CLIPS, MeetingCall
+    from agentkit.chat._voice_connector import CallChat
+    from agentkit.chat._voice_segmenter import AudioClip, MultiSpeakerSegmenter
+
+    call = MeetingCall("bot_1", MultiSpeakerSegmenter(), CallChat())
+    total = _MAX_PENDING_CLIPS + 10
+    for idx in range(total):
+        uid = f"u-{idx}"
+        call._open_utterances.add(uid)
+        call.enqueue(
+            [
+                AudioClip(
+                    speaker_id="p_alice",
+                    speaker_name="Alice",
+                    wav_bytes=b"",
+                    duration_s=0.5,
+                    utterance_id=uid,
+                    kind="final",
+                    chunk_index=2,
+                )
+            ]
+        )
+
+    assert len(call._pending_clips) == _MAX_PENDING_CLIPS
+    assert len(call._open_utterances) == _MAX_PENDING_CLIPS
+    assert call._open_utterances == {
+        f"u-{idx}" for idx in range(total - _MAX_PENDING_CLIPS, total)
+    }

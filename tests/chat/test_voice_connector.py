@@ -133,7 +133,15 @@ def test_ingest_clip_skips_attachment_when_wav_empty(
 
 @pytest.mark.parametrize(
     "mode",
-    ["missing", "timeout", "nonzero", "invalid_output", "truncated_ftyp"],
+    [
+        "missing",
+        "timeout",
+        "nonzero",
+        "invalid_output",
+        "truncated_ftyp",
+        "empty_moov",
+        "non_audio_track",
+    ],
 )
 def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
     mode: str, monkeypatch: pytest.MonkeyPatch
@@ -150,6 +158,16 @@ def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
         if mode == "truncated_ftyp":
             Path(cmd[-1]).write_bytes(b"\x00\x00\x00\x1cftypM4A \x00\x00\x02\x00")
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if mode == "empty_moov":
+            Path(cmd[-1]).write_bytes(
+                b"\x00\x00\x00\x1cftypM4A \x00\x00\x02\x00M4A mp42isom"
+                b"\x00\x00\x00\x0cmoov\x00\x00\x00\x00"
+                b"\x00\x00\x00\x0cmdat\x01\x02\x03\x04"
+            )
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if mode == "non_audio_track":
+            Path(cmd[-1]).write_bytes(FAKE_M4A.replace(b"soun", b"vide", 1))
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
         Path(cmd[-1]).write_bytes(b"not-an-m4a")
         return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
@@ -158,3 +176,17 @@ def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
     [(name, audio)] = files
     assert re.fullmatch(r"recording-\d{13}\.wav", name)
     assert audio == clip.wav_bytes
+
+
+def test_has_ffmpeg_aac_requires_ipod_muxer(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "-encoders" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, " A..... aac  AAC\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "  E mp4  MP4\n", "")
+
+    has_ffmpeg_aac.cache_clear()
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    try:
+        assert has_ffmpeg_aac() is False
+    finally:
+        has_ffmpeg_aac.cache_clear()
