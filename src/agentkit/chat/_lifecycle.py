@@ -104,13 +104,15 @@ class Lifecycle:
         try:
             if after_mark is not None:
                 after_mark()
-            with self._cond:
-                while self._active > 0 or not self._idle():
-                    self._cond.wait()
         finally:
-            with self._cond:
-                self._close_done = True
-                self._cond.notify_all()
+            try:
+                with self._cond:
+                    while self._active > 0 or not self._idle():
+                        self._cond.wait()
+            finally:
+                with self._cond:
+                    self._close_done = True
+                    self._cond.notify_all()
 
     def wake_if_idle(self) -> None:
         """Notify close waiters when no action is active and `idle()` holds.

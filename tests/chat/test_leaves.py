@@ -290,3 +290,41 @@ def test_lifecycle_close_releases_waiters_if_on_mark_raises() -> None:
         life.close(on_mark=lambda: (_ for _ in ()).throw(RuntimeError("boom")))
     # A subsequent close() must return immediately instead of deadlocking.
     life.close()
+
+
+def test_lifecycle_close_drains_active_work_if_after_mark_raises() -> None:
+    cond = threading.Condition()
+    life = Lifecycle(cond, "Thing")
+    entered, release, finished = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+
+    def work() -> None:
+        with life.enter():
+            entered.set()
+            assert release.wait(timeout=2.0)
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    assert entered.wait(timeout=2.0)
+    errors: list[BaseException] = []
+
+    def run_close() -> None:
+        try:
+            life.close(after_mark=lambda: (_ for _ in ()).throw(OSError("unlink")))
+        except OSError as exc:
+            errors.append(exc)
+        finally:
+            finished.set()
+
+    closer = threading.Thread(target=run_close)
+    closer.start()
+    assert not finished.wait(timeout=0.05)
+    release.set()
+    worker.join(timeout=2.0)
+    closer.join(timeout=2.0)
+    assert finished.is_set()
+    assert len(errors) == 1
+    life.close()

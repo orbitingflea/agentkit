@@ -133,18 +133,7 @@ class MeetingReceiverServer:
 
     def close(self) -> None:
         """Stop all listeners and wait for worker threads to exit."""
-        err: BaseException | None = None
-
-        def stop_listeners() -> None:
-            nonlocal err
-            try:
-                self._running.close()
-            except BaseException as exc:
-                err = exc
-
-        self._life.close(on_mark=self._stop.set, after_mark=stop_listeners)
-        if err is not None:
-            raise err
+        self._life.close(on_mark=self._stop.set, after_mark=self._running.close)
 
     def _run_callback(self, fn: Callable[[], None]) -> bool:
         ctx = self._life.enter()
