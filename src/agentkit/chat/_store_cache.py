@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import bisect
-import dataclasses
 import errno
 import os
 import stat
+import sys
+import time
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from agentkit.chat import _log
@@ -21,6 +22,17 @@ StatSig = tuple[int, int, int, int, int]
 _SCAN_ERRS = (OSError, UnicodeDecodeError, ValueError, TypeError, RecursionError)
 _MISSING_DIR_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
 _ReadThreadFn = Callable[[Path], tuple[StatSig, Thread]]
+_CLOCK_REALTIME_COARSE = 5
+_DIR_SETTLE_NS = 20_000_000
+
+
+def _dir_clock_ns() -> int:
+    if sys.platform == "linux":
+        try:
+            return time.clock_gettime_ns(_CLOCK_REALTIME_COARSE)
+        except OSError:
+            pass
+    return time.time_ns() - _DIR_SETTLE_NS
 
 
 def stat_sig(st: os.stat_result) -> StatSig:
@@ -34,19 +46,8 @@ def stat_sig_or_none(path: Path) -> StatSig | None:
         return None
 
 
-def clone_thread(t: Thread) -> Thread:
-    return Thread(
-        t.id,
-        t.key,
-        t.title,
-        t.session_id,
-        t.status,
-        t.title_auto,
-        t.title_prev,
-        t.title_shown,
-        t.adoption_floor,
-        t.follow,
-    )
+def _settled_dir_sig(st: os.stat_result, clock_ns: int) -> StatSig | None:
+    return stat_sig(st) if max(st.st_mtime_ns, st.st_ctime_ns) < clock_ns else None
 
 
 @dataclass(slots=True)
@@ -106,6 +107,7 @@ class ProjectMetaCache:
     def remove(self, tid: str) -> None:
         self._drop_valid(tid)
         self.corrupt.discard(tid)
+        self.dir_sig = None
         if tid in self.tid_set:
             self.tid_set.remove(tid)
             idx = bisect.bisect_left(self.tids, tid)
@@ -136,24 +138,19 @@ class MetaCache:
     ) -> tuple[ProjectMetaCache | None, bool, dict[str, Exception]]:
         try:
             st = os.stat(d)
-        except OSError as exc:
-            self._projects.pop(p, None)
-            if exc.errno in _MISSING_DIR_ERRNOS:
+            if not stat.S_ISDIR(st.st_mode):
+                self._projects.pop(p, None)
                 return None, False, {}
-            raise
-        if not stat.S_ISDIR(st.st_mode):
-            self._projects.pop(p, None)
-            return None, False, {}
-        dsig = stat_sig(st)
-        old = self._projects.get(p)
-        if old is not None and old.dir_sig == dsig:
-            return old, False, {}
-        old_entries = old.entries if old is not None else {}
-        tid_set: set[str] = set()
-        entries: dict[str, MetaEntry] = {}
-        corrupt: set[str] = set()
-        errors: dict[str, Exception] = {}
-        try:
+            dsig = stat_sig(st)
+            old = self._projects.get(p)
+            if old is not None and old.dir_sig == dsig:
+                return old, False, {}
+            clock_ns = _dir_clock_ns()
+            old_entries = old.entries if old is not None else {}
+            tid_set: set[str] = set()
+            entries: dict[str, MetaEntry] = {}
+            corrupt: set[str] = set()
+            errors: dict[str, Exception] = {}
             with os.scandir(d) as it:
                 for de in it:
                     name = de.name
@@ -185,7 +182,9 @@ class MetaCache:
             entry = entries.get(tid)
             if entry is not None:
                 by_key.setdefault(entry.thread.key, []).append(tid)
-        proj = ProjectMetaCache(dsig, tids, tid_set, entries, corrupt, by_key)
+        proj = ProjectMetaCache(
+            _settled_dir_sig(st, clock_ns), tids, tid_set, entries, corrupt, by_key
+        )
         self._projects[p] = proj
         return proj, True, errors
 
@@ -213,15 +212,12 @@ class MetaCache:
             stale.append(tid)
         for tid in missing:
             proj.remove(tid)
-        if missing:
-            proj.dir_sig = None
         for tid in stale:
             fpath = f"{d_str}/{tid}.json"
             try:
                 rsig, thread = self._read(Path(fpath))
             except FileNotFoundError:
                 proj.remove(tid)
-                proj.dir_sig = None
             except _SCAN_ERRS as exc:
                 proj.mark_corrupt(tid)
                 errors[tid] = exc
@@ -236,12 +232,11 @@ class MetaCache:
             if proj is not None:
                 prev = proj.entries.get(tid)
                 if prev is not None and prev.sig == fsig:
-                    return clone_thread(prev.thread)
+                    return replace(prev.thread)
             rsig, thread = self._read(path)
         except FileNotFoundError:
             if proj is not None and tid in proj.tid_set:
                 proj.remove(tid)
-                proj.dir_sig = None
             return None
         except _SCAN_ERRS:
             if proj is not None and tid in proj.tid_set:
@@ -254,7 +249,7 @@ class MetaCache:
             if tid not in proj.tid_set:
                 proj.dir_sig = None
             proj.put_valid(tid, MetaEntry(rsig, thread, str(path)))
-        return clone_thread(thread)
+        return replace(thread)
 
     def has_exact(self, p: str, tid: str, d: str) -> bool:
         try:
@@ -299,7 +294,6 @@ class MetaCache:
             pr.dir_sig = stat_sig_or_none(path.parent) if pre_synced else None
         elif pr is not None:
             pr.remove(tid)
-            pr.dir_sig = None
 
     def _validated(self, p: str, d: Path) -> ProjectMetaCache | None:
         pr, scanned, errs = self.sync_dir(p, d)
@@ -312,7 +306,7 @@ class MetaCache:
     def list_all(self, p: str, d: Path) -> list[Thread]:
         if (pr := self._validated(p, d)) is None:
             return []
-        return [clone_thread(pr.entries[tid].thread) for tid in pr.tids]
+        return [replace(pr.entries[tid].thread) for tid in pr.tids]
 
     def list_all_with_mtime(
         self, p: str, d: Path, status: str | None = None
@@ -320,7 +314,7 @@ class MetaCache:
         if (pr := self._validated(p, d)) is None:
             return []
         return [
-            (clone_thread(e.thread), (e.sig[3] // 10**9) + (e.sig[3] % 10**9) * 1e-9)
+            (replace(e.thread), (e.sig[3] // 10**9) + (e.sig[3] % 10**9) * 1e-9)
             for tid in pr.tids
             for e in (pr.entries[tid],)
             if status is None or e.thread.status == status
@@ -337,7 +331,7 @@ class MetaCache:
             if tid in errors:
                 rows.append((tid, errors[tid]))
             elif (entry := proj.entries.get(tid)) is not None:
-                rows.append((tid, clone_thread(entry.thread)))
+                rows.append((tid, replace(entry.thread)))
         return rows
 
     def find_by_key(self, p: str, d: Path, key: str) -> Thread | None:
@@ -353,7 +347,6 @@ class MetaCache:
                     rsig, thread = self._read(cpath)
                 except FileNotFoundError:
                     proj.remove(ctid)
-                    proj.dir_sig = None
                 else:
                     proj.put_valid(ctid, MetaEntry(rsig, thread, str(cpath)))
         checked_all = False
@@ -367,22 +360,20 @@ class MetaCache:
                 fsig = stat_sig(os.stat(entry.path_str))
             except FileNotFoundError:
                 proj.remove(tid)
-                proj.dir_sig = None
                 continue
             if entry.sig == fsig:
-                return clone_thread(entry.thread)
+                return replace(entry.thread)
             try:
                 rsig, thread = self._read(Path(entry.path_str))
             except FileNotFoundError:
                 proj.remove(tid)
-                proj.dir_sig = None
                 continue
             except _SCAN_ERRS:
                 proj.mark_corrupt(tid)
                 raise
             proj.put_valid(tid, MetaEntry(rsig, thread, entry.path_str))
             if thread.key == key:
-                return clone_thread(thread)
+                return replace(thread)
             if not checked_all:
                 checked_all = True
                 errs = self.validate_all(d, proj)
@@ -564,7 +555,7 @@ class LogCache:
             self.evict(key)
             return
         new_ext = prev.ext_id if ext_id is None else ext_id
-        msg = dataclasses.replace(prev.message, text=text)
+        msg = replace(prev.message, text=text)
         cached.entries[idx] = LogEntry(message=msg, deleted=False, ext_id=new_ext)
         cached.snapshot = None
         if new_ext != prev.ext_id:
@@ -582,7 +573,7 @@ class LogCache:
         if (sig := stat_sig_or_none(path)) is None:
             self.evict(key)
             return
-        cached.entries[idx] = dataclasses.replace(prev, deleted=True)
+        cached.entries[idx] = replace(prev, deleted=True)
         cached.snapshot = None
         if prev.ext_id:
             cached.clear_ext_index()

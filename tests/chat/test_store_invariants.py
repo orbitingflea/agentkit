@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
 import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -105,6 +110,55 @@ def test_i11_autotitle_prunes_bad_files_after_removal(tmp_path: Path) -> None:
         watcher.poll_once()
         assert sum("corrupt" in err for err in errors) == 2
         watcher.close()
+
+
+def test_i11_metacache_rescans_same_tick_dir_unlink_and_recreate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ThreadStore(tmp_path)
+    store.save("p1", Thread("t1", "k1", "Base"))
+    threads_dir = tmp_path / "p1" / "threads"
+    bad = threads_dir / "corrupt.json"
+    peer = threads_dir / "t2.json"
+    peer_body = json.dumps(
+        {"id": "t2", "key": "k2", "title": "Peer", "session_id": "", "status": "open"}
+    )
+    real_stat = os.stat
+    base_st = real_stat(threads_dir)
+    tick_ns = 1_700_000_000_000_000_000
+    frozen = SimpleNamespace(
+        st_mode=base_st.st_mode,
+        st_dev=base_st.st_dev,
+        st_ino=base_st.st_ino,
+        st_size=base_st.st_size,
+        st_mtime_ns=tick_ns,
+        st_ctime_ns=tick_ns,
+    )
+
+    def same_tick_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if not args and not kwargs and Path(path) == threads_dir:
+            return frozen
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", same_tick_stat)
+    if hasattr(time, "clock_gettime_ns"):
+        monkeypatch.setattr(time, "clock_gettime_ns", lambda _cid: tick_ns)
+    monkeypatch.setattr(time, "time_ns", lambda: tick_ns)
+    bad.write_text("{", encoding="utf-8")
+    assert isinstance(dict(store.scan("p1")).get("corrupt"), Exception)
+    bad.unlink()
+    assert "corrupt" not in dict(store.scan("p1"))
+    bad.write_text("{", encoding="utf-8")
+    assert isinstance(dict(store.scan("p1")).get("corrupt"), Exception)
+    bad.unlink()
+    peer.write_text(peer_body, encoding="utf-8")
+    found = store.find_by_key("p1", "k2")
+    assert found is not None and found.id == "t2"
+    exact = store.load_exact("p1", "t2")
+    assert exact is not None and exact.key == "k2"
+    peer.unlink()
+    assert store.find_by_key("p1", "k2") is None
+    assert store.load_exact("p1", "t2") is None
 
 
 def test_i11_core_io_locks_stay_empty_after_many_threads_and_serialize_same_thread(
