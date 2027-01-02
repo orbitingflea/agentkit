@@ -19,6 +19,7 @@ __all__ = ["MeetingCall"]
 logger = logging.getLogger("agentkit.chat.meeting")
 _MAX_PENDING_CLIPS = 32
 _MAX_TICK_CLIPS = 4
+_MAX_CLIP_RETRIES = 2
 StoreFn = Callable[..., Any]
 
 
@@ -36,7 +37,7 @@ class MeetingCall:
         self.chat = chat
         self._cond = threading.Condition(threading.Lock())
         self._store_lock = threading.Lock()
-        self._pending_clips: deque[AudioClip] = deque()
+        self._pending_clips: deque[tuple[AudioClip, int]] = deque()
         self._closing = False
         self._closed = False
         self._close_succeeded = False
@@ -60,7 +61,7 @@ class MeetingCall:
             while len(self._pending_clips) >= _MAX_PENDING_CLIPS:
                 self._pending_clips.popleft()
                 dropped += 1
-            self._pending_clips.append(clip)
+            self._pending_clips.append((clip, 0))
         if dropped:
             logger.warning(
                 "Dropped %d queued audio clip(s) for meeting %s: encoding fell behind",
@@ -185,7 +186,7 @@ class MeetingCall:
                     if budget <= 0:
                         return drained
                     budget -= 1
-                clip = self._pending_clips.popleft()
+                clip, failures = self._pending_clips.popleft()
             try:
                 ingest_clip(
                     partial(
@@ -201,8 +202,15 @@ class MeetingCall:
                     exc_info=True,
                 )
             except Exception:
-                with self._cond:
-                    if len(self._pending_clips) < _MAX_PENDING_CLIPS:
-                        self._pending_clips.appendleft(clip)
+                if failures < _MAX_CLIP_RETRIES:
+                    with self._cond:
+                        if len(self._pending_clips) < _MAX_PENDING_CLIPS:
+                            self._pending_clips.appendleft((clip, failures + 1))
+                else:
+                    logger.warning(
+                        "Dropped audio clip for meeting %s after %d failed attempts",
+                        self.bot_id,
+                        failures + 1,
+                    )
                 raise
             drained += 1

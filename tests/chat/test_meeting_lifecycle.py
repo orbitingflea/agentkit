@@ -281,6 +281,26 @@ def test_rejected_attachment_and_wake_error_do_not_starve_or_lose_clips(
         assert wake_calls == 2
         assert sum("[voice]" in text for text in texts(core, "bot_2")) == 1
 
+        adapter.handle_audio_frame(speech("p_bad", "bot_2"))
+        adapter.handle_audio_frame(speech("p_good", "bot_2"))
+
+        def fail_bad_speaker(
+            project: str, key: str, text: str, *args: Any, **kwargs: Any
+        ) -> Any:
+            if "p_bad" in text:
+                raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates")
+            return real_ingest(project, key, text, *args, **kwargs)
+
+        monkeypatch.setattr(router, "ingest_message", fail_bad_speaker)
+        for offset in (20.0, 30.0):
+            adapter.tick(now=time.monotonic() + offset)
+        with pytest.raises(UnicodeEncodeError):
+            adapter.handle_webhook(ended("bot_2"))
+        adapter.handle_webhook(ended("bot_2"))
+        bot2 = core.find_thread_by_key("meeting", "bot_2")
+        assert bot2 is not None and bot2.status == "done"
+        assert sum("p_good" in text for text in texts(core, "bot_2")) == 1
+
 
 def test_close_error_after_store_marks_done_prevents_reopening(
     tmp_path: Path, attendee: FakeAttendee, monkeypatch: pytest.MonkeyPatch
