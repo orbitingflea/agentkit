@@ -1,0 +1,96 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, [], inl, inr, refl, ◌++◌, ◌∷◌, ◌≡◌
+from Rattle.core.specs.Lemmas.Auto use with_lists
+from Rattle.backoff.crate.needs use
+    prune_buffer-loop-entry-preserved-goal, prune_channels-loop-entry-preserved-goal
+from Rattle.backoff.specs use In
+from Rattle.backoff.specs.Lemmas.Story use in-pushed, pushed-in
+from std.Path use subst, sym
+
+pub from Rattle.core.specs.Lemmas.Auto use with_lists as default_tactic
+
+pub prune_channels-loop-entry-preserved {𝓁} : prune_channels-loop-entry-preserved-goal {𝓁}
+prune_channels-loop-entry-preserved known =
+  let entry = known.in-Some.field-0.now in
+  let front : known.loop-entry.entry-iterator ≡ entry ∷ known.borrow-next.new
+    = grind only (known.next.ensures.value, known.in-Some.is) in
+  let (inv-iter, inv-kept, inv-all) = known.loop-entry.invariant in
+  let entry-in : In entry known.args.entries.now
+    = inv-iter entry (subst (In entry) (sym front) (inl refl)) in
+  elim known.if-contains_text.branch [
+    | inl way ↦
+      let live-entry = (known.contains_text.ensures.value).0 way.if-contains_text.is in
+      let pushed : known.loop-entry.kept ++ [ entry ] ≡ known.if-contains_text.kept
+        = grind only (way.kept-is, way.push.ensures.value, way.clone.ensures.value) in
+      ( λ e ins. inv-iter e (subst (In e) (sym front) (inr ins))
+      , λ e ins. elim (in-pushed known.loop-entry.kept entry e (subst (In e) (sym pushed) ins)) [
+          | inl old ↦ inv-kept e old
+          | inr eq ↦ (subst (λ x. In x known.args.entries.now) (sym eq) entry-in, subst (λ x. In x.slug known.args.live_slugs.now) (sym eq) live-entry)
+        ]
+      , λ e ins live. elim (inv-all e ins live) [
+          | inl old ↦ inl (subst (In e) pushed (pushed-in known.loop-entry.kept entry e (inl old)))
+          | inr rem ↦ elim (subst (In e) front rem) [
+              | inl eq ↦ inl (subst (In e) pushed (pushed-in known.loop-entry.kept entry e (inr eq)))
+              | inr rest ↦ inr rest
+            ]
+        ]
+      )
+    | inr way ↦
+      ( λ e ins. inv-iter e (subst (In e) (sym front) (inr ins))
+      , λ e ins. inv-kept e (subst (In e) way.kept-is ins)
+      , λ e ins live. elim (inv-all e ins live) [
+          | inl old ↦ inl (subst (In e) (sym way.kept-is) old)
+          | inr rem ↦ elim (subst (In e) front rem) [
+              | inl eq ↦
+                let entry-live = subst (λ x. In x.slug known.args.live_slugs.now) eq live in
+                let is-true = (known.contains_text.ensures.value).1 entry-live in
+                absurd (grind only (is-true, way.if-contains_text.is))
+              | inr rest ↦ inr rest
+            ]
+        ]
+      )
+  ]
+
+pub prune_buffer-loop-entry-preserved {𝓁} : prune_buffer-loop-entry-preserved-goal {𝓁}
+prune_buffer-loop-entry-preserved known =
+  let entry = known.in-Some.field-0.now in
+  let front : known.loop-entry.entry-iterator ≡ entry ∷ known.borrow-next.new
+    = grind only (known.next.ensures.value, known.in-Some.is) in
+  let (inv-iter, inv-kept, inv-all) = known.loop-entry.invariant in
+  let entry-in : In entry known.args.entries.now
+    = inv-iter entry (subst (In entry) (sym front) (inl refl)) in
+  elim known.if-contains_text.branch [
+    | inl way ↦
+      let live-entry = (known.contains_text.ensures.value).0 way.if-contains_text.is in
+      let pushed : known.loop-entry.kept ++ [ entry ] ≡ known.if-contains_text.kept
+        = grind only (way.kept-is, way.push.ensures.value, way.clone.ensures.value) in
+      ( λ e ins. inv-iter e (subst (In e) (sym front) (inr ins))
+      , λ e ins. elim (in-pushed known.loop-entry.kept entry e (subst (In e) (sym pushed) ins)) [
+          | inl old ↦ inv-kept e old
+          | inr eq ↦ (subst (λ x. In x known.args.entries.now) (sym eq) entry-in, subst (λ x. In x.item_id known.args.live_ids.now) (sym eq) live-entry)
+        ]
+      , λ e ins live. elim (inv-all e ins live) [
+          | inl old ↦ inl (subst (In e) pushed (pushed-in known.loop-entry.kept entry e (inl old)))
+          | inr rem ↦ elim (subst (In e) front rem) [
+              | inl eq ↦ inl (subst (In e) pushed (pushed-in known.loop-entry.kept entry e (inr eq)))
+              | inr rest ↦ inr rest
+            ]
+        ]
+      )
+    | inr way ↦
+      ( λ e ins. inv-iter e (subst (In e) (sym front) (inr ins))
+      , λ e ins. inv-kept e (subst (In e) way.kept-is ins)
+      , λ e ins live. elim (inv-all e ins live) [
+          | inl old ↦ inl (subst (In e) (sym way.kept-is) old)
+          | inr rem ↦ elim (subst (In e) front rem) [
+              | inl eq ↦
+                let entry-live = subst (λ x. In x.item_id known.args.live_ids.now) eq live in
+                let is-true = (known.contains_text.ensures.value).1 entry-live in
+                absurd (grind only (is-true, way.if-contains_text.is))
+              | inr rest ↦ inr rest
+            ]
+        ]
+      )
+  ]

@@ -1,0 +1,128 @@
+-- Proven properties of the compactor backoff schedules, state transitions, and pruning.
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], false, inl, inr, min, refl, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from Rattle.backoff.specs.Base use
+    In, Oversized, PrunedBuffer, PrunedChannels, Text, Undersized, WithinMinGap,
+    after_buffer_failure, after_channel_completed, after_channel_failure,
+    after_page_progress, failure_delay, no_progress_delay, sat_add, u64_max
+from Rattle.backoff.types use ChannelProgress, ItemBackoff
+
+pub in-pushed : {A : Type 0} (list : List A) (last item : A) → In item (list ++ [ last ]) → In item list ⊎ (item ≡ last)
+in-pushed [] _ _ (inl is) = inr is
+in-pushed [] _ _ (inr later) = absurd later
+in-pushed (_ ∷ _) _ _ (inl is) = inl (inl is)
+in-pushed (_ ∷ rest) last item (inr later) = elim (in-pushed rest last item later) [
+  | inl inside ↦ inl (inr inside)
+  | inr is ↦ inr is
+]
+
+pub pushed-in : {A : Type 0} (list : List A) (last item : A) → In item list ⊎ (item ≡ last) → In item (list ++ [ last ])
+pushed-in [] _ _ (inr is) = inl is
+pushed-in [] _ _ (inl inside) = absurd inside
+pushed-in (_ ∷ _) _ _ (inl (inl is)) = inl is
+pushed-in (_ ∷ rest) last item (inl (inr inside)) = inr (pushed-in rest last item (inl inside))
+pushed-in (_ ∷ rest) last item (inr is) = inr (pushed-in rest last item (inr is))
+
+-- Every failure delay is strictly positive (at least 10 minutes) and bounded above by 6 hours.
+pub failure_delay_bounds : (n : ℕ) → (600000000 ≤ failure_delay n) × (failure_delay n ≤ 21600000000)
+failure_delay_bounds n = grind_qf
+
+-- Failure backoff is monotonically non-decreasing in failure count.
+pub failure_delay_monotone : (a b : ℕ) → a ≤ b → failure_delay a ≤ failure_delay b
+failure_delay_monotone a b le = grind_qf
+
+-- Every oversized no-progress delay is strictly positive (at least 1 hour) and bounded above by 24 hours.
+pub no_progress_delay_bounds : (n : ℕ) → (3600000000 ≤ no_progress_delay n) × (no_progress_delay n ≤ 86400000000)
+no_progress_delay_bounds n = grind_qf
+
+-- No-progress backoff is monotonically non-decreasing in no-progress count.
+pub no_progress_delay_monotone : (a b : ℕ) → a ≤ b → no_progress_delay a ≤ no_progress_delay b
+no_progress_delay_monotone a b le = grind_qf
+
+-- Recording a channel failure strictly pushes `retry_after` past `now` (whenever `now < u64_max`),
+-- preventing a failing channel from immediately starving healthy peers.
+pub channel_failure_blocks_immediate_retry
+  : (prog : ChannelProgress) (now : ℕ) (cursor : Option Text)
+    → now < u64_max
+    → now < (after_channel_failure prog now cursor).retry_after
+channel_failure_blocks_immediate_retry prog now _ lt_max =
+  let (lo, _) = failure_delay_bounds prog.failures in
+  omega
+
+-- Recording a buffer item failure strictly pushes `flush_retry_after` past `now` (whenever `now < u64_max`),
+-- preventing head-of-line blocking by a failing item.
+pub buffer_failure_blocks_immediate_retry
+  : (backoff : ItemBackoff) (now : ℕ)
+    → now < u64_max
+    → now < (after_buffer_failure backoff now).flush_retry_after
+buffer_failure_blocks_immediate_retry backoff now lt_max =
+  let (lo, _) = failure_delay_bounds backoff.failures in
+  omega
+
+-- Completing a channel always clears its page cursor, failure count, and retry deadline.
+pub completed_clears_transient_state
+  : (prog : ChannelProgress) (is_global : Bool) (count soft_min soft_max now : ℕ) (was_over : Bool)
+    → let next = after_channel_completed prog is_global count soft_min soft_max now was_over in
+      (next.cursor_item_id ≡ []) × (next.failures ≡ 0) × (next.retry_after ≡ 0)
+completed_clears_transient_state _ _ _ _ _ _ _ = (refl, refl, refl)
+
+-- The global channel never accumulates an undersized `small_streak`.
+pub global_never_accumulates_small_streak
+  : (prog : ChannelProgress) (count soft_min soft_max now : ℕ) (was_over : Bool)
+    → (after_channel_completed prog true count soft_min soft_max now was_over).small_streak ≡ 0
+global_never_accumulates_small_streak _ _ _ _ _ _ = refl
+
+-- Completing a channel that is no longer oversized always resets its no-progress backoff.
+pub completed_within_soft_max_resets_no_progress
+  : (prog : ChannelProgress) (is_global : Bool) (count soft_min soft_max now : ℕ) (was_over : Bool)
+    → count ≤ soft_max
+    → let next = after_channel_completed prog is_global count soft_min soft_max now was_over in
+      (next.no_progress_until ≡ 0) × (next.no_progress_count ≡ 0)
+completed_within_soft_max_resets_no_progress prog is_global count soft_min soft_max now was_over le =
+  grind_qf
+
+-- Completing an oversized wake that remained oversized pushes `no_progress_until` strictly past `now`,
+-- letting L0 buffer flushes run instead of spinning on an unshrinkable channel.
+pub completed_still_oversized_backs_off
+  : (prog : ChannelProgress) (is_global : Bool) (count soft_min soft_max now : ℕ)
+    → soft_max < count
+    → now < u64_max
+    → now < (after_channel_completed prog is_global count soft_min soft_max now true).no_progress_until
+completed_still_oversized_backs_off prog is_global count soft_min soft_max now over lt_max =
+  let (lo, _) = no_progress_delay_bounds prog.no_progress_count in
+  grind_qf
+
+-- Mid-channel page checkpointing resets retry failures without touching no-progress or small-streak state.
+pub page_progress_clears_failures
+  : (prog : ChannelProgress) (cursor : Text)
+    → let next = after_page_progress prog cursor in
+      (next.cursor_item_id ≡ cursor)
+        × (next.failures ≡ 0)
+        × (next.retry_after ≡ 0)
+        × (next.no_progress_until ≡ prog.no_progress_until)
+        × (next.small_streak ≡ prog.small_streak)
+page_progress_clears_failures _ _ = (refl, refl, refl, refl, refl)
+
+-- Min-gap gating never blocks when `last_at == 0` or when `now >= last_at + min_gap_us`.
+pub min_gap_allows_after_interval
+  : (last_at min_gap_us now : ℕ)
+    → last_at + min_gap_us ≤ now
+    → ¬ WithinMinGap last_at min_gap_us now
+min_gap_allows_after_interval _ _ _ elapsed (_, inl bad) = omega
+min_gap_allows_after_interval _ _ _ elapsed (_, inr (_, bad)) = omega
+
+-- Pruning channels keeps every live entry and drops every stale entry.
+pub prune_channels_drops_stale
+  : (entries kept : List ChannelProgress) (live : List Text) (e : ChannelProgress)
+    → PrunedChannels entries live kept
+    → In e kept
+    → In e.slug live
+prune_channels_drops_stale _ _ _ e (only_live, _) inside = (only_live e inside).1
+
+-- Pruning buffer items keeps every live entry and drops every stale entry.
+pub prune_buffer_drops_stale
+  : (entries kept : List ItemBackoff) (live : List Text) (e : ItemBackoff)
+    → PrunedBuffer entries live kept
+    → In e kept
+    → In e.item_id live
+prune_buffer_drops_stale _ _ _ e (only_live, _) inside = (only_live e inside).1

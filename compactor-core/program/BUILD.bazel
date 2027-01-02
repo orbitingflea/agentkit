@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary", "rattle_test")
+
+rattle_binary(
+    name = "program",
+    o3 = True,
+    deps = [
+        "//backoff",
+        "//scheduler",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "program_test",
+    crate = ":program",
+)

@@ -1,0 +1,30 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use List, ◌≡◌, ◌⊎◌
+from Rattle.backoff.crate.given use contains_text-given, prune_buffer-given, prune_channels-given
+from Rattle.backoff.specs use In, Text
+from Rattle.backoff.types use ChannelProgress, ItemBackoff
+
+abbrev pub contains_text {𝓁} : contains_text-given {𝓁, _}
+contains_text = record {
+  loop-item = λ now.
+    ((s : Text) → In s now.item-iterator → In s now.haystack.now)
+      × ((s : Text) → In s now.haystack.now → s ≡ now.needle.now → In s now.item-iterator);
+}
+
+abbrev pub prune_channels {𝓁} : prune_channels-given {𝓁, _}
+prune_channels = record {
+  loop-entry = λ now.
+    ((e : ChannelProgress) → In e now.entry-iterator → In e now.entries.now)
+      × ((e : ChannelProgress) → In e now.kept → In e now.entries.now × In e.slug now.live_slugs.now)
+      × ((e : ChannelProgress) → In e now.entries.now → In e.slug now.live_slugs.now → In e now.kept ⊎ In e now.entry-iterator);
+}
+
+abbrev pub prune_buffer {𝓁} : prune_buffer-given {𝓁, _}
+prune_buffer = record {
+  loop-entry = λ now.
+    ((e : ItemBackoff) → In e now.entry-iterator → In e now.entries.now)
+      × ((e : ItemBackoff) → In e now.kept → In e now.entries.now × In e.item_id now.live_ids.now)
+      × ((e : ItemBackoff) → In e now.entries.now → In e.item_id now.live_ids.now → In e now.kept ⊎ In e now.entry-iterator);
+}
