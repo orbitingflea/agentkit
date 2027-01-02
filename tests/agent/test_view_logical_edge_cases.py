@@ -546,6 +546,7 @@ def test_remote_native_session_rejected_worker_only_prefers_logical_and_untimest
                 "thread": {"threadId": LOGICAL},
                 "items": [],
                 "sessionViewV1": {
+                    "empty": True,
                     "runners": [
                         {
                             "runnerId": "primary",
@@ -561,7 +562,7 @@ def test_remote_native_session_rejected_worker_only_prefers_logical_and_untimest
                             "physicalThreadId": WORKER_PHYS,
                             "status": "active",
                         },
-                    ]
+                    ],
                 },
             }
         return ProcOutcome(0, json.dumps(body).encode(), b"", False, False)

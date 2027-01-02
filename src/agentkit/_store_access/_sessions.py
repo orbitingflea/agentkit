@@ -75,13 +75,70 @@ def iter_stored_aliases(aliases: Sequence[str]) -> Iterator[tuple[str, bytes, st
 _iter_stored = iter_stored_aliases
 
 
-def _runner_richness(runners: list[object]) -> tuple[int, int]:
-    native_count = sum(
-        len(r.get("nativeSessions", ()))
-        for r in runners
-        if isinstance(r, Mapping) and isinstance(r.get("nativeSessions"), list)
-    )
-    return (len(runners), native_count)
+def _merge_native_lists(
+    current: object, incoming: list[object]
+) -> list[dict[str, str]]:
+    merged: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    sources = (current, incoming) if isinstance(current, list) else (incoming,)
+    for items in sources:
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            provider = item.get("provider")
+            session_id = item.get("sessionId")
+            if not isinstance(provider, str) or not isinstance(session_id, str):
+                continue
+            key = (provider.lower(), session_id.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append({"provider": provider, "sessionId": session_id})
+    return merged
+
+
+def _merge_runner_lists(
+    current: object, incoming: list[object]
+) -> list[dict[str, object]]:
+    if not isinstance(current, list):
+        return [dict(r) for r in incoming if isinstance(r, Mapping)]
+    merged: list[dict[str, object]] = [
+        dict(r) for r in current if isinstance(r, Mapping)
+    ]
+    by_key: dict[str, int] = {}
+    for idx, entry in enumerate(merged):
+        for field in ("runnerId", "physicalThreadId"):
+            val = entry.get(field)
+            if isinstance(val, str) and val:
+                by_key.setdefault(f"{field}:{val}", idx)
+    for item in incoming:
+        if not isinstance(item, Mapping):
+            continue
+        match_idx: int | None = None
+        for field in ("runnerId", "physicalThreadId"):
+            val = item.get(field)
+            if isinstance(val, str) and val:
+                match_idx = by_key.get(f"{field}:{val}")
+                if match_idx is not None:
+                    break
+        if match_idx is None:
+            new_entry = dict(item)
+            new_idx = len(merged)
+            merged.append(new_entry)
+            for field in ("runnerId", "physicalThreadId"):
+                val = new_entry.get(field)
+                if isinstance(val, str) and val:
+                    by_key.setdefault(f"{field}:{val}", new_idx)
+            continue
+        target = merged[match_idx]
+        for k, v in item.items():
+            if k == "nativeSessions" and isinstance(v, list):
+                combined = _merge_native_lists(target.get("nativeSessions"), v)
+                if combined:
+                    target["nativeSessions"] = combined
+            elif k not in target or target[k] in (None, ""):
+                target[k] = v
+    return merged
 
 
 def _enrich_t3_trace(raw: bytes, extra_meta: Mapping[str, object]) -> bytes:
@@ -101,13 +158,13 @@ def _enrich_t3_trace(raw: bytes, extra_meta: Mapping[str, object]) -> bytes:
         if not isinstance(incoming, list) or not incoming:
             continue
         current = meta.get(key)
-        is_richer = (
-            _runner_richness(current) < _runner_richness(incoming)
-            if key == "runners" and isinstance(current, list)
-            else not isinstance(current, list) or len(current) < len(incoming)
+        merged: object = (
+            _merge_runner_lists(current, incoming)
+            if key == "runners"
+            else _merge_native_lists(current, incoming)
         )
-        if is_richer:
-            meta[key] = incoming
+        if merged != current:
+            meta[key] = merged
             changed = True
     if not changed:
         return raw
@@ -168,14 +225,17 @@ def _upload_t3_session(
                 }
                 for r in info.runners
             ]
+            primary_native = [
+                {"provider": n.provider, "sessionId": n.session_id}
+                for r in info.runners
+                if r.role == "primary"
+                for n in r.native_sessions
+            ]
             main_payload = _enrich_t3_trace(
                 main_payload,
                 {
                     "runners": runners_out,
-                    "nativeSessions": [
-                        {"provider": n.provider, "sessionId": n.session_id}
-                        for n in info.native_sessions
-                    ],
+                    "nativeSessions": primary_native,
                 },
             )
         else:

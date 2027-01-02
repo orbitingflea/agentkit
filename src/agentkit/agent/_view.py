@@ -36,11 +36,8 @@ from agentkit.agent._view_archive_index import read_index
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_chat import READER_TEMPLATES
 from agentkit.agent._view_logical import (
-    parse_session_view_native_sessions,
-    parse_session_view_runners,
     select_native_session,
     select_runner,
-    union_native_sessions,
 )
 from agentkit.agent._view_logical_sources import (
     list_session_runners,
@@ -57,6 +54,12 @@ from agentkit.agent._view_snapshot import (
     read_stored_file,
     read_stored_thread,
 )
+from agentkit.agent._view_snapshot import (
+    mapped_archive_keys as _mapped_keys,
+)
+from agentkit.agent._view_snapshot import (
+    resolve_archive_keys as _archive_keys,
+)
 from agentkit.agent._view_types import (
     SessionView,
     SessionViewKind,
@@ -66,41 +69,6 @@ from agentkit.agent._view_types import (
 )
 
 DEFAULT_T3_TIMEOUT_SECONDS = 60.0
-
-
-def _mapped_keys(refs: Any, *, prefer_logical: bool = False) -> _ArchiveKeys:
-    return _ArchiveKeys(
-        "mapped",
-        tuple(sorted((ref.provider, ref.session_id) for ref in refs)),
-        prefer_logical,
-    )
-
-
-def _archive_keys(
-    metadata: Mapping[str, Any], *, include_workers: bool = False
-) -> _ArchiveKeys | None:
-    has_native = "nativeSessions" in metadata
-    has_runners = "runners" in metadata
-    if not has_native and not has_runners:
-        return _ArchiveKeys("primary") if metadata.get("empty") is True else None
-    native = (
-        parse_session_view_native_sessions(metadata["nativeSessions"])
-        if has_native
-        else ()
-    )
-    runners = parse_session_view_runners("", metadata) if has_runners else ()
-    has_workers = any(r.role != "primary" for r in runners)
-    scoped_runners = (
-        runners if include_workers else tuple(r for r in runners if r.role == "primary")
-    )
-    refs = union_native_sessions(scoped_runners, native)
-    if not refs and not has_native:
-        return (
-            _ArchiveKeys("primary", (), has_workers)
-            if metadata.get("empty") is True or has_workers
-            else None
-        )
-    return _mapped_keys(refs, prefer_logical=has_workers)
 
 
 def make_t3_request(
@@ -169,6 +137,7 @@ def _read_t3_session_view(
     all_items: bool,
     timeout_seconds: float,
     include_workers: bool = False,
+    target_thread_id: str | None = None,
 ) -> tuple[SessionView, _ArchiveKeys | None]:
     clean_env = (
         _check_clean_str(environment_id, "environment_id")
@@ -189,7 +158,11 @@ def _read_t3_session_view(
         )
     )
     keys = (
-        _archive_keys(answer["metadata"], include_workers=include_workers)
+        _archive_keys(
+            answer["metadata"],
+            include_workers=include_workers,
+            target_thread_id=target_thread_id,
+        )
         if clean_env is None and answer["is_empty"] and answer["error"] is None
         else None
     )
@@ -368,6 +341,7 @@ def _read_thread_view(
     archive_index: Path | str | None,
     merge_native: bool,
     runner_sessions: Any = None,
+    other_runner_sessions: Any = None,
 ) -> SessionView:
     result: SessionView | _T3UnavailableError
     try:
@@ -380,6 +354,7 @@ def _read_thread_view(
             all_items=all_items or limit is not None,
             timeout_seconds=timeout_seconds,
             include_workers=merge_native and runner_sessions is None,
+            target_thread_id=thread_id if runner_sessions is not None else None,
         )
         if keys is None:
             return result
@@ -390,16 +365,19 @@ def _read_thread_view(
         keys = None
     if environment_id is None:
         if runner_sessions is not None:
-            if runner_sessions and keys is not None and keys.mode == "mapped":
-                allowed = {(r.provider, r.session_id) for r in runner_sessions}
-                keys = _ArchiveKeys(
-                    "mapped",
-                    tuple(s for s in keys.sessions if s in allowed),
-                    keys.prefer_logical,
-                )
-            elif (
-                merge_native and runner_sessions and (keys is None or not keys.sessions)
-            ):
+            if keys is not None and keys.mode == "mapped":
+                if runner_sessions:
+                    allowed = {(r.provider, r.session_id) for r in runner_sessions}
+                    kept = tuple(s for s in keys.sessions if s in allowed)
+                elif other_runner_sessions:
+                    blocked = {
+                        (r.provider, r.session_id) for r in other_runner_sessions
+                    }
+                    kept = tuple(s for s in keys.sessions if s not in blocked)
+                else:
+                    kept = keys.sessions
+                keys = _ArchiveKeys("mapped", kept, keys.prefer_logical)
+            if merge_native and runner_sessions and (keys is None or not keys.sessions):
                 keys = _mapped_keys(runner_sessions)
         elif merge_native and (keys is None or not keys.sessions):
             sqlite_info = read_sqlite_logical_session(thread_id, base_dir=base_dir)
@@ -529,6 +507,16 @@ def read_session_view(
                     runner=chosen,
                 )
         target_tid = chosen.physical_thread_id if chosen is not None else thread_id
+        other_sessions = (
+            tuple(
+                ref
+                for r in info.runners
+                if r.physical_thread_id != chosen.physical_thread_id
+                for ref in r.native_sessions
+            )
+            if chosen is not None and info is not None
+            else None
+        )
         view_result = _read_thread_view(
             target_tid,
             base_dir=resolved_base,
@@ -541,6 +529,7 @@ def read_session_view(
             archive_index=archive_index,
             merge_native=merge_native,
             runner_sessions=chosen.native_sessions if chosen is not None else None,
+            other_runner_sessions=other_sessions,
         )
         if chosen is None or info is None:
             return view_result

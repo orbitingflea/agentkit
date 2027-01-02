@@ -14,6 +14,11 @@ from agentkit.agent._transcripts import find_main_session
 from agentkit.agent._view_archive_config import ArchiveMatch, view_provider_name
 from agentkit.agent._view_chat import READER_TEMPLATES
 from agentkit.agent._view_decode import read_file_view
+from agentkit.agent._view_logical import (
+    parse_session_view_native_sessions,
+    parse_session_view_runners,
+    union_native_sessions,
+)
 from agentkit.agent._view_types import (
     SessionSourceKind,
     SessionView,
@@ -114,6 +119,66 @@ class ArchiveKeys(NamedTuple):
     mode: Literal["direct", "mapped", "primary"]
     sessions: tuple[tuple[str | None, str], ...] = ()
     prefer_logical: bool = False
+
+
+def mapped_archive_keys(refs: Any, *, prefer_logical: bool = False) -> ArchiveKeys:
+    return ArchiveKeys(
+        "mapped",
+        tuple(sorted((ref.provider, ref.session_id) for ref in refs)),
+        prefer_logical,
+    )
+
+
+def resolve_archive_keys(
+    metadata: Mapping[str, Any],
+    *,
+    include_workers: bool = False,
+    target_thread_id: str | None = None,
+) -> ArchiveKeys | None:
+    if metadata.get("empty") is False:
+        return None
+    has_native = "nativeSessions" in metadata
+    has_runners = "runners" in metadata
+    if not has_native and not has_runners:
+        return ArchiveKeys("primary") if metadata.get("empty") is True else None
+    native = (
+        parse_session_view_native_sessions(metadata["nativeSessions"])
+        if has_native
+        else ()
+    )
+    runners = parse_session_view_runners("", metadata) if has_runners else ()
+    has_workers = any(r.role != "primary" for r in runners)
+    if target_thread_id is not None:
+        scoped = tuple(r for r in runners if r.physical_thread_id == target_thread_id)
+        excluded = {
+            (ref.provider, ref.session_id)
+            for r in runners
+            if r.physical_thread_id != target_thread_id
+            for ref in r.native_sessions
+        }
+        prefer_logical = False
+    elif include_workers:
+        scoped, excluded, prefer_logical = runners, set(), has_workers
+    else:
+        scoped = tuple(r for r in runners if r.role == "primary")
+        excluded = {
+            (ref.provider, ref.session_id)
+            for r in runners
+            if r.role != "primary"
+            for ref in r.native_sessions
+        }
+        prefer_logical = has_workers
+    scoped_native = tuple(
+        ref for ref in native if (ref.provider, ref.session_id) not in excluded
+    )
+    refs = union_native_sessions(scoped, scoped_native)
+    if not refs and not has_native:
+        return (
+            ArchiveKeys("primary", (), prefer_logical)
+            if metadata.get("empty") is True
+            else None
+        )
+    return mapped_archive_keys(refs, prefer_logical=prefer_logical)
 
 
 def read_stored_thread(
