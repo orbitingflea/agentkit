@@ -38,6 +38,7 @@ class MeetingCall:
         self._cond = threading.Condition(threading.Lock())
         self._store_lock = threading.Lock()
         self._pending_clips: deque[tuple[AudioClip, int]] = deque()
+        self._open_utterances: set[str] = set()
         self._closing = False
         self._closed = False
         self._close_succeeded = False
@@ -55,13 +56,28 @@ class MeetingCall:
         with self._cond:
             yield self if self.is_open else None
 
+    def _closes_open_utterance(self, clip: AudioClip) -> bool:
+        return clip.kind == "final" and clip.utterance_id in self._open_utterances
+
+    def _evict_for_locked(self, incoming: AudioClip) -> bool:
+        for idx, (queued, _) in enumerate(self._pending_clips):
+            if not self._closes_open_utterance(queued):
+                del self._pending_clips[idx]
+                return True
+        if self._closes_open_utterance(incoming):
+            self._pending_clips.popleft()
+            return True
+        return False
+
     def enqueue(self, clips: Iterable[AudioClip]) -> None:
         dropped = 0
         for clip in clips:
             while len(self._pending_clips) >= _MAX_PENDING_CLIPS:
-                self._pending_clips.popleft()
                 dropped += 1
-            self._pending_clips.append((clip, 0))
+                if not self._evict_for_locked(clip):
+                    break
+            else:
+                self._pending_clips.append((clip, 0))
         if dropped:
             logger.warning(
                 "Dropped %d queued audio clip(s) for meeting %s: encoding fell behind",
@@ -195,6 +211,8 @@ class MeetingCall:
                         return drained, dropped_error
                     budget -= 1
                 clip, failures = self._pending_clips.popleft()
+                if clip.kind == "preliminary":
+                    self._open_utterances.add(clip.utterance_id)
             try:
                 ingest_clip(
                     partial(
@@ -204,6 +222,9 @@ class MeetingCall:
                     clip,
                 )
             except AttachmentRejected:
+                if clip.kind == "final" or clip.chunk_index == 1:
+                    with self._cond:
+                        self._open_utterances.discard(clip.utterance_id)
                 logger.warning(
                     "Dropped rejected audio clip for meeting %s",
                     self.bot_id,
@@ -213,7 +234,10 @@ class MeetingCall:
                 if failures < _MAX_CLIP_RETRIES:
                     requeued = False
                     with self._cond:
-                        if len(self._pending_clips) < _MAX_PENDING_CLIPS:
+                        if len(self._pending_clips) < _MAX_PENDING_CLIPS or (
+                            self._closes_open_utterance(clip)
+                            and self._evict_for_locked(clip)
+                        ):
                             self._pending_clips.appendleft((clip, failures + 1))
                             requeued = True
                     if requeued and retry_inline:
@@ -222,7 +246,13 @@ class MeetingCall:
                         raise
                     if dropped_error is None:
                         dropped_error = exc
+                    if clip.kind == "final":
+                        with self._cond:
+                            self._open_utterances.discard(clip.utterance_id)
                 else:
+                    if clip.kind == "final":
+                        with self._cond:
+                            self._open_utterances.discard(clip.utterance_id)
                     logger.warning(
                         "Dropped audio clip for meeting %s after %d failed attempts",
                         self.bot_id,
@@ -231,4 +261,8 @@ class MeetingCall:
                     )
                     if dropped_error is None:
                         dropped_error = exc
+            else:
+                if clip.kind == "final":
+                    with self._cond:
+                        self._open_utterances.discard(clip.utterance_id)
             drained += 1
