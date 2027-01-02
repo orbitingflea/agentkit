@@ -304,10 +304,11 @@ class ZoomWebAdapter:
 
     def run(
         self, stop: threading.Event, capture: PcmAudioCapture | None = None
-    ) -> None:
+    ) -> bool:
         """Poll the Zoom page and store the audio of `capture` until the meeting ends.
 
         The end of the meeting sets `stop`, and a caller can set it to stop earlier.
+        Returns False when the meeting ended and pending turns timed out.
         """
         has_ended = False
         ticker = threading.Thread(
@@ -327,19 +328,21 @@ class ZoomWebAdapter:
         ticker.join(timeout=3.0)
         self.flush_audio()
         if has_ended:
-            self._wait_for_turns()
+            return self._wait_for_turns()
+        return True
 
-    def _wait_for_turns(self) -> None:
+    def _wait_for_turns(self) -> bool:
         """Let the agents get the last messages; what fails waits for the next start."""
         deadline = time.monotonic() + _LAST_MESSAGES_TIMEOUT_S
         while self._router is not None:
             snapshot = self._router.snapshot()
             if not snapshot.active_sessions and not snapshot.spawning_threads:
-                return
+                return True
             if time.monotonic() > deadline:
                 logger.warning("The last messages of the meeting are not delivered yet")
-                return
+                return False
             time.sleep(0.05)
+        return True
 
 
 def cli_entrypoint(argv: Sequence[str] | None = None) -> int:

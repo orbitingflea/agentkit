@@ -340,8 +340,29 @@ def test_t3_client_close_aborts_in_flight_calls_and_rejects_new_ones(
 
     clip = tmp_path / "clip.wav"
     clip.write_bytes(b"RIFFdata")
-    timer = threading.Timer(0.15, runtime.close)
-    timer.start()
+    with fake.cond:
+        reqs_before = len(fake.requests)
+        http_before = len(fake.http_requests)
+
+    reached = threading.Event()
+
+    def close_once_in_flight() -> None:
+        with fake.cond:
+            if stage in ("rpc", "upload"):
+                ok = fake.cond.wait_for(
+                    lambda: len(fake.requests) > reqs_before, timeout=5.0
+                )
+            else:
+                ok = fake.cond.wait_for(
+                    lambda: len(fake.http_requests) > http_before, timeout=5.0
+                )
+        if ok:
+            reached.set()
+            time.sleep(0.05)
+            runtime.close()
+
+    closer = threading.Thread(target=close_once_in_flight, daemon=True)
+    closer.start()
     started = time.monotonic()
     try:
         with clip.open("rb") as fp, pytest.raises(RuntimeError, match="closed"):
@@ -350,8 +371,9 @@ def test_t3_client_close_aborts_in_flight_calls_and_rejects_new_ones(
             else:
                 runtime.turn(thread_id, "hi", {})
     finally:
-        timer.cancel()
+        closer.join(timeout=2.0)
         runtime.close()
+    assert reached.is_set()
     assert time.monotonic() - started < 2.0
     assert runtime.client.closed
     with pytest.raises(RuntimeError, match="closed"):

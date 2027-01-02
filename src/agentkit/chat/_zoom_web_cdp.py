@@ -362,8 +362,14 @@ class CdpClient:
 
     def close(self) -> None:
         """Close any open CDP WebSocket connection."""
+        self._closed = True
+        ws = self._ws
+        if ws is not None:
+            try:
+                getattr(ws, "close_socket", ws.close)()
+            except OSError:
+                pass
         with self._lock:
-            self._closed = True
             self._drop_locked()
 
     def __enter__(self) -> Self:

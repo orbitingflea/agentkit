@@ -89,8 +89,10 @@ class CloseTracker:
                     raise RuntimeError("T3 client is closed")
 
             def close(self, code: int = 1000, reason: str = "") -> None:
-                tracker._unregister_ws(self)
-                super().close(code, reason)
+                try:
+                    super().close(code, reason)
+                finally:
+                    tracker._unregister_ws(self)
 
             def close_socket(self) -> None:
                 tracker._unregister_ws(self)

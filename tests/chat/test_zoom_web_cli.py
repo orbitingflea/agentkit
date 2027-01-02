@@ -293,3 +293,73 @@ def test_stalled_delivery_does_not_keep_chrome_or_connector_alive_past_timeout(
                 for m in core.list_messages("zoom-web", thread.key)
             ]
         assert any("final message before stall" in m.text for m in saved)
+
+
+def test_sigterm_does_not_abort_healthy_in_flight_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    polls = itertools.count()
+    sigterm_sent = threading.Event()
+    dispatches: list[dict[str, Any]] = []
+
+    with contextlib.closing(FakeT3()) as t3, FakeCdpServer() as cdp:
+        t3.threads["sess-1"] = {
+            "id": "sess-1",
+            "title": "Sync",
+            "runtimeMode": "approval-required",
+            "messages": [],
+        }
+
+        def on_dispatch(payload: dict[str, Any]) -> None:
+            dispatches.append(payload)
+            if not sigterm_sent.is_set():
+                sigterm_sent.set()
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(0.15)
+
+        t3.on_dispatch = on_dispatch
+
+        def on_eval(_expr: str) -> dict[str, Any]:
+            n = next(polls)
+            msgs = (
+                []
+                if n == 0
+                else [{"id": "m-1", "sender": "Alice", "text": "healthy turn"}]
+            )
+            return {
+                "url": "https://app.zoom.us/wc/1234567890/join",
+                "title": "Sync - Zoom",
+                "inMeeting": True,
+                "hasEnded": False,
+                "chatInputReady": True,
+                "chatMessages": msgs,
+            }
+
+        cdp.on_evaluate = on_eval
+        monkeypatch.setenv(ENV_T3_TOKEN, t3.token)
+        cfg = _base_config(tmp_path, t3.base_url)
+        path = write_config(tmp_path, cfg)
+        stop = threading.Timer(10, os.kill, (os.getpid(), signal.SIGTERM))
+        stop.start()
+        try:
+            rc = cli_entrypoint(
+                [
+                    "--config",
+                    str(path),
+                    "--cdp-url",
+                    cdp.cdp_url,
+                    "--session-id",
+                    "sess-1",
+                ]
+            )
+        finally:
+            stop.cancel()
+
+        assert rc == 0
+        assert sigterm_sent.is_set()
+        assert len(dispatches) == 1
+        from agentkit.chat._router_store import RouterStore
+
+        rows, _ = RouterStore(cfg["data_dir"]).load_v2()
+        assert len(rows) == 1
+        assert rows[0].cur == 0

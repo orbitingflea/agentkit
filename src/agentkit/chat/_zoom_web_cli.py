@@ -313,10 +313,6 @@ def run(argv: Sequence[str] | None = None) -> int:
                     voice_prompt=meeting_call_prompt(config.socket_path),
                 )
             )
-            if chrome is not None:
-                stack.callback(chrome.close)
-            stack.callback(runtime.close)
-            stack.callback(cdp.close)
             if session_id is not None:
                 t3.router.bind_thread(
                     config.project, meeting_key, session_id, title=meeting_title
@@ -336,7 +332,11 @@ def run(argv: Sequence[str] | None = None) -> int:
                 on_pcm=adapter.push_audio_pcm,
                 frame_bytes=config.voice.frame_bytes,
             )
-            adapter.run(stop, capture or None)
+            if not adapter.run(stop, capture or None):
+                cdp.close()
+                runtime.close()
+                if chrome is not None:
+                    chrome.close()
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             print(f"agentkit chat zoom-web: {exc}", file=sys.stderr)
             return 2
