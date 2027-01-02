@@ -274,3 +274,60 @@ def test_local_read_item_redirected_synced_without_conflict_and_partial_split_fa
     }
     assert "[redirected to" not in partial_verify[0]
     assert f"- {s_old} (" in partial_verify[0]
+
+
+def test_local_merge_then_dismiss_migrated_redirected_synced_conflict(
+    tmp_path: Path,
+) -> None:
+    synced, local, code, cfg = _setup_pools(tmp_path)
+    state = cfg.paths.state_dir
+    s_old = _add_card(synced, Pool.SYNCED, state, code, "s_old")
+    s_new = _add_card(synced, Pool.SYNCED, state, code, "s_new")
+    l_1 = _add_card(
+        local, Pool.LOCAL, state, code, "l1", revises=(s_old,), synced_root=synced
+    )
+    l_2 = _add_card(local, Pool.LOCAL, state, code, "l2")
+    put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(rel_path=item_rel_path(s_old), content=None),
+        FileOp(
+            rel_path="v3/redirects.tsv",
+            content=f"{s_old}\t{s_new}\t2026-12-20\n".encode(),
+        ),
+    )
+
+    replies: list[dict[str, Any]] = []
+
+    def runner(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            _verify(mcp, [l_1, s_old])
+            res = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {
+                            "op": "merge",
+                            "source_ids": [l_1],
+                            "target_id": l_2,
+                            "summary": "Merged local",
+                            "body": "Merged local body.",
+                        },
+                        {
+                            "op": "resolve_conflict",
+                            "id_a": l_2,
+                            "id_b": s_old,
+                            "action": "dismiss",
+                        },
+                        {"op": "file", "id": l_2, "channels": ["global"]},
+                    ]
+                },
+            )
+            assert not res.is_error, res.text
+            replies.append(json.loads(res.text))
+        return OrganizerResult(reply="Merged local and dismissed redirected conflict.")
+
+    _flush_local(synced, local, code, cfg, runner)
+    assert replies[0]["conflicts_resolved"] == 1
+    assert load_routing(synced, local, state_dir=state).conflicts == ()

@@ -15,7 +15,7 @@ from agentkit.memory._compactor_plan import (
     opt_str_list,
     req_str,
 )
-from agentkit.memory._conflicts import RedirectEntry, canonical_conflict_pair
+from agentkit.memory._conflicts import RedirectEntry
 from agentkit.memory._ids import item_sort_key, mint_item_id, validate_channel_slug
 from agentkit.memory._routing import ChannelScan, PoolRouting
 from agentkit.memory._source import parse_source_ref
@@ -84,21 +84,13 @@ def _apply_merge(st: OpState, raw_op: Mapping[str, Any]) -> None:
     is_contra = bool(raw_op.get("contradiction", False))
     for sid in src_ids:
         src_chs = [s for s, ch in st.channels.items() if sid in ch.members]
-        pair = canonical_conflict_pair(sid, target_id)
-        if is_contra or pair in st.conflicts:
+        if is_contra:
             st.add_resolved(sid, target_id)
-            if pair in st.conflicts:
-                del st.conflicts[pair]
-                st.conflicts_resolved += 1
         st.remove_item(sid, reason=f"merged:{target_id}")
         if st.ch_count(target_id) == 0 and src_chs:
             for slug in sorted(src_chs)[:2]:
                 st.channels[slug].members.add(target_id)
-        if sid not in st.existing_redir_olds:
-            st.redirects.append(
-                RedirectEntry(old_id=sid, new_ids=(target_id,), date=st.today)
-            )
-            st.existing_redir_olds.add(sid)
+        st.redirect_item(sid, (target_id,))
         st.merged_pairs.append((sid, target_id, is_redisc))
 
 
@@ -142,11 +134,7 @@ def _apply_split(st: OpState, raw_op: Mapping[str, Any]) -> None:
                 raise ValidationError(f"split_item: unknown channel {slug!r}")
             st.channels[slug].members.add(nid)
     st.remove_item(source_id, reason=f"split:{','.join(minted)}")
-    if source_id not in st.existing_redir_olds:
-        st.redirects.append(
-            RedirectEntry(old_id=source_id, new_ids=tuple(minted), date=st.today)
-        )
-        st.existing_redir_olds.add(source_id)
+    st.redirect_item(source_id, tuple(minted))
 
 
 def _apply_op(st: OpState, raw_op: Mapping[str, Any]) -> None:

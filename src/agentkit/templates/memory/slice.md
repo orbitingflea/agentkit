@@ -17,7 +17,7 @@ ${body}
 [synced partner deleted without redirect; verify local source, check against live channel cards, then resolve_conflict action=dismiss (or delete_item + resolve_conflict)]
 
 <!-- partner_changed -->
-[synced partner updated; read and verify both live sources, then update local and dismiss (or keep_b) if synced wins, or call record_conflict to refresh the open conflict if local still wins]
+[synced partner updated; read and verify both live sources, then update local and dismiss if synced wins, or call record_conflict to refresh the open conflict if local still wins]
 
 <!-- span -->
 - telemetry_span_days=${telemetry_span_days}

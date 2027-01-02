@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import itertools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -140,8 +139,10 @@ class OpState:
         self.conflicts: dict[tuple[str, str], ConflictRecord] = {
             (c.id_a, c.id_b): c for c in routing.conflicts
         }
+        self._conflict_origins: dict[tuple[str, str], set[tuple[str, str]]] = {
+            pair: {pair} for pair in self.conflicts
+        }
         self.redirects: list[RedirectEntry] = list(routing.redirects)
-        self._initial_redirect_count: int = len(self.redirects)
         self.existing_redir_olds: set[str] = {r.old_id for r in self.redirects}
         self.initial_buffer: set[str] = set(routing.buffer_ids)
         self.all_seen_ids: set[str] = set(self.live_items) | self.existing_redir_olds
@@ -149,7 +150,6 @@ class OpState:
         self.synced_read_deps: dict[str, str | None] = {}
         self.resolved_pairs: list[tuple[str, str]] = []
         self._seen_resolved: set[tuple[str, str]] = set()
-        self._resolved_conflicts: set[tuple[str, str]] = set()
         self.created_ids: list[str] = []
         self.deleted_ids: list[str] = []
         self.deleted_reasons: list[tuple[str, str]] = []
@@ -203,16 +203,19 @@ class OpState:
             t in self.synced_items for t in self._synced_redirect_targets(iid)
         )
 
-    def add_resolved(self, id_x: str, id_y: str) -> None:
-        pair = canonical_conflict_pair(id_x, id_y)
-        if pair not in self._seen_resolved:
-            self._seen_resolved.add(pair)
-            self.resolved_pairs.append(pair)
+    def _track_pair_reads(self, pair: tuple[str, str]) -> None:
         for pid in pair:
             if pool_for_item_id(pid) is self.pool:
                 self.track_read(item_rel_path(pid))
             elif self.pool is Pool.LOCAL:
                 self._track_synced_partner(pid)
+
+    def add_resolved(self, id_x: str, id_y: str) -> None:
+        pair = canonical_conflict_pair(id_x, id_y)
+        if pair not in self._seen_resolved:
+            self._seen_resolved.add(pair)
+            self.resolved_pairs.append(pair)
+        self._track_pair_reads(pair)
 
     def ch_count(self, iid: str) -> int:
         return sum(1 for ch in self.channels.values() if iid in ch.members)
@@ -244,6 +247,12 @@ class OpState:
             path=Path(item_rel_path(iid)),
             revision=rev,
         )
+        if raw != self.before_files.get(item_rel_path(iid)):
+            for pair, rec in list(self.conflicts.items()):
+                if rec.id_a == iid and rec.rev_a != rev.sha256:
+                    self.conflicts[pair] = replace(rec, rev_a=rev.sha256)
+                elif rec.id_b == iid and rec.rev_b != rev.sha256:
+                    self.conflicts[pair] = replace(rec, rev_b=rev.sha256)
 
     def remove_item(self, iid: str, *, reason: str) -> None:
         self.live_items.pop(iid, None)
@@ -285,7 +294,6 @@ class OpState:
             rev_b = s_item.revision.sha256
             snap = partner_snapshot_from_item(s_item)
         existing = self.conflicts.get((id_a, id_b))
-        self._resolved_conflicts.discard((id_a, id_b))
         self.conflicts[(id_a, id_b)] = ConflictRecord(
             id_a=id_a,
             id_b=id_b,
@@ -296,6 +304,75 @@ class OpState:
             status="open",
             partner_snapshot=snap,
         )
+        self._conflict_origins.setdefault((id_a, id_b), set())
+
+    def redirect_item(self, old_id: str, new_ids: tuple[str, ...]) -> None:
+        if old_id not in self.existing_redir_olds:
+            self.redirects.append(
+                RedirectEntry(old_id=old_id, new_ids=new_ids, date=self.today)
+            )
+            self.existing_redir_olds.add(old_id)
+        for pair in sorted(
+            (p for p in self.conflicts if old_id in p),
+            key=lambda p: (item_sort_key(p[0]), item_sort_key(p[1])),
+        ):
+            rec = self.conflicts[pair]
+            other = rec.id_b if rec.id_a == old_id else rec.id_a
+            is_cross_pool = pool_for_item_id(other) is not self.pool
+            if not is_cross_pool and other not in self.item_bytes:
+                continue
+            del self.conflicts[pair]
+            origins = self._conflict_origins.pop(pair, set())
+            if is_cross_pool:
+                self._track_synced_partner(other)
+            else:
+                self.track_read(item_rel_path(other))
+            if all(nid == other for nid in new_ids):
+                for orig in sorted(
+                    origins, key=lambda p: (item_sort_key(p[0]), item_sort_key(p[1]))
+                ):
+                    self.add_resolved(orig[0], orig[1])
+                self.conflicts_resolved += 1
+                continue
+            for nid in new_ids:
+                if nid == other:
+                    continue
+                new_pair = canonical_conflict_pair(nid, other)
+                existing = self.conflicts.get(new_pair)
+                if existing is not None:
+                    self._conflict_origins.setdefault(new_pair, set()).update(origins)
+                    if is_cross_pool:
+                        live_s = self.synced_items.get(new_pair[1])
+                        if (
+                            live_s is not None
+                            and rec.rev_b == live_s.revision.sha256
+                            and existing.rev_b != live_s.revision.sha256
+                        ):
+                            self.conflicts[new_pair] = replace(
+                                existing,
+                                rev_b=rec.rev_b,
+                                status=rec.status,
+                                partner_snapshot=rec.partner_snapshot,
+                            )
+                    continue
+                rev_a = hashlib.sha256(self.item_bytes[new_pair[0]]).hexdigest()
+                if is_cross_pool:
+                    rev_b = rec.rev_b
+                    snap = rec.partner_snapshot
+                else:
+                    rev_b = hashlib.sha256(self.item_bytes[new_pair[1]]).hexdigest()
+                    snap = None
+                self.conflicts[new_pair] = ConflictRecord(
+                    id_a=new_pair[0],
+                    id_b=new_pair[1],
+                    rev_a=rev_a,
+                    rev_b=rev_b,
+                    noted_at=rec.noted_at,
+                    recheck_after=rec.recheck_after,
+                    status=rec.status,
+                    partner_snapshot=snap,
+                )
+                self._conflict_origins[new_pair] = set(origins)
 
     def apply_resolve_conflict(self, raw_op: Mapping[str, Any]) -> None:
         id_x = validate_item_id(req_str(raw_op, "id_a", "resolve_conflict"))
@@ -304,11 +381,32 @@ class OpState:
         if action not in {"keep_a", "keep_b", "dismiss"}:
             raise ValidationError(f"resolve_conflict: invalid action {action!r}")
         pair = canonical_conflict_pair(id_x, id_y)
-        self.add_resolved(pair[0], pair[1])
-        self._resolved_conflicts.add(pair)
         if pair in self.conflicts:
             del self.conflicts[pair]
+            origins = self._conflict_origins.pop(pair, set())
             self.conflicts_resolved += 1
+            self._track_pair_reads(pair)
+            if origins:
+                for orig in sorted(
+                    origins, key=lambda p: (item_sort_key(p[0]), item_sort_key(p[1]))
+                ):
+                    self.add_resolved(orig[0], orig[1])
+            else:
+                self.add_resolved(pair[0], pair[1])
+        else:
+            self.add_resolved(pair[0], pair[1])
+            migrated = [
+                cur
+                for cur, origs in list(self._conflict_origins.items())
+                if pair in origs and cur in self.conflicts
+            ]
+            if migrated:
+                self.conflicts_resolved += 1
+                for cur in migrated:
+                    self._conflict_origins[cur].discard(pair)
+                    if not self._conflict_origins[cur]:
+                        del self.conflicts[cur]
+                        del self._conflict_origins[cur]
         winner = id_x if action == "keep_a" else (id_y if action == "keep_b" else "")
         loser = id_y if action == "keep_a" else (id_x if action == "keep_b" else "")
         if loser:
@@ -323,117 +421,7 @@ class OpState:
                 if loser in self.initial_buffer and loser not in self.discarded_buffer:
                     self.discarded_buffer.append(loser)
 
-    def _live_own_rev(self, iid: str, fallback: str) -> str:
-        raw = self.item_bytes.get(iid)
-        if raw is None or raw == self.before_files.get(item_rel_path(iid)):
-            return fallback
-        return hashlib.sha256(raw).hexdigest()
-
-    def _reconcile_conflicts(self) -> None:
-        batch_redirs = {
-            r.old_id: r for r in self.redirects[self._initial_redirect_count :]
-        }
-        rebuilt: dict[tuple[str, str], ConflictRecord] = {}
-        redirected: list[ConflictRecord] = []
-
-        for pair, rec in sorted(
-            self.conflicts.items(),
-            key=lambda kv: (item_sort_key(kv[0][0]), item_sort_key(kv[0][1])),
-        ):
-            if rec.id_a in batch_redirs or rec.id_b in batch_redirs:
-                redirected.append(rec)
-                continue
-            rev_a = self._live_own_rev(rec.id_a, rec.rev_a)
-            rev_b = (
-                self._live_own_rev(rec.id_b, rec.rev_b)
-                if pool_for_item_id(rec.id_b) is self.pool
-                else rec.rev_b
-            )
-            rebuilt[pair] = (
-                replace(rec, rev_a=rev_a, rev_b=rev_b)
-                if (rev_a, rev_b) != (rec.rev_a, rec.rev_b)
-                else rec
-            )
-
-        for rec in redirected:
-            targets_a = (
-                resolve_redirect(rec.id_a, batch_redirs)
-                if rec.id_a in batch_redirs
-                else (rec.id_a,)
-            )
-            targets_b = (
-                resolve_redirect(rec.id_b, batch_redirs)
-                if rec.id_b in batch_redirs
-                else (rec.id_b,)
-            )
-            live_a = tuple(t for t in targets_a if t in self.live_items)
-            is_cross_pool = pool_for_item_id(rec.id_b) is not self.pool
-            live_b = (
-                (rec.id_b,)
-                if is_cross_pool
-                else tuple(t for t in targets_b if t in self.live_items)
-            )
-            if not live_a or not live_b:
-                rebuilt[(rec.id_a, rec.id_b)] = rec
-                continue
-            if set(live_a) == set(live_b):
-                if item_rel_path(rec.id_a) in self.before_files and (
-                    is_cross_pool or item_rel_path(rec.id_b) in self.before_files
-                ):
-                    self.add_resolved(rec.id_a, rec.id_b)
-                self.conflicts_resolved += 1
-                continue
-            if rec.id_a not in batch_redirs:
-                self.track_read(item_rel_path(rec.id_a))
-            if rec.id_b not in batch_redirs:
-                if is_cross_pool:
-                    self._track_synced_partner(rec.id_b)
-                else:
-                    self.track_read(item_rel_path(rec.id_b))
-            for xa, xb in itertools.product(live_a, live_b):
-                if xa == xb:
-                    continue
-                new_pair = canonical_conflict_pair(xa, xb)
-                if new_pair in self._resolved_conflicts:
-                    continue
-                if new_pair in rebuilt:
-                    if is_cross_pool:
-                        live_s = self.synced_items.get(new_pair[1])
-                        cur = rebuilt[new_pair]
-                        if (
-                            live_s is not None
-                            and rec.rev_b == live_s.revision.sha256
-                            and cur.rev_b != live_s.revision.sha256
-                        ):
-                            rebuilt[new_pair] = replace(
-                                cur,
-                                rev_b=rec.rev_b,
-                                status=rec.status,
-                                partner_snapshot=rec.partner_snapshot,
-                            )
-                    continue
-                rev_a = hashlib.sha256(self.item_bytes[new_pair[0]]).hexdigest()
-                if is_cross_pool:
-                    rev_b = rec.rev_b
-                    snap = rec.partner_snapshot
-                else:
-                    rev_b = hashlib.sha256(self.item_bytes[new_pair[1]]).hexdigest()
-                    snap = None
-                rebuilt[new_pair] = ConflictRecord(
-                    id_a=new_pair[0],
-                    id_b=new_pair[1],
-                    rev_a=rev_a,
-                    rev_b=rev_b,
-                    noted_at=rec.noted_at,
-                    recheck_after=rec.recheck_after,
-                    status=rec.status,
-                    partner_snapshot=snap,
-                )
-
-        self.conflicts = rebuilt
-
     def finalize(self, mark_checked_channel: str | None) -> CompiledCompactorPlan:
-        self._reconcile_conflicts()
         if mark_checked_channel is not None and mark_checked_channel in self.channels:
             self.channels[mark_checked_channel].checked = self.today
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -170,7 +171,11 @@ def test_record_conflict_refreshes_partner_changed_and_enforces_h7(
 
     _flush(synced, local, code, cfg, runner, pool=Pool.LOCAL)
     assert "H7 conflict gate blocked" in blocked_errors[0]
-    assert "update local and dismiss" in prompts[0]
+    conflict_line = next(
+        ln for ln in prompts[0].splitlines() if l_1 in ln and s_1 in ln
+    )
+    assert "update local and dismiss" in conflict_line
+    assert "keep_b" not in conflict_line
 
     rt_after = load_routing(synced, local, state_dir=state)
     assert len(rt_after.conflicts) == 1
@@ -371,7 +376,7 @@ def test_merge_local_card_migrates_cross_pool_and_prefers_live_snapshot(
     assert rt.conflicts[0].partner_snapshot.summary == "Synced v2"
 
 
-def test_merge_then_resolve_conflict_old_or_target_id_does_not_recreate(
+def test_merge_then_resolve_target_keep_or_remerge_and_count_resolutions(
     tmp_path: Path,
 ) -> None:
     synced, _, code, cfg = _setup_pools(tmp_path)
@@ -382,46 +387,60 @@ def test_merge_then_resolve_conflict_old_or_target_id_does_not_recreate(
     id_d = _add_card(synced, Pool.SYNCED, state, code, "d")
     id_e = _add_card(synced, Pool.SYNCED, state, code, "e", revises=(id_d,))
     id_f = _add_card(synced, Pool.SYNCED, state, code, "f")
+    id_g = _add_card(synced, Pool.SYNCED, state, code, "g")
+    replies: list[dict[str, Any]] = []
 
     def runner(req: OrganizerRequest) -> OrganizerResult:
         with CompactorMcpClient(req.mcp_server) as mcp:
-            _verify(mcp, [id_a, id_b, id_c, id_d, id_e, id_f])
-            _apply(
-                mcp,
-                [
-                    {
-                        "op": "merge",
-                        "source_ids": [id_a],
-                        "target_id": id_c,
-                        "summary": "Merged A into C",
-                        "body": "Merged A into C body.",
-                    },
-                    {
-                        "op": "resolve_conflict",
-                        "id_a": id_a,
-                        "id_b": id_b,
-                        "action": "dismiss",
-                    },
-                    {
-                        "op": "merge",
-                        "source_ids": [id_d],
-                        "target_id": id_f,
-                        "summary": "Merged D into F",
-                        "body": "Merged D into F body.",
-                    },
-                    {
-                        "op": "resolve_conflict",
-                        "id_a": id_f,
-                        "id_b": id_e,
-                        "action": "dismiss",
-                    },
-                    {"op": "file", "id": id_b, "channels": ["global"]},
-                    {"op": "file", "id": id_c, "channels": ["global"]},
-                    {"op": "file", "id": id_e, "channels": ["global"]},
-                    {"op": "file", "id": id_f, "channels": ["global"]},
-                ],
+            _verify(mcp, [id_a, id_b, id_c, id_d, id_e, id_f, id_g])
+            res = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {
+                            "op": "merge",
+                            "source_ids": [id_a],
+                            "target_id": id_c,
+                            "summary": "Merged A into C",
+                            "body": "Merged A into C body.",
+                        },
+                        {
+                            "op": "resolve_conflict",
+                            "id_a": id_c,
+                            "id_b": id_b,
+                            "action": "keep_a",
+                        },
+                        {
+                            "op": "merge",
+                            "source_ids": [id_d],
+                            "target_id": id_f,
+                            "summary": "Merged D into F",
+                            "body": "Merged D into F body.",
+                        },
+                        {
+                            "op": "resolve_conflict",
+                            "id_a": id_f,
+                            "id_b": id_e,
+                            "action": "dismiss",
+                        },
+                        {
+                            "op": "merge",
+                            "source_ids": [id_f],
+                            "target_id": id_g,
+                            "summary": "Merged F into G",
+                            "body": "Merged F into G body.",
+                        },
+                        {"op": "file", "id": id_c, "channels": ["global"]},
+                        {"op": "file", "id": id_e, "channels": ["global"]},
+                        {"op": "file", "id": id_g, "channels": ["global"]},
+                    ]
+                },
             )
-        return OrganizerResult(reply="Merged and dismissed conflicts.")
+            assert not res.is_error, res.text
+            replies.append(json.loads(res.text))
+        return OrganizerResult(reply="Merged and resolved target conflicts.")
 
     _flush(synced, None, code, cfg, runner)
     assert _raw_conflicts(synced, Pool.SYNCED) == ()
+    assert not (synced / item_rel_path(id_b)).exists()
+    assert replies[0]["conflicts_resolved"] == 2
