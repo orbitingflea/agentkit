@@ -16,7 +16,8 @@ from typing import Any, Literal
 
 from agentkit import __version__
 from agentkit.agent._errors import SubscriptionError
-from agentkit.agent._platform import IS_WINDOWS, find_command
+from agentkit.agent._platform import IS_WINDOWS, clean_windows_path, find_command
+from agentkit.agent._sub_scope import dir_chain
 from agentkit.agent._sub_state import parse_state
 from agentkit.modules import MODULES, WINDOWS_MODULES, enabled
 
@@ -313,8 +314,8 @@ def check_agents(
                     DoctorCheck(
                         "agents",
                         runner,
-                        "warn",
-                        f"{override} (via {env_var}; headless Windows runs require .exe)",
+                        "error",
+                        f"{override} (via {env_var}; Windows launcher requires .exe)",
                     )
                 )
             else:
@@ -322,18 +323,29 @@ def check_agents(
                     DoctorCheck("agents", runner, "ok", f"{override} (via {env_var})")
                 )
             continue
-        found = find_command(runner, path=path, is_windows=is_windows)
+        if is_windows:
+            exe_found = find_command(f"{runner}.exe", path=path, is_windows=True)
+            if exe_found:
+                checks.append(DoctorCheck("agents", runner, "ok", exe_found))
+                continue
+            wrapper = find_command(runner, path=path, is_windows=True)
+            if wrapper:
+                checks.append(
+                    DoctorCheck(
+                        "agents",
+                        runner,
+                        "warn",
+                        f"{wrapper} (wrapper; set {env_var} to {runner}.exe for headless runs)",
+                    )
+                )
+            else:
+                checks.append(
+                    DoctorCheck("agents", runner, "warn", "not found on PATH")
+                )
+            continue
+        found = find_command(runner, path=path, is_windows=False)
         if not found:
             checks.append(DoctorCheck("agents", runner, "warn", "not found on PATH"))
-        elif is_windows and not found.lower().endswith(".exe"):
-            checks.append(
-                DoctorCheck(
-                    "agents",
-                    runner,
-                    "warn",
-                    f"{found} (wrapper; set {env_var} to {runner}.exe for headless runs)",
-                )
-            )
         else:
             checks.append(DoctorCheck("agents", runner, "ok", found))
     return checks
@@ -354,7 +366,7 @@ def _read_subscription_file(path: Path) -> bytes:
 def check_subscriptions(
     home: Path, *, is_windows: bool = IS_WINDOWS
 ) -> list[DoctorCheck]:
-    """Validate saved session subscription state read-only without touching timestamps."""
+    """Validate saved session subscription state read-only without creating files or calling os.utime."""
     if is_windows:
         return [
             DoctorCheck("subscriptions", "state", "ok", "skipped (not used on Windows)")
@@ -389,25 +401,12 @@ def check_subscriptions(
             )
         ]
 
-    cur = agentkit_dir
-    for part in ("state", "subscriptions"):
-        cur = cur / part
-        try:
-            st = os.lstat(cur)
-        except FileNotFoundError:
-            return [DoctorCheck("subscriptions", "state", "ok", "no saved scopes")]
-        except OSError as exc:
-            return [
-                DoctorCheck(
-                    "subscriptions", "state", "error", f"cannot inspect {cur}: {exc}"
-                )
-            ]
-        if not stat.S_ISDIR(st.st_mode):
-            return [
-                DoctorCheck(
-                    "subscriptions", "state", "error", f"{cur} is not a directory"
-                )
-            ]
+    try:
+        cur = dir_chain(agentkit_dir, ("state", "subscriptions"), create=False)
+    except SubscriptionError as exc:
+        return [DoctorCheck("subscriptions", "state", "error", str(exc))]
+    if cur is None:
+        return [DoctorCheck("subscriptions", "state", "ok", "no saved scopes")]
 
     try:
         with os.scandir(cur) as it:
@@ -478,6 +477,7 @@ def _run_sync_check(
     node_path: str | None,
     extra_args: Sequence[str],
     target_dir: Path | None = None,
+    is_windows: bool = IS_WINDOWS,
 ) -> DoctorCheck:
     if not home.is_dir():
         return DoctorCheck(
@@ -496,9 +496,16 @@ def _run_sync_check(
     script = root / "_sync" / "sync" / "cli.ts"
     env = os.environ.copy()
     env["AGENTKIT_ASSETS_DIR"] = str(root / "assets")
-    runner = find_command("agentkit-hooks-runner")
+    runner = find_command("agentkit-hooks-runner", is_windows=is_windows)
     if runner:
         env.setdefault("AGENTKIT_HOOKS_RUNNER_BIN", runner)
+    if is_windows:
+        git_path = find_command("git", is_windows=True)
+        env["PATH"] = clean_windows_path(
+            env.get("PATH", ""),
+            prepend_dir=os.path.dirname(git_path) if git_path else None,
+        )
+        env["NoDefaultCurrentDirectoryInExePath"] = "1"
     try:
         proc = subprocess.run(
             [node_path, str(script), "check", "--home", str(home), *extra_args],
@@ -546,10 +553,17 @@ def check_sync(
     *,
     node_path: str | None,
     project: Path | None = None,
+    is_windows: bool = IS_WINDOWS,
 ) -> list[DoctorCheck]:
     """Delegate global and optional project verification to sync/cli.ts check."""
     checks = [
-        _run_sync_check("global", home, node_path=node_path, extra_args=("global",))
+        _run_sync_check(
+            "global",
+            home,
+            node_path=node_path,
+            extra_args=("global",),
+            is_windows=is_windows,
+        )
     ]
     if project is not None:
         resolved_project = Path(os.path.expanduser(os.fspath(project))).resolve()
@@ -560,6 +574,7 @@ def check_sync(
                 node_path=node_path,
                 extra_args=("project", str(resolved_project)),
                 target_dir=resolved_project,
+                is_windows=is_windows,
             )
         )
     return checks

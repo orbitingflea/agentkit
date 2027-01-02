@@ -44,6 +44,24 @@ def _is_windows_search_dir(entry: str) -> bool:
     return True
 
 
+def clean_windows_path(path: str, *, prepend_dir: str | None = None) -> str:
+    """Keep only absolute Windows PATH entries, optionally placing ``prepend_dir`` first."""
+    sep = ";" if (sys.platform == "win32" or ";" in path) else os.pathsep
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    raw_entries = [prepend_dir] if prepend_dir else []
+    raw_entries.extend(path.split(sep))
+    for raw_entry in raw_entries:
+        entry = raw_entry.strip().strip('"')
+        if not entry or not _is_windows_search_dir(entry):
+            continue
+        key = entry.lower() if sys.platform == "win32" else entry
+        if key not in seen:
+            seen.add(key)
+            cleaned.append(entry)
+    return sep.join(cleaned)
+
+
 def _windows_candidates(name: str, exts: tuple[str, ...]) -> tuple[str, ...]:
     lower_name = name.lower()
     if any(lower_name.endswith(ext.lower()) for ext in exts):

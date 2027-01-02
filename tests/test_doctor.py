@@ -58,6 +58,15 @@ def _make_exec(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> Path:
     return path
 
 
+def _make_cmd_echo(path: Path, text: str) -> Path:
+    body = (
+        f"@echo off\r\necho {text}\r\n"
+        if sys.platform == "win32"
+        else f"#!/bin/sh\necho {text}\n"
+    )
+    return _make_exec(path, body)
+
+
 def _has_hooks_runner() -> bool:
     return bool(
         os.environ.get("AGENTKIT_HOOKS_RUNNER_BIN", "").strip()
@@ -122,12 +131,12 @@ def test_windows_path_parity_skips_cwd_and_accepts_cmd_wrappers(
 ) -> None:
     cwd_dir = tmp_path / "untrusted-cwd"
     cwd_dir.mkdir()
-    decoy_node = _make_exec(cwd_dir / "node.exe", "#!/bin/sh\necho v99.0.0\n")
-    _make_exec(cwd_dir / "node.cmd", "#!/bin/sh\necho v99.0.0\n")
+    decoy_node = _make_exec(cwd_dir / "node.exe", "decoy")
+    _make_cmd_echo(cwd_dir / "node.cmd", "v99.0.0")
 
     good_bin = tmp_path / "good-bin"
-    good_node_cmd = _make_exec(good_bin / "node.cmd", "#!/bin/sh\necho v22.20.0\n")
-    good_git_exe = _make_exec(good_bin / "git.exe", "#!/bin/sh\nexit 0\n")
+    good_node_cmd = _make_cmd_echo(good_bin / "node.cmd", "v22.20.0")
+    good_git_exe = _make_exec(good_bin / "git.exe", "git")
 
     monkeypatch.chdir(cwd_dir)
     monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
@@ -151,16 +160,40 @@ def test_windows_path_parity_skips_cwd_and_accepts_cmd_wrappers(
     assert by_name["git"].summary == str(good_git_exe)
 
     monkeypatch.setattr(platform_mod, "IS_WINDOWS", True)
-    monkeypatch.setenv("PATH", f".;{good_bin}")
-    captured: list[list[str]] = []
+    monkeypatch.setenv("PATH", f".;relative-bin;{good_bin}")
+    captured_cmds: list[list[str]] = []
+    captured_envs: list[dict[str, str]] = []
 
     def _fake_call(cmd: list[str], *, env: dict[str, str]) -> int:
-        captured.append(list(cmd))
+        captured_cmds.append(list(cmd))
+        captured_envs.append(dict(env))
         return 0
 
     monkeypatch.setattr(subprocess, "call", _fake_call)
     assert agentkit_cli._settings("check", ["global"]) == 0
-    assert captured and captured[0][0] == str(good_node_cmd)
+    assert captured_cmds and captured_cmds[0][0] == str(good_node_cmd)
+    assert captured_envs[0]["PATH"] == str(good_bin)
+    assert captured_envs[0]["NoDefaultCurrentDirectoryInExePath"] == "1"
+
+    sync_envs: list[dict[str, str]] = []
+
+    def _fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        sync_envs.append(dict(env))
+        return subprocess.CompletedProcess(cmd, 0, stdout="In sync.\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    sync_checks = doctor.check_sync(
+        tmp_path, node_path=str(good_node_cmd), project=proj, is_windows=True
+    )
+    assert [c.status for c in sync_checks] == ["ok", "ok"]
+    assert len(sync_envs) == 2
+    for env in sync_envs:
+        assert env["PATH"] == str(good_bin)
+        assert env["NoDefaultCurrentDirectoryInExePath"] == "1"
 
     monkeypatch.setenv("PATH", ".")
     with pytest.raises(ValueError, match="install Node.js"):
@@ -184,6 +217,40 @@ def test_check_helpers_and_agents(
     empty_bin.mkdir()
     fake_repo = tmp_path / "repo"
 
+    win_helpers = doctor.check_helpers(
+        home, is_windows=True, path=str(empty_bin), repo_root=fake_repo
+    )
+    assert len(win_helpers) == 1 and win_helpers[0].status == "ok"
+
+    win_wrapper_dir = tmp_path / "win-wrappers"
+    win_exe_dir = tmp_path / "win-exes"
+    _make_exec(win_wrapper_dir / "claude.cmd")
+    claude_exe = _make_exec(win_exe_dir / "claude.exe")
+    _make_exec(win_wrapper_dir / "codex.cmd")
+    win_agents = {
+        c.name: c
+        for c in doctor.check_agents(
+            is_windows=True, path=f"{win_wrapper_dir};{win_exe_dir}"
+        )
+    }
+    assert win_agents["claude"].status == "ok"
+    assert win_agents["claude"].summary == str(claude_exe)
+    assert win_agents["codex"].status == "warn"
+    assert "AGENTKIT_CODEX_BIN" in win_agents["codex"].summary
+    assert win_agents["agy"].status == "warn"
+
+    bad_win_override = _make_exec(tmp_path / "bad-codex.cmd")
+    monkeypatch.setenv("AGENTKIT_CODEX_BIN", str(bad_win_override))
+    override_agents = {
+        c.name: c for c in doctor.check_agents(is_windows=True, path=str(win_exe_dir))
+    }
+    assert override_agents["codex"].status == "error"
+    assert "requires .exe" in override_agents["codex"].summary
+    monkeypatch.delenv("AGENTKIT_CODEX_BIN")
+
+    if sys.platform == "win32":
+        return
+
     missing_helpers = doctor.check_helpers(
         home, is_windows=False, path=str(empty_bin), repo_root=fake_repo
     )
@@ -192,11 +259,6 @@ def test_check_helpers_and_agents(
         "agentkit-t3-command-check",
     ]
     assert all(c.status == "warn" for c in missing_helpers)
-
-    win_helpers = doctor.check_helpers(
-        home, is_windows=True, path=str(empty_bin), repo_root=fake_repo
-    )
-    assert len(win_helpers) == 1 and win_helpers[0].status == "ok"
 
     installed_runner = _make_exec(
         home / ".agentkit" / "hooks-runner" / "agentkit-hooks-runner"
@@ -238,19 +300,6 @@ def test_check_helpers_and_agents(
     assert agent_checks["codex"].status == "ok"
     assert "AGENTKIT_CODEX_BIN" in agent_checks["codex"].summary
     assert agent_checks["agy"].status == "error"
-
-    monkeypatch.delenv("AGENTKIT_CODEX_BIN")
-    monkeypatch.delenv("AGENTKIT_AGY_BIN")
-    win_agent_bin = tmp_path / "win-agents"
-    _make_exec(win_agent_bin / "claude.exe")
-    _make_exec(win_agent_bin / "codex.cmd")
-    win_agents = {
-        c.name: c for c in doctor.check_agents(is_windows=True, path=str(win_agent_bin))
-    }
-    assert win_agents["claude"].status == "ok"
-    assert win_agents["codex"].status == "warn"
-    assert "AGENTKIT_CODEX_BIN" in win_agents["codex"].summary
-    assert win_agents["agy"].status == "warn"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX subscription store checks")
