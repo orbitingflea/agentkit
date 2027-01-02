@@ -33,10 +33,10 @@ def safe_repr(raw: Any) -> str:
 
 
 def open_regular(
-    path: Path, flags: int, mode: int = 0o600
+    path: Path | str, flags: int, mode: int = 0o600, *, dir_fd: int | None = None
 ) -> tuple[int, os.stat_result]:
     """Open path non-blockingly without following symlinks and verify S_ISREG."""
-    fd = os.open(path, flags | _OPEN_SAFE_FLAGS, mode)
+    fd = os.open(path, flags | _OPEN_SAFE_FLAGS, mode, dir_fd=dir_fd)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -48,14 +48,18 @@ def open_regular(
 
 
 @contextmanager
-def try_lock(path: Path, mode: int) -> Generator[bool]:
+def try_lock(
+    path: Path | str, mode: int, *, dir_fd: int | None = None
+) -> Generator[bool]:
     """Lock a regular file, made if missing. Yield whether path still names the locked file."""
     fd = -1
     try:
         try:
-            fd, st_fd = open_regular(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+            fd, st_fd = open_regular(
+                path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, dir_fd=dir_fd
+            )
             fcntl.flock(fd, mode | fcntl.LOCK_NB)
-            st_path = os.lstat(path)
+            st_path = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
             got = (
                 stat.S_ISREG(st_path.st_mode)
                 and st_path.st_ino == st_fd.st_ino

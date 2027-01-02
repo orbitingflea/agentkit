@@ -161,14 +161,14 @@ def test_save_adds_session_again_when_retire_wins(
     real = _active.try_lock
     raced: list[bool] = []
 
-    def discard_then_lock(path: Path, mode: int) -> Any:
+    def discard_then_lock(path: Path | str, mode: int, **kwargs: Any) -> Any:
         if not raced:
             raced.append(True)
-            with real(path, mode) as got:
+            with real(path, mode, **kwargs) as got:
                 assert got
                 index.discard(str(root.parent))
                 return nullcontext(False)
-        return real(path, mode)
+        return real(path, mode, **kwargs)
 
     monkeypatch.setattr(_active, "try_lock", discard_then_lock)
     Root(root).save(Root(root).load())
