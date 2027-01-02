@@ -161,9 +161,7 @@ def test_store_update_lock_preserves_disjoint_concurrent_edits(
     assert final.revision == 3
 
 
-def test_cross_process_flock_serializes_delete_and_update(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_cross_process_flock_serializes_delete_and_update(tmp_path: Path) -> None:
     store = TaskStore(tmp_path)
     task = store.create(overview="Overview.", title="Cross proc")
 
@@ -184,19 +182,32 @@ def test_cross_process_flock_serializes_delete_and_update(
         stdout=subprocess.PIPE,
         text=True,
     )
-    assert proc.stdout is not None and proc.stdin is not None
-    assert proc.stdout.readline().strip() == "locked"
-
     with ThreadPoolExecutor(max_workers=1) as pool:
-        upd_fut = pool.submit(store.update, task.task_id, status="late")
-        with pytest.raises(TimeoutError):
-            upd_fut.result(timeout=0.05)
+        try:
+            assert proc.stdout is not None and proc.stdin is not None
+            assert proc.stdout.readline().strip() == "locked"
 
-        proc.stdin.write("go\n")
-        proc.stdin.flush()
-        assert proc.wait(timeout=10) == 0
-        with pytest.raises(TaskNotFoundError):
-            upd_fut.result(timeout=10)
+            upd_fut = pool.submit(store.update, task.task_id, status="late")
+            with pytest.raises(TimeoutError):
+                upd_fut.result(timeout=0.05)
+
+            proc.stdin.write("go\n")
+            proc.stdin.flush()
+            assert proc.wait(timeout=10) == 0
+            with pytest.raises(TaskNotFoundError):
+                upd_fut.result(timeout=10)
+        finally:
+            if proc.stdin is not None:
+                proc.stdin.close()
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
 
     assert not task_path.exists()
 

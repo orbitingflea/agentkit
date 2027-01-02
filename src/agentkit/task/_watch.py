@@ -133,7 +133,7 @@ class TaskWatcher:
                         )
                     self._stat_cache = {}
                     return {}, []
-                for name in pinned.scan_task_names():
+                for name in pinned.list_task_names():
                     task_id = name[:-3]
                     try:
                         st = pinned.ensure_regular_entry(name)

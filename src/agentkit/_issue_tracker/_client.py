@@ -19,6 +19,12 @@ def _given(**fields: object) -> dict[str, object]:
     return {name: value for name, value in fields.items() if value is not None}
 
 
+def _labels(labels: Sequence[str]) -> list[str]:
+    if not isinstance(labels, (list, tuple)):
+        raise ValidationError("labels must be a list")
+    return list(labels)
+
+
 def is_valid_owner_url(url: object) -> bool:
     """Return whether url is a plain http(s) owner address without credentials."""
     if not isinstance(url, str):
@@ -63,7 +69,7 @@ class RemoteTracker:
     def create(
         self, *, repo: str, title: str, body: str = "", labels: Sequence[str] = ()
     ) -> Issue:
-        payload = _given(repo=repo, title=title, body=body, labels=list(labels))
+        payload = _given(repo=repo, title=title, body=body, labels=_labels(labels))
         return Issue.from_fields(self._request("POST", "/v1/issues", payload))
 
     def get(self, issue_id: str) -> Issue:
@@ -93,7 +99,7 @@ class RemoteTracker:
         payload = _given(
             title=title,
             body=body,
-            labels=None if labels is None else list(labels),
+            labels=None if labels is None else _labels(labels),
             state=state,
         )
         path = f"/v1/issues/{quote(issue_id, safe='')}"
