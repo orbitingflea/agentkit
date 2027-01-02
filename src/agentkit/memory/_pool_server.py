@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,12 @@ from agentkit._store_access import StoreHttpError, TokenHTTPServer, TokenRequest
 from agentkit.memory import AgentKitMemoryError, HostPaths, Pool, ValidationError
 from agentkit.memory._ids import validate_item_id
 from agentkit.memory._journal import check_pool_owned, read_locked_pools
-from agentkit.memory._lint import lint_virtual_pool
+from agentkit.memory._lint import (
+    _ChannelLintCacheEntry,
+    _ItemLintCacheEntry,
+    _lint_virtual_pool_impl,
+    lint_virtual_pool,
+)
 from agentkit.memory._locks import (
     atomic_write_bytes,
     ensure_real_state_dir,
@@ -22,6 +28,9 @@ from agentkit.memory._locks import (
 from agentkit.memory._ops import append_item
 from agentkit.memory._pool_sync import PoolSnapshot
 from agentkit.memory._store import format_item, pool_items_dir, verify_v3_store
+from agentkit.memory._types import LintIssue
+
+_DEFAULT_LINT_VIRTUAL_POOL = lint_virtual_pool
 
 _MAX_BODY_BYTES = 16 * 1024 * 1024
 _RECEIVED_DIRNAME = "received"
@@ -83,9 +92,40 @@ class PoolServer(TokenHTTPServer):
             raise ValidationError("synced pool path is not configured")
         self.root = paths.layout.synced
         self.state_dir = paths.state_dir
+        self._lint_memo_lock = threading.Lock()
+        self._item_lint_memo: dict[tuple[str, bytes, bool], _ItemLintCacheEntry] = {}
+        self._channel_lint_memo: dict[tuple[str, bytes], _ChannelLintCacheEntry] = {}
         check_pool_owned(self.root)
         verify_v3_store(self.root, Pool.SYNCED)
         super().__init__(server_address, _PoolRequestHandler, tokens_path=tokens_path)
+
+    def _lint_snapshot(self, files: Mapping[str, bytes]) -> list[LintIssue]:
+        if lint_virtual_pool is not _DEFAULT_LINT_VIRTUAL_POOL:
+            _, lint_issues = lint_virtual_pool(Pool.SYNCED, files)
+            return lint_issues
+        with self._lint_memo_lock:
+            item_memo = dict(self._item_lint_memo)
+            channel_memo = dict(self._channel_lint_memo)
+        _, lint_issues = _lint_virtual_pool_impl(
+            Pool.SYNCED,
+            files,
+            item_memo=item_memo,
+            channel_memo=channel_memo,
+        )
+        live_items = {
+            key: entry
+            for key, entry in item_memo.items()
+            if files.get(key[0]) == key[1]
+        }
+        live_channels = {
+            key: entry
+            for key, entry in channel_memo.items()
+            if files.get(key[0]) == key[1]
+        }
+        with self._lint_memo_lock:
+            self._item_lint_memo = live_items
+            self._channel_lint_memo = live_channels
+        return lint_issues
 
     def snapshot(self, *, lint: bool = True) -> PoolSnapshot:
         with read_locked_pools(self.state_dir, synced=True):
@@ -93,7 +133,7 @@ class PoolServer(TokenHTTPServer):
             verify_v3_store(self.root, Pool.SYNCED)
             pool = PoolSnapshot.read_locked(self.root)
         if lint:
-            _, lint_issues = lint_virtual_pool(Pool.SYNCED, pool.files)
+            lint_issues = self._lint_snapshot(pool.files)
             if lint_issues:
                 raise AgentKitMemoryError(
                     f"{lint_issues[0].file}: {lint_issues[0].message}"

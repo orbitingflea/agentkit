@@ -15,6 +15,7 @@ from agentkit.memory._bookmarks import append_review_needed
 from agentkit.memory._config import resolve_synced_url
 from agentkit.memory._ids import mint_item_id
 from agentkit.memory._journal import (
+    _safe_pool_target,
     build_journal_op,
     commit_and_apply_journal_locked,
     is_pool_copy,
@@ -27,6 +28,7 @@ from agentkit.memory._locks import (
     atomic_write_json,
     ensure_real_state_dir,
     file_lock,
+    sha256_file_if_exists,
 )
 from agentkit.memory._publish import _validate_rel_v3_path
 from agentkit.memory._store import format_item
@@ -49,6 +51,9 @@ class PoolSnapshot:
     """The files of the shared pool at one moment."""
 
     files: Mapping[str, bytes]
+    _digests_cache: dict[str, str] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @classmethod
     def read_locked(cls, root: Path) -> PoolSnapshot:
@@ -58,13 +63,22 @@ class PoolSnapshot:
             raise AgentKitMemoryError(f"{issues[0].file}: {issues[0].message}")
         return cls(files)
 
+    def _cached_digests(self) -> dict[str, str]:
+        cached = self._digests_cache
+        if cached is None:
+            cached = {rel: sha256(raw).hexdigest() for rel, raw in self.files.items()}
+            object.__setattr__(self, "_digests_cache", cached)
+        return cached
+
     @property
     def digests(self) -> dict[str, str]:
-        return {rel: sha256(raw).hexdigest() for rel, raw in self.files.items()}
+        return dict(self._cached_digests())
 
     @property
     def version(self) -> str:
-        return sha256(json.dumps(self.digests, sort_keys=True).encode()).hexdigest()
+        return sha256(
+            json.dumps(self._cached_digests(), sort_keys=True).encode()
+        ).hexdigest()
 
 
 @dataclass(slots=True)
@@ -187,16 +201,20 @@ def _update_copy(client: StoreClient, root: Path, state_dir: Path) -> None:
     if copy.version == version:
         return
     changes = client.request_json("POST", "/v1/pool/changes", copy.digests)
+    if not changes:
+        return
     with write_locked_pool(state_dir, Pool.SYNCED):
-        digests = PoolSnapshot.read_locked(root).digests
-        ops = [
-            build_journal_op(
-                _validate_rel_v3_path(rel),
-                old_sha256=digests.get(rel),
-                content=text.encode("utf-8") if text is not None else None,
+        ops = []
+        for rel, text in sorted(changes.items()):
+            clean_rel = _validate_rel_v3_path(rel)
+            target = _safe_pool_target(root, clean_rel)
+            ops.append(
+                build_journal_op(
+                    clean_rel,
+                    old_sha256=sha256_file_if_exists(target),
+                    content=text.encode("utf-8") if text is not None else None,
+                )
             )
-            for rel, text in sorted(changes.items())
-        ]
         commit_and_apply_journal_locked(
             state_dir=state_dir,
             pool=Pool.SYNCED,
