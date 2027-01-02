@@ -98,12 +98,6 @@ def _bounded(lines: list[str]) -> tuple[str, ...]:
     return (*lines[:_MAX_DETAIL_LINES], f"... and {extra} more")
 
 
-def _sync_hint(home: Path, default_home: Path) -> str:
-    if home == default_home:
-        return "run: agentkit sync global"
-    return "run: agentkit sync --home <dir> global"
-
-
 def _module_summary(active: frozenset[str], *, is_windows: bool) -> DoctorCheck:
     if is_windows:
         usable = sorted(active & WINDOWS_MODULES)
@@ -205,13 +199,14 @@ def check_runtimes() -> tuple[list[DoctorCheck], str | None]:
     return checks, usable_node
 
 
-def check_sync(
-    home: Path,
-    *,
-    default_home: Path,
-    node_path: str | None,
-) -> list[DoctorCheck]:
+def check_sync(home: Path, *, node_path: str | None) -> list[DoctorCheck]:
     """Delegate global settings and hook verification to sync/cli.ts check global."""
+    if not home.is_dir():
+        return [
+            DoctorCheck(
+                "sync", "global", "warn", "skipped (home directory does not exist)"
+            )
+        ]
     if node_path is None:
         return [
             DoctorCheck("sync", "global", "warn", "skipped (requires Node.js 22.18+)")
@@ -240,46 +235,47 @@ def check_sync(
             DoctorCheck("sync", "global", "error", f"could not run sync check: {exc}")
         ]
 
-    lines = [
+    stdout_lines = [
         line.strip()
         for line in proc.stdout.splitlines()
         if line.strip() and line.strip() != "In sync."
     ]
     if proc.returncode == 0:
-        return [DoctorCheck("sync", "global", "ok", "in sync", detail=_bounded(lines))]
-    if not lines and proc.stderr.strip():
-        lines.extend(line.strip() for line in proc.stderr.splitlines() if line.strip())
-    ordered = [
-        *(line for line in lines if not line.startswith(("note:", "recent failure:"))),
-        *(line for line in lines if line.startswith(("note:", "recent failure:"))),
-    ]
-    return [
-        DoctorCheck(
-            "sync",
-            "global",
-            "error",
-            "out of sync" if lines else f"check exited {proc.returncode}",
-            detail=_bounded(ordered),
-            hint=_sync_hint(home, default_home),
-        )
-    ]
+        return [
+            DoctorCheck(
+                "sync", "global", "ok", "in sync", detail=_bounded(stdout_lines)
+            )
+        ]
+    if stdout_lines:
+        ordered = [
+            *(
+                line
+                for line in stdout_lines
+                if not line.startswith(("note:", "recent failure:"))
+            ),
+            *(
+                line
+                for line in stdout_lines
+                if line.startswith(("note:", "recent failure:"))
+            ),
+        ]
+        summary = "out of sync"
+    else:
+        ordered = [line.strip() for line in proc.stderr.splitlines() if line.strip()]
+        summary = f"check exited {proc.returncode}"
+    return [DoctorCheck("sync", "global", "error", summary, detail=_bounded(ordered))]
 
 
 def run_doctor(*, home: Path | None = None) -> DoctorReport:
     """Run all read-only host diagnostic checks for home."""
-    default_home = Path.home().resolve()
     resolved_home = (
         Path(os.path.expanduser(os.fspath(home))).resolve()
         if home is not None
-        else default_home
+        else Path.home().resolve()
     )
     config_checks = check_config(resolved_home, is_windows=IS_WINDOWS)
     runtime_checks, node_path = check_runtimes()
-    sync_checks = check_sync(
-        resolved_home,
-        default_home=default_home,
-        node_path=node_path,
-    )
+    sync_checks = check_sync(resolved_home, node_path=node_path)
     return DoctorReport(
         version=__version__,
         platform=sys.platform,

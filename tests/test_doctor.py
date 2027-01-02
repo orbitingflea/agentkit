@@ -81,8 +81,14 @@ def test_config_and_sync_skipped(tmp_path: Path) -> None:
     assert len(win) == 1 and win[0].status == "ok"
     assert "1/2 Windows-supported enabled (review)" in win[0].summary
 
-    skipped = doctor.check_sync(tmp_path, default_home=tmp_path, node_path=None)
+    skipped = doctor.check_sync(tmp_path, node_path=None)
     assert skipped[0].status == "warn" and "Node.js" in skipped[0].summary
+    missing_sync = doctor.check_sync(
+        tmp_path / "absent-home", node_path="/usr/bin/node"
+    )
+    assert (
+        missing_sync[0].status == "warn" and "does not exist" in missing_sync[0].summary
+    )
 
 
 def test_cli_lazy_readonly_and_broken_config(tmp_path: Path) -> None:
@@ -156,13 +162,7 @@ def test_e2e_synced_home(tmp_path: Path) -> None:
         c for c in json.loads(before.stdout)["checks"] if c["section"] == "sync"
     )
     assert before_sync["status"] == "error"
-    assert before_sync["hint"] == "run: agentkit sync global"
-
-    other = _run_cli(tmp_path, "doctor", "--home", str(home), "--json")
-    other_sync = next(
-        c for c in json.loads(other.stdout)["checks"] if c["section"] == "sync"
-    )
-    assert "--home" in (other_sync["hint"] or "")
+    assert before_sync["summary"] == "out of sync"
 
     synced = _run_cli(home, "sync", "global", "--home", str(home))
     assert synced.returncode == 0, synced.stdout + synced.stderr
