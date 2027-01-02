@@ -8,35 +8,36 @@ from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, BinaryIO, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, Literal
 
-from agentkit._source_hash import (
-    SourceRef,
-    file_header_hash8,
-    full_excerpt_sha256,
-    header_hash8_bytes,
-    read_regular_file_bytes,
-    slice_source_lines,
-)
 from agentkit.agent._errors import ConfigError, SessionViewError
-from agentkit.agent._session_reader import decode_event, decode_events, read_answer
 from agentkit.agent._session_stream_types import (
     DEFAULT_TAIL_MAX_ITEMS,
     FileSessionCursor,
     ResolvedSessionExcerpt,
-    SessionCursor,
     SessionStreamBatch,
     SessionStreamEvent,
     SessionStreamTail,
-    SessionTargetStatus,
     _clean_nonempty,
     extract_iso_date,
     extract_record_iso_date,
 )
-from agentkit.agent._view_archive import resolve_archived_for_session_id
-from agentkit.agent._view_archive_config import resolve_archive_config
-from agentkit.agent._view_render import render_trace_event
-from agentkit.agent._view_types import check_positive_int
+
+if TYPE_CHECKING:
+    from agentkit._source_hash import SourceRef, file_header_hash8
+    from agentkit.agent._session_reader import read_answer
+    from agentkit.agent._session_stream_types import SessionCursor, SessionTargetStatus
+else:
+
+    def file_header_hash8(*args: Any, **kwargs: Any) -> Any:
+        from agentkit._source_hash import file_header_hash8 as _file_header_hash8
+
+        return _file_header_hash8(*args, **kwargs)
+
+    def read_answer(*args: Any, **kwargs: Any) -> Any:
+        from agentkit.agent._session_reader import read_answer as _read_answer
+
+        return _read_answer(*args, **kwargs)
 
 
 def _file_stamp(st: os.stat_result) -> tuple[int, ...]:
@@ -141,6 +142,9 @@ class FileSessionTarget:
         answer = self._ask("read", cursor)
         if answer is None:
             return None
+        from agentkit.agent._session_reader import decode_event
+        from agentkit.agent._view_render import render_trace_event
+
         lines = answer["source"].split("\n")[:-1]
         inode = answer["stamp"][1]
         events: list[SessionStreamEvent] = []
@@ -180,6 +184,9 @@ class FileSessionTarget:
         context_after: int | None = None,
         max_items: int = DEFAULT_TAIL_MAX_ITEMS,
     ) -> SessionStreamTail:
+        from agentkit.agent._session_reader import decode_events
+        from agentkit.agent._view_types import check_positive_int
+
         if work_limit is not None:
             check_positive_int(work_limit, "work_limit")
         check_positive_int(max_items, "max_items")
@@ -292,6 +299,9 @@ def find_transcript_candidates(
 def _load_archived_session_bytes(
     session_id: str,
 ) -> tuple[str, bytes] | None:
+    from agentkit.agent._view_archive import resolve_archived_for_session_id
+    from agentkit.agent._view_archive_config import resolve_archive_config
+
     try:
         cfg = resolve_archive_config()
         match = (
@@ -308,6 +318,12 @@ def _load_archived_session_bytes(
 def _slice_matching_bytes(
     label: str, data: bytes | None, ref: SourceRef
 ) -> tuple[bool, tuple[str, str, str] | None]:
+    from agentkit._source_hash import (
+        full_excerpt_sha256,
+        header_hash8_bytes,
+        slice_source_lines,
+    )
+
     if data is None or header_hash8_bytes(data) != ref.file_hash8:
         return False, None
     sliced = slice_source_lines(data, ref)
@@ -324,6 +340,8 @@ def _resolve_file_source_excerpt(
     matched = False
     excerpts: list[tuple[str, str, str]] = []
     if candidates:
+        from agentkit._source_hash import read_regular_file_bytes
+
         for cand in candidates:
             is_match, excerpt = _slice_matching_bytes(
                 str(cand), read_regular_file_bytes(cand), ref

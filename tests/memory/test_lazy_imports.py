@@ -19,6 +19,19 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC = REPO_ROOT / "src"
 
 _FORBIDDEN_FAST_MODULES = (
+    "agentkit.agent._limits",
+    "agentkit.agent._mounts",
+    "agentkit.agent._platform",
+    "agentkit.agent._proc",
+    "agentkit.agent._session_reader",
+    "agentkit.agent._types",
+    "agentkit.agent._view",
+    "agentkit.agent._view_archive",
+    "agentkit.agent._view_archive_config",
+    "agentkit.agent._view_archive_t3",
+    "agentkit.agent._view_decode",
+    "agentkit.agent._view_render",
+    "agentkit.agent._view_types",
     "agentkit.memory._compactor",
     "agentkit.memory._compactor_context",
     "agentkit.memory._compactor_due",
@@ -45,7 +58,9 @@ _FORBIDDEN_FAST_MODULES = (
     "agentkit.memory._write",
     "agentkit.memory._write_lint",
     "http.client",
+    "logging",
     "sqlite3",
+    "subprocess",
     "urllib.request",
 )
 
@@ -244,17 +259,30 @@ def test_memory_hook_prompt_submit_and_noop_skip_heavy_imports(
         }
     )
 
+    prompt_t3_ev = json.dumps(
+        {
+            "event": "PromptSubmit",
+            "session_id": "sid-prompt-t3",
+            "launch": "t3-thread",
+            "t3_thread_id": "thr-lazy-1",
+            "prompt": "hello",
+        }
+    )
+
     for label, payload, extra_forbidden in (
         (
             "noop",
             noop_ev,
             (
+                "agentkit.agent._sub_restore",
+                "agentkit.agent._sub_scope",
                 "agentkit.memory._bookmarks",
                 "agentkit.memory._session_lifecycle",
                 "agentkit.memory._store",
             ),
         ),
-        ("prompt", prompt_ev, ()),
+        ("prompt", prompt_ev, ("agentkit.agent._sub_scope",)),
+        ("prompt_t3", prompt_t3_ev, ("agentkit.agent._sub_scope",)),
     ):
         probe = f"""
 import io, json, sys
@@ -274,23 +302,72 @@ print(json.dumps(sorted(sys.modules)))
     assert list((state / "bookmarks").glob("*.json")), "expected PromptSubmit bookmark"
 
 
-def test_memory_read_skips_heavy_imports(tmp_path: Path) -> None:
+def test_memory_list_skips_heavy_imports(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
-    host, _, item_id = _make_host_and_item(tmp_path, synced_url="http://127.0.0.1:8766")
-    probe = f"""
+    host, _, item_id = _make_host_and_item(tmp_path)
+    synced = tmp_path / "synced"
+    for label, cli_args in (
+        ("host", ["memory", "list", "--host", str(host)]),
+        ("synced", ["memory", "list", "--synced", str(synced)]),
+    ):
+        probe = f"""
 import contextlib, io, json, sys
 from agentkit.cli import main
 
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
-    rc = main(["memory", "read", {item_id!r}, "--host", {str(host)!r}, "--no-log", "--json"])
+    rc = main({cli_args!r})
+assert rc == 0
+assert {item_id!r} in buf.getvalue()
+print(json.dumps(sorted(sys.modules)))
+"""
+        loaded = set(_run_probe(probe, home=home))
+        extra_forbidden = (
+            "agentkit.agent._sub_restore",
+            "agentkit.agent._sub_scope",
+            "agentkit.memory._selector_parse",
+        )
+        unexpected = sorted(
+            mod for mod in (*_FORBIDDEN_FAST_MODULES, *extra_forbidden) if mod in loaded
+        )
+        assert not unexpected, f"{label}: {unexpected}"
+
+
+def test_memory_read_skips_heavy_imports(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    host, _, item_id = _make_host_and_item(tmp_path, synced_url="http://127.0.0.1:8766")
+    synced = tmp_path / "synced"
+    for label, cli_args in (
+        (
+            "host",
+            ["memory", "read", item_id, "--host", str(host), "--no-log", "--json"],
+        ),
+        (
+            "synced",
+            ["memory", "read", item_id, "--synced", str(synced), "--no-log", "--json"],
+        ),
+    ):
+        probe = f"""
+import contextlib, io, json, sys
+from agentkit.cli import main
+
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = main({cli_args!r})
 assert rc == 0
 payload = json.loads(buf.getvalue())
 assert payload["id"] == {item_id!r}
 assert "Regression fixture body" in payload["body"]
 print(json.dumps(sorted(sys.modules)))
 """
-    loaded = set(_run_probe(probe, home=home))
-    unexpected = sorted(mod for mod in _FORBIDDEN_FAST_MODULES if mod in loaded)
-    assert not unexpected, unexpected
+        loaded = set(_run_probe(probe, home=home))
+        extra_forbidden = (
+            "agentkit.agent._sub_restore",
+            "agentkit.agent._sub_scope",
+        )
+        unexpected = sorted(
+            mod for mod in (*_FORBIDDEN_FAST_MODULES, *extra_forbidden) if mod in loaded
+        )
+        assert not unexpected, f"{label}: {unexpected}"

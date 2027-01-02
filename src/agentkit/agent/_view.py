@@ -16,7 +16,12 @@ from agentkit.agent._errors import (
     _T3UnavailableError,
 )
 from agentkit.agent._session_reader import read_answer, read_pages, t3_server_dir
-from agentkit.agent._session_stream_types import _clean_nonempty as _check_clean_str
+from agentkit.agent._session_stream_types import (
+    _clean_nonempty as _check_clean_str,
+)
+from agentkit.agent._session_stream_types import (
+    _resolve_t3_base_dir,
+)
 from agentkit.agent._transcripts import find_main_session
 from agentkit.agent._view_archive import (
     resolve_archived_for_path,
@@ -43,19 +48,6 @@ from agentkit.agent._view_types import (
 )
 
 DEFAULT_T3_TIMEOUT_SECONDS = 60.0
-
-
-def _resolve_t3_base_dir(base_dir: Path | str | None) -> str | None:
-    if base_dir is not None:
-        raw = os.fspath(base_dir)
-        return _check_clean_str(raw, "base_dir")
-    for env_key in ("T3CODE_BASE_DIR", "T3CODE_HOME"):
-        val = os.environ.get(env_key, "").strip()
-        if val:
-            if "\0" in val:
-                raise ConfigError(f"{env_key} must not contain NUL")
-            return val
-    return None
 
 
 class _ArchiveKeys(NamedTuple):
