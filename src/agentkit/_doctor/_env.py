@@ -60,7 +60,7 @@ def _resolve_binary(
     if env_var is not None:
         raw = os.environ.get(env_var, "").strip()
         if raw:
-            candidate = Path(os.path.abspath(os.path.expanduser(raw)))
+            candidate = Path(os.path.abspath(raw))
             if is_windows and require_exe_on_windows:
                 if candidate.name.lower().endswith(".exe") and candidate.is_file():
                     return str(candidate), None
@@ -76,9 +76,7 @@ def _resolve_binary(
         if exe is not None:
             return exe, None
         fallback = shutil.which(program)
-        if fallback is not None:
-            if fallback.lower().endswith(".exe") and os.path.isfile(fallback):
-                return fallback, None
+        if fallback is not None and not fallback.lower().endswith(".exe"):
             suffix = f"; set {env_var} to the {program}.exe file" if env_var else ""
             return (
                 None,

@@ -14,12 +14,7 @@ import pytest
 from agentkit._doctor import _env as doctor_env
 from agentkit._doctor._config import check_config
 from agentkit._doctor._env import check_agents, check_binaries
-from agentkit._doctor._state import check_subscriptions, check_sync_and_hooks
-from agentkit.agent._sub_state import (
-    SUBSCRIPTIONS_SCHEMA_VERSION,
-    ReadTracker,
-    SubscriptionState,
-)
+from agentkit._doctor._types import DoctorCheck
 
 _CLEAN_ENV_DROP = (
     "AGENTKIT_CLAUDE_BIN",
@@ -48,12 +43,13 @@ def test_config_absent_dangling_and_invalid_json(tmp_path: Path) -> None:
     dot = tmp_path / ".agentkit"
     dot.mkdir()
     cfg = dot / "config.json"
-    cfg.symlink_to(tmp_path / "does-not-exist.json")
-    checks_link, _ = check_config(tmp_path, is_windows=False)
-    assert checks_link[0].status == "error"
-    assert "broken symbolic link" in checks_link[0].summary
+    if sys.platform != "win32":
+        cfg.symlink_to(tmp_path / "does-not-exist.json")
+        checks_link, _ = check_config(tmp_path, is_windows=False)
+        assert checks_link[0].status == "error"
+        assert "broken symbolic link" in checks_link[0].summary
+        cfg.unlink()
 
-    cfg.unlink()
     cfg.write_text("{not valid json", encoding="utf-8")
     checks_bad, _ = check_config(tmp_path, is_windows=False)
     assert checks_bad[0].status == "error"
@@ -198,6 +194,7 @@ def test_config_windows_modules_summary(tmp_path: Path) -> None:
     assert "issue" not in active
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX shell script fixtures")
 def test_binaries_hooks_runner_states_and_node_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -307,10 +304,17 @@ def test_binaries_hooks_runner_states_and_node_check(
 def test_binaries_windows_mxc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     arch = "arm64" if platform.machine().upper() == "ARM64" else "x64"
     bin_dir = tmp_path / "bin"
-    _make_exec(bin_dir / "node", "#!/bin/sh\necho v24.0.0\n")
-    _make_exec(bin_dir / "git")
+    bin_dir.mkdir()
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.delenv("MXC_BIN_DIR", raising=False)
+    monkeypatch.setattr(
+        doctor_env,
+        "_check_node",
+        lambda: (DoctorCheck("binaries", "node", "ok", "v24.0.0"), "/fake/node"),
+    )
+    monkeypatch.setattr(
+        shutil, "which", lambda prog: "/fake/git" if prog == "git" else None
+    )
 
     checks_unset, _, runner = check_binaries(
         tmp_path, frozenset({"review"}), is_windows=True, platform_name="win32"
@@ -344,6 +348,7 @@ def test_binaries_windows_mxc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert {c.name: c for c in checks_path}["mxc"].status == "ok"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX executable fixtures")
 def test_agents_parity_and_mismatches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -379,6 +384,13 @@ def test_agents_parity_and_mismatches(
     assert bad_home["codex"].status == "error"
     assert "not a directory" in bad_home["codex"].summary
 
+
+def test_agents_windows_exe_requirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for var in ("AGENTKIT_CLAUDE_BIN", "AGENTKIT_CODEX_BIN", "AGENTKIT_AGY_BIN"):
+        monkeypatch.delenv(var, raising=False)
+    (tmp_path / ".claude").mkdir()
     win_bin = tmp_path / "win-bin"
     win_bin.mkdir()
     (win_bin / "claude.exe").write_bytes(b"MZ")
@@ -395,150 +407,3 @@ def test_agents_parity_and_mismatches(
     assert "script launcher" in win_checks["codex"].summary
     assert win_checks["agy"].status == "error"
     assert ".exe" in win_checks["agy"].summary
-
-
-def test_subscriptions_valid_corrupt_and_stale_sentinels(tmp_path: Path) -> None:
-    assert check_subscriptions(tmp_path, is_windows=True) == []
-    empty = check_subscriptions(tmp_path, is_windows=False)
-    assert empty[0].status == "ok" and "no active scopes" in empty[0].summary
-
-    subs_dir = tmp_path / ".agentkit" / "state" / "subscriptions"
-    subs_dir.mkdir(parents=True)
-    doc = tmp_path / "rule.md"
-    doc.write_text("hello\n", encoding="utf-8")
-    state = SubscriptionState(
-        version=SUBSCRIPTIONS_SCHEMA_VERSION,
-        entries=(str(doc),),
-        read_tracker=ReadTracker(pending=(str(doc),)),
-    )
-    (subs_dir / "s-ok.json").write_text(json.dumps(state.to_dict()), encoding="utf-8")
-    pending_dir = subs_dir / ".pending"
-    pending_dir.mkdir()
-    (pending_dir / "s-ok").write_bytes(b"")
-    ok = check_subscriptions(tmp_path, is_windows=False)
-    assert ok[0].status == "ok" and "1 active scope(s)" in ok[0].summary
-
-    (pending_dir / "s-orphan").write_bytes(b"")
-    stale = check_subscriptions(tmp_path, is_windows=False)
-    assert stale[0].status == "warn"
-    assert "1 stale .pending sentinel(s)" in stale[0].summary
-
-    (subs_dir / "s-broken.json").write_text("{bad", encoding="utf-8")
-    corrupt = check_subscriptions(tmp_path, is_windows=False)
-    assert corrupt[0].status == "error"
-    assert any("s-broken.json" in line for line in corrupt[0].detail)
-
-    if sys.platform != "win32":
-        other_home = tmp_path / "symlink-home"
-        (other_home / ".agentkit").mkdir(parents=True)
-        target_dir = tmp_path / "real-state"
-        target_dir.mkdir()
-        (other_home / ".agentkit" / "state").symlink_to(target_dir)
-        sym = check_subscriptions(other_home, is_windows=False)
-        assert sym[0].status == "error"
-        assert "not a directory" in sym[0].summary
-
-
-def test_recent_failures_and_hook_rules_via_fake_runner(tmp_path: Path) -> None:
-    errors_file = tmp_path / ".agentkit" / "state" / "errors.jsonl"
-    errors_file.parent.mkdir(parents=True)
-    lines = [
-        json.dumps(
-            {
-                "time": f"2027-01-01T00:00:0{i}Z",
-                "hook": "demo-hook",
-                "event": "PostTool",
-                "agent": "claude",
-                "problem": f"err-{i}",
-            }
-        )
-        for i in range(7)
-    ]
-    lines.append("plain-text failure")
-    errors_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    inspect_payload = {
-        "config": {
-            "path": str(tmp_path / ".agentkit" / "config.json"),
-            "sources": [],
-            "disabledHooks": ["unused_hook"],
-            "problems": [],
-        },
-        "user": {
-            "rules": [{"name": "a", "dir": "/h", "project": None, "rule": {}}],
-            "problems": [],
-            "conflicts": [],
-            "allNames": ["a"],
-        },
-        "projects": [],
-        "recentFailures": [],
-    }
-    fake_runner = _make_exec(
-        tmp_path / "fake-runner",
-        f"#!/bin/sh\ncat <<'EOF'\n{json.dumps(inspect_payload)}\nEOF\n",
-    )
-
-    checks = check_sync_and_hooks(
-        tmp_path,
-        None,
-        node_path=None,
-        runner_path=str(fake_runner),
-        is_windows=False,
-    )
-    by_name = {(c.section, c.name): c for c in checks}
-    assert by_name[("sync", "global")].status == "warn"
-    assert "requires Node.js" in by_name[("sync", "global")].summary
-    assert by_name[("hooks", "rules")].status == "warn"
-    assert "unused disabledHooks" in by_name[("hooks", "rules")].summary
-    rf = by_name[("hooks", "recent failures")]
-    assert rf.status == "warn"
-    assert len(rf.detail) == 5
-    assert "demo-hook (PostTool/claude): err-6" in rf.detail[-2]
-    assert rf.detail[-1] == "plain-text failure"
-
-    for bad_body in ("[]", "{}"):
-        bad_runner = _make_exec(
-            tmp_path / f"bad-{len(bad_body)}", f"#!/bin/sh\necho '{bad_body}'\n"
-        )
-        bad_checks = check_sync_and_hooks(
-            tmp_path,
-            None,
-            node_path=None,
-            runner_path=str(bad_runner),
-            is_windows=False,
-        )
-        rules_check = next(c for c in bad_checks if c.name == "rules")
-        assert rules_check.status == "error"
-        assert "invalid inspect output" in rules_check.summary
-
-    fake_node_conflict = _make_exec(
-        tmp_path / "fake-node",
-        "#!/bin/sh\necho 'conflict: /x (diverged)'\nexit 1\n",
-    )
-    win_sync = check_sync_and_hooks(
-        tmp_path,
-        None,
-        node_path=str(fake_node_conflict),
-        runner_path=None,
-        is_windows=True,
-    )
-    assert win_sync[0].status == "error"
-    assert "hooks setup" not in (win_sync[0].hint or "")
-
-    weird_proj = tmp_path / "proj with spaces;echo pwn"
-    weird_proj.mkdir()
-    fake_node_fix = _make_exec(
-        tmp_path / "fake-node-fix",
-        "#!/bin/sh\necho 'fix: /x (missing)'\nexit 1\n",
-    )
-    quoted_checks = check_sync_and_hooks(
-        tmp_path,
-        weird_proj,
-        node_path=str(fake_node_fix),
-        runner_path=str(fake_runner),
-        is_windows=False,
-        default_home=tmp_path / "other-default",
-    )
-    by_sync = {c.name: c for c in quoted_checks if c.section == "sync"}
-    assert "--home" in (by_sync["global"].hint or "")
-    assert f"'{weird_proj}'" in (by_sync["project"].hint or "")

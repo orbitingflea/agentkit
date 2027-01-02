@@ -188,10 +188,28 @@ def _validate_archive(
         if field_name == "cacheDir" and not resolved.is_absolute():
             errors.append("transcriptArchive.cacheDir must be an absolute path")
             continue
-        if field_name in {"dir", "index", "packDir"} and not resolved.exists():
-            warnings.append(
-                f"transcriptArchive.{field_name} does not exist: {resolved}"
-            )
+        if field_name in {"dir", "index", "packDir"}:
+            try:
+                exists = resolved.exists()
+                wrong_kind = exists and (
+                    not resolved.is_file()
+                    if field_name == "index"
+                    else not resolved.is_dir()
+                )
+            except OSError as exc:
+                warnings.append(
+                    f"cannot inspect transcriptArchive.{field_name} ({resolved}): {exc}"
+                )
+                continue
+            if not exists:
+                warnings.append(
+                    f"transcriptArchive.{field_name} does not exist: {resolved}"
+                )
+            elif wrong_kind:
+                expected_kind = "file" if field_name == "index" else "directory"
+                errors.append(
+                    f"transcriptArchive.{field_name} must be a {expected_kind}: {resolved}"
+                )
     if "cacheMaxBytes" in raw:
         max_bytes = raw["cacheMaxBytes"]
         if (

@@ -256,7 +256,7 @@ def _check_hook_rules(
 def _format_error_line(raw: str) -> str:
     try:
         rec = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return raw
     if not isinstance(rec, dict):
         return raw
@@ -299,7 +299,8 @@ def _check_recent_failures(home: Path) -> DoctorCheck:
                 fh.seek(st.st_size - _MAX_ERROR_LOG_TAIL_BYTES)
                 chunk = fh.read()
                 nl = chunk.find(b"\n")
-                chunk = chunk[nl + 1 :] if nl >= 0 else chunk
+                if nl >= 0 and chunk[nl + 1 :].strip():
+                    chunk = chunk[nl + 1 :]
             else:
                 chunk = fh.read()
     except OSError as exc:
@@ -392,6 +393,15 @@ def check_sync_and_hooks(
         checks.append(
             DoctorCheck("sync", "global", "warn", f"skipped (requires {why})")
         )
+        if project is not None and not project.is_dir():
+            checks.append(
+                DoctorCheck(
+                    "sync",
+                    "project",
+                    "error",
+                    f"project folder does not exist: {project}",
+                )
+            )
 
     if not is_windows:
         if runner_path is not None:
