@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,6 +31,9 @@ _NEWLY_INJECTED_KEY_LEN = len(_NEWLY_INJECTED_KEY)
 _EMPTY_NEWLY_INJECTED_TAIL_RE = re.compile(
     rb"[ \t\r\n]*:[ \t\r\n]*\[[ \t\r\n]*\][ \t\r\n]*[,}]"
 )
+_SESSION_KEY = b'"session"'
+_SESSION_KEY_LEN = len(_SESSION_KEY)
+_SESSION_VALUE_RE = re.compile(rb'[ \t\r\n]*:[ \t\r\n]*"')
 
 
 def _may_have_newly_injected(raw: bytes) -> bool:
@@ -40,15 +43,39 @@ def _may_have_newly_injected(raw: bytes) -> bool:
         return b"\\u" in raw
     after = first + _NEWLY_INJECTED_KEY_LEN
     tail = raw[after : after + 5]
-    if tail.startswith(b': ["'):
+    if tail == b": []," or tail == b": []}":
+        return b"\\u" in raw or raw.find(_NEWLY_INJECTED_KEY, after + 5) != -1
+    if tail[:4] == b': ["' or _EMPTY_NEWLY_INJECTED_TAIL_RE.match(raw, after) is None:
         return True
-    if (
-        tail != b": [],"
-        and tail != b": []}"
-        and _EMPTY_NEWLY_INJECTED_TAIL_RE.match(raw, after) is None
-    ):
+    return b"\\u" in raw or raw.find(_NEWLY_INJECTED_KEY, after) != -1
+
+
+def _may_match_session(raw: bytes, wanted_sids: Collection[bytes]) -> bool:
+    """Conservatively check whether a raw JSONL line's `session` may be in `wanted_sids`."""
+    if not wanted_sids:
+        return False
+    first = raw.find(_SESSION_KEY)
+    if first == -1:
+        return b"\\u" in raw
+    after = first + _SESSION_KEY_LEN
+    if raw[after : after + 3] == b': "':
+        val_start = after + 3
+    elif raw[after : after + 2] == b':"':
+        val_start = after + 2
+    else:
+        match = _SESSION_VALUE_RE.match(raw, after)
+        if match is None:
+            return True
+        val_start = match.end()
+    val_end = raw.find(b'"', val_start)
+    if val_end == -1:
         return True
-    return b"\\u" in raw or raw.find(_NEWLY_INJECTED_KEY, first + 1) != -1
+    val = raw[val_start:val_end]
+    if b"\\" in val or not val.isascii():
+        return True
+    if val in wanted_sids:
+        return True
+    return b"\\u" in raw or raw.find(_SESSION_KEY, val_end + 1) != -1
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,13 +103,16 @@ def _iter_jsonl_since(
 
 
 def _logged_deliveries(
-    state_dir: Path, *, reverse: bool = True
+    state_dir: Path,
+    *,
+    reverse: bool = True,
+    raw_filter: Callable[[bytes], bool] | None = None,
 ) -> Iterator[tuple[float, str, list[str]]]:
     """Yield the time, session and item IDs of each delivery in the selector log."""
     for row in iter_jsonl(
         state_dir / _SELECTOR_LOG_FILENAME,
         reverse=reverse,
-        raw_filter=_may_have_newly_injected,
+        raw_filter=_may_have_newly_injected if raw_filter is None else raw_filter,
     ):
         ts = parse_iso_epoch(row.get("ts"))
         sid, raw_new = row.get("session"), row.get("newly_injected")
@@ -95,34 +125,76 @@ def _logged_deliveries(
             yield ts, sid, [iid for iid in raw_new if isinstance(iid, str)]
 
 
-def _selector_deliveries(
-    state_dir: Path, read_rows: Sequence[tuple[str, str, float]]
-) -> dict[tuple[str, str], float]:
+def _build_remaining_reads(
+    read_rows: Sequence[tuple[str, str, float]],
+) -> tuple[dict[tuple[str, str], float], Counter[str], set[bytes]]:
     remaining: dict[tuple[str, str], float] = {}
+    sid_counts: Counter[str] = Counter()
     for sid, iid, read_ts in read_rows:
         if not sid or not iid:
             continue
         key = (sid, iid)
         prev = remaining.get(key)
-        if prev is None or read_ts < prev:
+        if prev is None:
             remaining[key] = read_ts
-    if not remaining:
+            sid_counts[sid] += 1
+        elif read_ts < prev:
+            remaining[key] = read_ts
+    wanted_sids = {sid.encode("utf-8") for sid in sid_counts}
+    return remaining, sid_counts, wanted_sids
+
+
+def _scan_selector_deliveries(
+    state_dir: Path,
+    read_rows: Sequence[tuple[str, str, float]],
+    *,
+    used_since_floor: float | None = None,
+    used_out: set[str] | None = None,
+) -> dict[tuple[str, str], float]:
+    remaining, sid_counts, wanted_sids = _build_remaining_reads(read_rows)
+    collect_used = used_since_floor is not None and used_out is not None
+    if not remaining and not collect_used:
         return {}
     delivered: dict[tuple[str, str], float] = {}
-    for ts, sid, item_ids in _logged_deliveries(state_dir):
-        for iid in item_ids:
-            key = (sid, iid)
-            min_read_ts = remaining.get(key)
-            if min_read_ts is None:
-                continue
-            prev = delivered.get(key)
-            if prev is None or ts < prev:
-                delivered[key] = ts
-            if ts <= min_read_ts:
-                del remaining[key]
-        if not remaining:
+
+    def _raw_filter(raw: bytes) -> bool:
+        if not _may_have_newly_injected(raw):
+            return False
+        return collect_used or _may_match_session(raw, wanted_sids)
+
+    for ts, sid, item_ids in _logged_deliveries(state_dir, raw_filter=_raw_filter):
+        if collect_used:
+            assert used_since_floor is not None and used_out is not None
+            if ts < used_since_floor:
+                collect_used = False
+            else:
+                used_out.update(item_ids)
+        if remaining:
+            for iid in item_ids:
+                key = (sid, iid)
+                min_read_ts = remaining.get(key)
+                if min_read_ts is None:
+                    continue
+                prev = delivered.get(key)
+                if prev is None or ts < prev:
+                    delivered[key] = ts
+                if ts <= min_read_ts:
+                    del remaining[key]
+                    left = sid_counts[sid] - 1
+                    if left == 0:
+                        del sid_counts[sid]
+                        wanted_sids.discard(sid.encode("utf-8"))
+                    else:
+                        sid_counts[sid] = left
+        if not collect_used and not remaining:
             break
     return delivered
+
+
+def _selector_deliveries(
+    state_dir: Path, read_rows: Sequence[tuple[str, str, float]]
+) -> dict[tuple[str, str], float]:
+    return _scan_selector_deliveries(state_dir, read_rows)
 
 
 def _is_undelivered_read(
@@ -167,10 +239,24 @@ def find_delivered_session_items(
         remaining.difference_update(found)
     if not remaining:
         return delivered
-    for _ts, sid, item_ids in _logged_deliveries(state_dir):
+    sid_counts: Counter[str] = Counter(sid for sid, _ in remaining)
+    wanted_sids = {sid.encode("utf-8") for sid in sid_counts}
+
+    def _raw_filter(raw: bytes) -> bool:
+        return _may_have_newly_injected(raw) and _may_match_session(raw, wanted_sids)
+
+    for _ts, sid, item_ids in _logged_deliveries(state_dir, raw_filter=_raw_filter):
         found = remaining.intersection((sid, iid) for iid in item_ids)
+        if not found:
+            continue
         delivered.update(found)
         remaining.difference_update(found)
+        left = sid_counts[sid] - len(found)
+        if left <= 0:
+            del sid_counts[sid]
+            wanted_sids.discard(sid.encode("utf-8"))
+        else:
+            sid_counts[sid] = left
         if not remaining:
             break
     return delivered
@@ -236,17 +322,24 @@ def compute_channel_signals(
             if isinstance(sid, str) and sid:
                 session_reads.append((sid, iid, ts))
 
-    if session_reads:
-        delivered_ts = _selector_deliveries(state_dir, session_reads)
+    telemetry_span_days = int((cur_now - earliest_ts) / 86400.0)
+    zero_read_ready = telemetry_span_days >= _WINDOW_DAYS
+    has_targets = target_members is None or bool(target_members)
+    if session_reads or (zero_read_ready and has_targets):
+        delivered_ts = _scan_selector_deliveries(
+            state_dir,
+            session_reads,
+            used_since_floor=cutoff - _REVERSE_CUTOFF_SLACK_S
+            if zero_read_ready and has_targets
+            else None,
+            used_out=used if zero_read_ready and has_targets else None,
+        )
         for sid, iid, ts in session_reads:
             if _is_undelivered_read(delivered_ts, sid, iid, ts):
                 miss_by_item[iid] += 1
 
-    telemetry_span_days = int((cur_now - earliest_ts) / 86400.0)
-    zero_read_ready = telemetry_span_days >= _WINDOW_DAYS
-
     redisc_items: set[str] = set()
-    if target_members is None or target_members:
+    if has_targets:
         for _ts, row in _iter_jsonl_since(state_dir / COMPACTOR_LOG_FILENAME, cutoff):
             raw_ids = row.get("rediscovery_target_ids")
             if isinstance(raw_ids, list):
@@ -257,12 +350,6 @@ def compute_channel_signals(
                     and i
                     and (target_members is None or i in target_members)
                 )
-
-    if zero_read_ready:
-        for ts, _sid, item_ids in _logged_deliveries(state_dir):
-            if ts < cutoff - _REVERSE_CUTOFF_SLACK_S:
-                break
-            used.update(item_ids)
 
     def _is_aged_zero_read(item_id: str) -> bool:
         if not zero_read_ready or item_id in used:

@@ -6,6 +6,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from agentkit._source_hash import (
     SourceKind,
@@ -17,14 +18,15 @@ from agentkit._source_hash import (
     slice_source_lines,
     validate_repo_rel_path,
 )
-from agentkit._store_access._sessions import fetch_session_excerpt
-from agentkit.agent import ResolvedSessionExcerpt, resolve_session_source_excerpt
 from agentkit.memory._locks import (
     HEX64_RE,
     iter_jsonl,
 )
 from agentkit.memory._session_state import _append_jsonl
 from agentkit.memory._types import AgentKitMemoryError, ValidationError
+
+if TYPE_CHECKING:
+    from agentkit.agent import ResolvedSessionExcerpt
 
 DEFAULT_MAX_EXCERPT_CHARS: int = 4000
 
@@ -112,6 +114,23 @@ def _verify_excerpt(
         excerpt_sha256=sha256,
         resolved_path=path_str,
     )
+
+
+def resolve_session_source_excerpt(
+    parsed: SourceRef,
+    *,
+    transcript_roots: Sequence[Path] = (),
+    base_dir: Path | None = None,
+) -> ResolvedSessionExcerpt:
+    from agentkit.agent import resolve_session_source_excerpt as _resolve
+
+    return _resolve(parsed, transcript_roots=transcript_roots, base_dir=base_dir)
+
+
+def fetch_session_excerpt(ref: SourceRef) -> ResolvedSessionExcerpt:
+    from agentkit._store_access._sessions import fetch_session_excerpt as _fetch
+
+    return _fetch(ref)
 
 
 def _is_match(found: ResolvedSessionExcerpt, parsed: SourceRef) -> bool:

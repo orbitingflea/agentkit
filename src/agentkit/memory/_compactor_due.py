@@ -4,23 +4,41 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentkit.memory import AgentKitMemoryError, Pool
-from agentkit.memory._compactor import select_unit
-from agentkit.memory._compactor_context import load_pool_snapshot
-from agentkit.memory._compactor_scheduler import (
-    compactor_lock_path,
-    is_within_min_gap,
-    load_compactor_state,
-)
 from agentkit.memory._config import load_host_config
 from agentkit.memory._journal import is_pool_copy
 from agentkit.memory._locks import _probe_run_lock, ensure_real_state_dir
 from agentkit.memory._quota import load_profile_quota_not_before
-from agentkit.memory._spawn import _spawn_compactor
 from agentkit.memory._store import pool_store_toml_path
-from agentkit.memory._sync_git import has_upstream_remote
+
+if TYPE_CHECKING:
+    from agentkit.memory._compactor_context import PoolSnapshot
+
+
+def load_pool_snapshot(
+    pool_root: Path,
+    pool: Pool,
+    *,
+    synced_root: Path | None,
+    state_dir: Path,
+) -> PoolSnapshot:
+    from agentkit.memory._compactor_context import load_pool_snapshot as _load
+
+    return _load(pool_root, pool, synced_root=synced_root, state_dir=state_dir)
+
+
+def _spawn_compactor(
+    pool: Pool,
+    state_dir: Path,
+    *,
+    host_config: Path | None = None,
+    auto_push: bool = False,
+) -> int | None:
+    from agentkit.memory._spawn import _spawn_compactor as _spawn
+
+    return _spawn(pool, state_dir, host_config=host_config, auto_push=auto_push)
 
 
 def spawn_due_compactors(
@@ -43,6 +61,12 @@ def spawn_due_compactors(
     cur_now = time.time() if now is None else now
     if load_profile_quota_not_before(real_state, seat.name, now=cur_now) is not None:
         return {}
+    from agentkit.memory._compactor_scheduler import (
+        compactor_lock_path,
+        is_within_min_gap,
+        load_compactor_state,
+    )
+
     results: dict[str, dict[str, Any]] = {}
     for pool in (Pool.SYNCED, Pool.LOCAL):
         root = cfg.paths.layout.pool_root(pool)
@@ -61,6 +85,8 @@ def spawn_due_compactors(
             if is_within_min_gap(state.last_run_at, cfg.compactor, cur_now):
                 results[pool.value] = {"status": "noop"}
                 continue
+            from agentkit.memory._compactor import select_unit
+
             unit = select_unit(
                 load_pool_snapshot(root, pool, synced_root=None, state_dir=real_state),
                 mode="auto",
@@ -71,13 +97,13 @@ def spawn_due_compactors(
                 now=cur_now,
             )
             if unit is None:
-                sync_due = (
-                    pool is Pool.SYNCED
-                    and not is_within_min_gap(
-                        state.last_sync_at, cfg.compactor, cur_now
-                    )
-                    and has_upstream_remote(root)
-                )
+                sync_due = False
+                if pool is Pool.SYNCED and not is_within_min_gap(
+                    state.last_sync_at, cfg.compactor, cur_now
+                ):
+                    from agentkit.memory._sync_git import has_upstream_remote
+
+                    sync_due = has_upstream_remote(root)
                 if not sync_due:
                     results[pool.value] = {"status": "noop"}
                     continue
