@@ -667,18 +667,20 @@ def test_preliminary_parts_survive_small_prompt_cache_and_bridge_restart(
         ]
         with pytest.raises(RuntimeError, match="Temporary disconnect"):
             _hear_part(fake, router1, "u-a", "final")
+        dispatches_before_restart = len(fake.commands("message.dispatch"))
 
     runtime2 = make_t3_runtime(
         fake, system_prompt="WRITE", reply_hint="HINT", prompt_cache_cap=1
     )
     adapter2 = RecordingAdapter()
     with (
-        chat(data_dir, adapter2, runtime2) as (core2, router2),
+        chat(data_dir, adapter2, runtime2, recover=False) as (core2, router2),
         T3Voice(router2, runtime2, prompt=_ALOUD, reconnect_delays=(0.0,)),
     ):
         thread = core2.find_thread_by_key("p1", "k1")
         assert thread is not None
         router2.wake(thread.id, sync=True)
+        assert len(fake.commands("message.dispatch")) == dispatches_before_restart + 1
         _, recovered_voice = _last_voice(fake)
         assert recovered_voice["utteranceId"] == "u-a"
         assert recovered_voice["chunkRole"] == "final"

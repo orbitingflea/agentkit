@@ -179,7 +179,12 @@ class ZoomWebAdapter:
             has_left = was_in_meeting and not state.in_meeting
             self._in_meeting = state.in_meeting
             room_changed = old_room[0] != room[0]
-            rejoined = not was_in_meeting and state.in_meeting and not state.has_ended
+            rejoined = (
+                self._require_in_meeting
+                and not was_in_meeting
+                and state.in_meeting
+                and not state.has_ended
+            )
             if has_left or room_changed:
                 self._keep_clips(self._segmenter.flush_all(), old_room)
                 self._opened_chat = False
