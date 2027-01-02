@@ -842,3 +842,45 @@ def test_reaps_abandoned_pr_repo_and_push_gate_stages(tmp_path: Path) -> None:
         stage_mod.open_stage(staging, prefix="unrelated-"),
     ):
         pass
+
+
+def test_review_preserves_host_owned_paths_in_sentinel_stages(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    from agentkit.review import review
+
+    staging = _make_dir(tmp_path, "staging")
+    stale = _make_stage(staging, f"{_P}stale", files={"old.txt": "old\n"})
+    runs_db = _make_stage(staging, f"{_P}runsdb") / "runs.sqlite"
+    calls_db = _make_stage(staging, f"{_P}callsdb") / "calls.sqlite"
+    runner_py = _make_stage(staging, f"{_P}runner") / "custom_runner.py"
+    runner_py.write_text(
+        "from agentkit.review import SeatResult\n"
+        "def run(req):\n"
+        '    return SeatResult(reply=\'{"issues": []}\')\n',
+        encoding="utf-8",
+    )
+    auth_file = _make_stage(staging, f"{_P}auth") / "creds.json"
+    auth_file.write_text('{"token": "secret-token-value-1234567890"}\n', encoding="utf-8")
+
+    host = host_config_writer(
+        "stage_host.toml",
+        limits={"staging_dir": staging},
+        runs_database=runs_db,
+        calls_database=calls_db,
+        runners={"custom": (runner_py, "run")},
+        profiles={"a": ("custom", "m1")},
+        panel={"finders": ["a"], "voters": ["a"], "classifier": "a"},
+        extra_toml=f'[harnesses.claude]\nauth_files = ["{auth_file.as_posix()}"]\n',
+    )
+    target = _plain_target(tmp_path)
+    (target.project_file).write_text("[code_review]\n", encoding="utf-8")
+
+    res = review(target, host_config=host)
+    assert res.status == "ok"
+    assert res.archive_error is None
+    assert not stale.exists()
+    assert runs_db.is_file()
+    assert calls_db.is_file()
+    assert runner_py.is_file()
+    assert auth_file.is_file()

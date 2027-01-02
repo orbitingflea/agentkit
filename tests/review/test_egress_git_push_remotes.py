@@ -891,3 +891,109 @@ def test_push_gate_locks_and_reaps_staging_dir(
     )
     assert rc2 == 0
     assert (nested_work / "b.txt").is_file()
+
+
+def test_push_gate_preserves_linked_worktree_local_destination_and_host_owned_paths(
+    tmp_path: Path, host_config_writer: Any
+) -> None:
+    from agentkit.review._workspace.stage import _SENTINEL
+
+    staging = tmp_path / "staging"
+
+    def _holder(name: str) -> Path:
+        holder = staging / name
+        holder.mkdir(parents=True)
+        (holder / _SENTINEL).write_text("", encoding="ascii")
+        return holder
+
+    stale = _holder("agentkit-review-push-gate-stale")
+    (stale / "leftover.txt").write_text("stale\n", encoding="utf-8")
+
+    dest_holder = _holder("agentkit-review-push-gate-dest")
+    dest_bare = init_bare(dest_holder / "dest.git")
+
+    main_work = tmp_path / "main_repo"
+    subprocess.run(
+        ["git", "init", "-b", "main", str(main_work)], check=True, capture_output=True
+    )
+    git(main_work, "config", "user.name", "Test")
+    git(main_work, "config", "user.email", "test@example.com")
+    commit(main_work, "base.txt", "base\n", "base")
+    git(main_work, "remote", "add", "origin", str(dest_bare))
+    git(main_work, "push", "origin", "main")
+
+    wt_holder = _holder("agentkit-review-push-gate-wt")
+    linked_wt = wt_holder / "wt"
+    git(main_work, "worktree", "add", "-b", "feat", str(linked_wt))
+    commit(linked_wt, "feat.txt", "feature\n", "feature commit")
+    wip_file = linked_wt / "uncommitted.txt"
+    wip_file.write_text("unsaved local work\n", encoding="utf-8")
+
+    db_holder = _holder("agentkit-review-push-gate-runsdb")
+    runs_db = db_holder / "runs.sqlite"
+    calls_holder = _holder("agentkit-review-push-gate-callsdb")
+    calls_db = calls_holder / "calls.sqlite"
+    runner_holder = _holder("agentkit-review-push-gate-runner")
+    runner_py = runner_holder / "custom_runner.py"
+    runner_py.write_text(
+        "from agentkit.review import SeatResult\n"
+        "def run(req):\n"
+        '    return SeatResult(reply=\'{"choice": "clean", "reason": "ok"}\')\n',
+        encoding="utf-8",
+    )
+    auth_holder = _holder("agentkit-review-push-gate-auth")
+    auth_file = auth_holder / "creds.json"
+    auth_file.write_text('{"token": "secret-token-value-1234567890"}\n', encoding="utf-8")
+
+    host_toml = host_config_writer(
+        "push_host.toml",
+        limits={"staging_dir": staging},
+        runs_database=runs_db,
+        calls_database=calls_db,
+        runners={"custom": (runner_py, "run")},
+        profiles={"fast": ("custom", "m-fast")},
+        panel={"finders": ["fast"], "voters": ["fast"], "classifier": "fast"},
+        extra_toml=(
+            GATE_ALL_REMOTES
+            + f'[harnesses.claude]\nauth_files = ["{auth_file.as_posix()}"]\n'
+        ),
+    )
+
+    err = io.StringIO()
+    rc = run_git_push_gate(
+        ["-C", str(linked_wt), "push", "origin", "feat"],
+        host_config=host_toml,
+        stderr=err,
+    )
+    assert rc == 0, err.getvalue()
+    assert not stale.exists()
+    assert wip_file.read_text(encoding="utf-8") == "unsaved local work\n"
+    assert (dest_bare / "HEAD").is_file()
+    assert runs_db.is_file()
+    assert calls_db.is_file()
+    assert runner_py.is_file()
+    assert auth_file.is_file()
+
+    # Also protect file:// and relative local destination paths.
+    file_uri_dest_holder = _holder("agentkit-review-push-gate-fileuri")
+    file_uri_bare = init_bare(file_uri_dest_holder / "dest.git")
+    err_uri = io.StringIO()
+    rc_uri = run_git_push_gate(
+        ["-C", str(linked_wt), "push", file_uri_bare.as_uri(), "feat"],
+        host_config=host_toml,
+        stderr=err_uri,
+    )
+    assert rc_uri == 0, err_uri.getvalue()
+    assert (file_uri_bare / "HEAD").is_file()
+
+    rel_dest_holder = _holder("agentkit-review-push-gate-reldest")
+    rel_bare = init_bare(rel_dest_holder / "dest.git")
+    rel_url = os.path.relpath(rel_bare, linked_wt)
+    err_rel = io.StringIO()
+    rc_rel = run_git_push_gate(
+        ["-C", str(linked_wt), "push", rel_url, "feat"],
+        host_config=host_toml,
+        stderr=err_rel,
+    )
+    assert rc_rel == 0, err_rel.getvalue()
+    assert (rel_bare / "HEAD").is_file()
