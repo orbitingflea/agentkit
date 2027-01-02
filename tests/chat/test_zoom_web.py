@@ -499,6 +499,75 @@ def test_meeting_end_after_transient_missing_controls_wakes_final_chat(
         assert stored == ["[chat] Alice: wrapping up"]
 
 
+def test_require_in_meeting_false_reload_resets_live_chat_and_preserves_initial_join(
+    tmp_path: Path,
+) -> None:
+    dom = FakeZoomDom(
+        ZoomPageState(
+            in_meeting=False,
+            chat_messages=(ZoomChatMessage("dom-init-0", "Alice", "initial history"),),
+        )
+    )
+    runtime = HearingRuntime()
+    adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-1", require_in_meeting=False)
+    with chat(tmp_path, adapter, runtime) as (core, router):
+        adapter.bind(router)
+        poll(adapter)
+        assert runtime.calls == []
+
+        dom.state = ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(
+                ZoomChatMessage("dom-init-0", "Alice", "initial history"),
+                ZoomChatMessage("dom-live-1", "Bob", "first live message"),
+            ),
+        )
+        poll(adapter)
+        wait_until(lambda: len(runtime.calls) == 1)
+        assert "first live message" in runtime.calls[0][1]
+
+        dom.state = ZoomPageState(in_meeting=False, has_ended=False)
+        poll(adapter)
+
+        dom.state = ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(
+                ZoomChatMessage("dom-reload-0", "Alice", "initial history"),
+                ZoomChatMessage("dom-reload-1", "Bob", "first live message"),
+            ),
+        )
+        poll(adapter)
+        assert len(runtime.calls) == 1
+
+        dom.state = ZoomPageState(
+            in_meeting=True,
+            chat_input_ready=True,
+            chat_messages=(
+                ZoomChatMessage("dom-reload-0", "Alice", "initial history"),
+                ZoomChatMessage("dom-reload-1", "Bob", "first live message"),
+                ZoomChatMessage("dom-reload-2", "Carol", "live after reload"),
+            ),
+        )
+        poll(adapter)
+        wait_until(lambda: len(runtime.calls) == 2)
+        assert "live after reload" in runtime.calls[1][1]
+
+        dom.state = ZoomPageState(in_meeting=False, has_ended=False)
+        poll(adapter)
+        dom.state = ZoomPageState(
+            in_meeting=False,
+            has_ended=True,
+            chat_messages=(ZoomChatMessage("dom-final-3", "Dan", "final message"),),
+        )
+        poll(adapter)
+        wait_until(lambda: len(runtime.calls) == 3)
+        assert "final message" in runtime.calls[2][1]
+        msgs = core.list_messages("zoom-web", "zoom-1")
+        assert [m.addressed for m in msgs] == [False, True, False, False, True, True]
+
+
 def test_concurrent_tick_and_flush_serialize_waiting_chat_and_room_reads(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
