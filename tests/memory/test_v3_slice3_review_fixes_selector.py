@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from agentkit.agent._limits import check_input_limit
+from agentkit.agent._types import AllowlistTools
+from agentkit.helper._stateless import _prepare_stateless_prompts
 from agentkit.memory import (
     ConflictRecord,
     StoreLayout,
     format_conflicts_json,
     load_selector_snapshot,
 )
+from agentkit.memory._selector_check import build_check_specs
 from agentkit.memory._selector_format import (
     _est_tokens,
     available_input_tokens,
@@ -314,9 +318,69 @@ def test_check_reply_rejects_scores_outside_0_to_10() -> None:
             "ten_float": ["edit", 10.0],
             "above_frac": ["edit", 10.5],
             "high": ["edit", 100],
+            "huge_pos": ["edit", 10**400],
+            "huge_neg": ["none", -(10**400)],
             "flag": ["edit", True],
         }
     )
     assert parse_check_reply(reply) == {"zero": 0, "ten": 10, "ten_float": 10}
     assert parse_check_reply(json.dumps({"high": ["edit", 100]})) is None
     assert parse_check_reply(json.dumps({"low": ["none", -1]})) is None
+    assert parse_check_reply(json.dumps({"huge": ["edit", 10**400]})) is None
+
+
+def test_build_check_specs_accounts_for_nul_and_surrogate_sanitization(
+    tmp_path: Path,
+) -> None:
+    _, synced, _, state = write_paths_config(tmp_path)
+    ids = [synced_id(n) for n in range(1, 12)]
+    for item_id in ids:
+        write_item(synced, item_id, body=("x\x00" * 200))
+    snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
+    rules_with_nuls = "rule\x00" * 1000
+    session_with_nuls = "Workspace cwd: /w\n" + ("s\x00\ud800" * 200)
+    tools = AllowlistTools({}, (), False)
+
+    for runner, model, max_in, prompt_budget in (
+        ("claude", "claude-haiku-5-5", 10_000, 9_000),
+        ("codex", "gpt-5", 13_002, 9_000),
+    ):
+        pages = build_check_specs(
+            ids,
+            snap,
+            state_dir=state,
+            session_id="sess-nul",
+            session=session_with_nuls,
+            rules=rules_with_nuls,
+            prompt_budget=prompt_budget,
+        )
+        for page in pages:
+            sys_prompt, prompt = _prepare_stateless_prompts(
+                {"launch": {"runner": runner, "model": model}},
+                page.system_prompt,
+                page.user_prompt,
+                preserve_empty_sys=True,
+            )
+            blocked = check_input_limit(
+                model,
+                max_in,
+                prompt,
+                system_prompt=sys_prompt,
+                tools=tools,
+            )
+            assert blocked is None, getattr(blocked, "error_message", "")
+        assert len(pages) > 1
+        assert sorted(i for p in pages for i in p.item_ids) == ids
+
+    assert (
+        build_check_specs(
+            ids[:1],
+            snap,
+            state_dir=state,
+            session_id="sess-nul",
+            session="Workspace cwd: /w",
+            rules="\x00" * 5_000,
+            prompt_budget=9_000,
+        )
+        == []
+    )
