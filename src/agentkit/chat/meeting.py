@@ -385,14 +385,7 @@ class MeetingAdapter:
         """Save one message, then wake the agent in the background."""
         router = self._bound_router()
         ingested = router.ingest_message(self._project, bot_id, text, **opts)
-        try:
-            router.wake(ingested.thread.id, sync=False)
-        except Exception:
-            logger.warning(
-                "Meeting wake failed for %s after saving message",
-                bot_id,
-                exc_info=True,
-            )
+        router.wake(ingested.thread.id, sync=False)
         return ingested
 
     def _store_chat(

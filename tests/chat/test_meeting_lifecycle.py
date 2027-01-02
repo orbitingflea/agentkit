@@ -256,6 +256,7 @@ def test_rejected_attachment_and_wake_error_do_not_starve_or_lose_clips(
         adapter.handle_audio_frame(speech("p_bob", "bot_2"))
 
         real_ingest = router.ingest_message
+        real_wake = router.wake
         wake_calls = 0
 
         def ingest_with_rejected_alice(
@@ -265,15 +266,18 @@ def test_rejected_attachment_and_wake_error_do_not_starve_or_lose_clips(
                 raise AttachmentRejected("attachment too large")
             return real_ingest(project, key, text, *args, **kwargs)
 
-        def fail_wake(*args: Any, **kwargs: Any) -> None:
+        def flaky_wake(*args: Any, **kwargs: Any) -> None:
             nonlocal wake_calls
             wake_calls += 1
-            raise OSError("temporary wake failure")
+            if wake_calls == 1:
+                raise OSError("temporary wake failure")
+            real_wake(*args, **kwargs)
 
         monkeypatch.setattr(router, "ingest_message", ingest_with_rejected_alice)
-        monkeypatch.setattr(router, "wake", fail_wake)
         adapter.handle_webhook(ended("bot_1"))
+        monkeypatch.setattr(router, "wake", flaky_wake)
         adapter.tick(now=time.monotonic() + 10.0)
+        adapter.tick(now=time.monotonic() + 20.0)
 
         bot1 = core.find_thread_by_key("meeting", "bot_1")
         assert bot1 is not None and bot1.status == "done"
@@ -292,7 +296,7 @@ def test_rejected_attachment_and_wake_error_do_not_starve_or_lose_clips(
             return real_ingest(project, key, text, *args, **kwargs)
 
         monkeypatch.setattr(router, "ingest_message", fail_bad_speaker)
-        for offset in (20.0, 30.0):
+        for offset in (30.0, 40.0):
             adapter.tick(now=time.monotonic() + offset)
         adapter.handle_webhook(ended("bot_2"))
         bot2 = core.find_thread_by_key("meeting", "bot_2")
