@@ -465,3 +465,124 @@ def test_close_aborts_stalled_tls_and_websocket_handshakes(mode: str) -> None:
         client.close()
     assert accepted.is_set()
     assert time.monotonic() - started < 2.0
+
+
+@pytest.mark.parametrize("stage", ["proxy_connect", "proxy_wss_tls"])
+def test_close_aborts_stalled_proxied_websocket_handshakes(stage: str) -> None:
+    import socket
+    import threading
+
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    accepted = threading.Event()
+    release = threading.Event()
+    held: list[socket.socket] = []
+
+    def accept_and_stall() -> None:
+        try:
+            conn, _ = listener.accept()
+            held.append(conn)
+            if stage == "proxy_wss_tls":
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            accepted.set()
+            release.wait(10.0)
+        except OSError:
+            pass
+
+    server_thread = threading.Thread(target=accept_and_stall, daemon=True)
+    server_thread.start()
+    client = t3_client_mod.T3Client(
+        base_url=f"http://127.0.0.1:{port}",
+        timeout=10.0,
+        retry_delays=(0.0,),
+    )
+
+    def close_when_accepted() -> None:
+        if accepted.wait(5.0):
+            time.sleep(0.05)
+            client.close()
+
+    closer = threading.Thread(target=close_when_accepted, daemon=True)
+    closer.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(RuntimeError, match="closed"):
+            client._tracker.connect_ws(
+                "wss://example.invalid/ws",
+                open_timeout=10.0,
+                close_timeout=1.0,
+                max_size=1024,
+                proxy=f"http://127.0.0.1:{port}",
+            )
+    finally:
+        release.set()
+        closer.join(timeout=2.0)
+        for conn in held:
+            conn.close()
+        listener.close()
+        server_thread.join(timeout=2.0)
+        client.close()
+    assert accepted.is_set()
+    assert time.monotonic() - started < 2.0
+
+
+@pytest.mark.parametrize("trigger", ["close", "timeout"])
+def test_stalled_dns_resolution_respects_close_and_deadline(
+    monkeypatch: pytest.MonkeyPatch, trigger: str
+) -> None:
+    import socket
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_getaddrinfo = socket.getaddrinfo
+
+    def blocking_getaddrinfo(
+        host: Any, port: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        if host == "stalled.invalid":
+            entered.set()
+            release.wait(10.0)
+            raise socket.gaierror("stalled lookup released")
+        return real_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", blocking_getaddrinfo)
+    client = t3_client_mod.T3Client(
+        base_url="http://stalled.invalid:8787",
+        timeout=0.2 if trigger == "timeout" else 10.0,
+        retry_delays=(0.0,),
+    )
+
+    def close_once_resolving() -> None:
+        if entered.wait(5.0):
+            time.sleep(0.05)
+            client.close()
+
+    closer = (
+        threading.Thread(target=close_once_resolving, daemon=True)
+        if trigger == "close"
+        else None
+    )
+    if closer is not None:
+        closer.start()
+    started = time.monotonic()
+    try:
+        if trigger == "close":
+            with pytest.raises(RuntimeError, match="closed"):
+                client._tracker.create_connection(("stalled.invalid", 8787), 10.0)
+        else:
+            with pytest.raises(TimeoutError):
+                client._tracker.create_connection(("stalled.invalid", 8787), 0.2)
+    finally:
+        release.set()
+        if closer is not None:
+            closer.join(timeout=2.0)
+        client.close()
+    assert entered.is_set()
+    assert time.monotonic() - started < 2.0

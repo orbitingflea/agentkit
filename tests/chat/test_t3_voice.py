@@ -639,6 +639,53 @@ def test_partial_delivery_counts_complete_delivered_sentences(
         assert report_zero == {"outcome": "error", "spokenSentenceCount": 0}
 
 
+def test_delivery_unknown_reports_confirmed_earlier_sentences(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    from agentkit.chat._voice_connector import CallChat
+
+    with _meeting(fake, tmp_path) as (_, router, adapter):
+        thread_id = _hear(fake, router, "hello")["threadId"]
+        chat_sender = CallChat(max_chars=10)
+        sent_count = 0
+
+        def send_part(_part: str) -> None:
+            nonlocal sent_count
+            sent_count += 1
+            if sent_count > 1:
+                raise DeliveryUnknown(TimeoutError("uncertain second part"))
+
+        adapter.on_send = lambda _p, _k, text: chat_sender.send(text, send_part)
+        report = _say(fake, thread_id, "One.", "Two.", "Three.")
+        assert "Do not send it again" in report.pop("error")
+        assert report == {"outcome": "error", "spokenSentenceCount": 2}
+
+
+def test_recovered_preliminary_ids_cached_for_subsequent_final(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    fake.has_calls = True
+    data_dir = tmp_path / "restart-window-data"
+    runtime1 = make_t3_runtime(fake, system_prompt="WRITE", reply_hint="HINT")
+    with (
+        chat(data_dir, RecordingAdapter(), runtime1) as (_, router1),
+        T3Voice(router1, runtime1, prompt=_ALOUD, reconnect_delays=(0.0,)),
+    ):
+        first_id, _ = _hear_part(fake, router1, "u-win", "preliminary")
+        thread_id = fake.commands("message.dispatch")[-1]["threadId"]
+
+    runtime2 = make_t3_runtime(fake, system_prompt="WRITE", reply_hint="HINT")
+    with (
+        chat(data_dir, RecordingAdapter(), runtime2, recover=False) as (_, router2),
+        T3Voice(router2, runtime2, prompt=_ALOUD, reconnect_delays=(0.0,)),
+    ):
+        second_id, voice_two = _hear_part(fake, router2, "u-win", "preliminary")
+        assert voice_two["precedingMessageIds"] == [first_id]
+        fake.messages[thread_id] = []
+        _, voice_final = _hear_part(fake, router2, "u-win", "final")
+        assert voice_final["precedingMessageIds"] == [first_id, second_id]
+
+
 def test_preliminary_parts_survive_small_prompt_cache_and_bridge_restart(
     fake: FakeT3, tmp_path: Path
 ) -> None:

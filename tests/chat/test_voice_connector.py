@@ -142,6 +142,10 @@ def test_ingest_clip_skips_attachment_when_wav_empty(
         "empty_moov",
         "non_audio_track",
         "non_aac_esds",
+        "truncated_esds_config",
+        "non_aac_audio_object_type",
+        "missing_stsc",
+        "chunk_exceeds_mdat_via_stsc",
         "chunk_past_mdat",
     ],
 )
@@ -176,6 +180,74 @@ def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
                     b"\x04\x80\x80\x80\x17\x40", b"\x04\x80\x80\x80\x17\x6b", 1
                 )
             )
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if mode == "truncated_esds_config":
+            Path(cmd[-1]).write_bytes(
+                FAKE_M4A.replace(
+                    b"\x05\x80\x80\x80\x05\x14\x08\x56\xe5\x00",
+                    b"\x05\x80\x80\x80\x01\x14\x00\x00\x00\x00",
+                    1,
+                )
+            )
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if mode == "non_aac_audio_object_type":
+            Path(cmd[-1]).write_bytes(
+                FAKE_M4A.replace(
+                    b"\x05\x80\x80\x80\x05\x14\x08",
+                    b"\x05\x80\x80\x80\x05\x44\x08",
+                    1,
+                )
+            )
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if mode == "missing_stsc":
+            Path(cmd[-1]).write_bytes(FAKE_M4A.replace(b"stsc", b"free", 1))
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if mode == "chunk_exceeds_mdat_via_stsc":
+            def box(tag: bytes, body: bytes) -> bytes:
+                return (8 + len(body)).to_bytes(4, "big") + tag + body
+
+            stsd_at = FAKE_M4A.index(b"stsd")
+            stsd_size = int.from_bytes(FAKE_M4A[stsd_at - 4 : stsd_at], "big")
+            stsd = FAKE_M4A[stsd_at - 4 : stsd_at - 4 + stsd_size]
+            stsc = box(
+                b"stsc",
+                b"\x00\x00\x00\x00"
+                + (2).to_bytes(4, "big")
+                + (1).to_bytes(4, "big")
+                + (1).to_bytes(4, "big")
+                + (1).to_bytes(4, "big")
+                + (2).to_bytes(4, "big")
+                + (2).to_bytes(4, "big")
+                + (1).to_bytes(4, "big"),
+            )
+            stsz = box(
+                b"stsz",
+                b"\x00\x00\x00\x00\x00\x00\x00\x00"
+                + (3).to_bytes(4, "big")
+                + (100).to_bytes(4, "big")
+                + (200).to_bytes(4, "big")
+                + (10).to_bytes(4, "big"),
+            )
+            ftyp = box(b"ftyp", b"M4A \x00\x00\x02\x00M4A isom")
+            hdlr = box(b"hdlr", b"\x00\x00\x00\x00\x00\x00\x00\x00soun" + b"\x00" * 13)
+            placeholder_stco = box(b"stco", b"\x00" * 16)
+            moov_len = len(
+                box(b"moov", box(b"trak", box(b"mdia", hdlr + box(b"minf", box(b"stbl", stsd + stsc + stsz + placeholder_stco)))))
+            )
+            mdat_data_start = len(ftyp) + moov_len + 8
+            stco = box(
+                b"stco",
+                b"\x00\x00\x00\x00"
+                + (2).to_bytes(4, "big")
+                + mdat_data_start.to_bytes(4, "big")
+                + (mdat_data_start + 380).to_bytes(4, "big"),
+            )
+            moov = box(
+                b"moov",
+                box(b"trak", box(b"mdia", hdlr + box(b"minf", box(b"stbl", stsd + stsc + stsz + stco)))),
+            )
+            mdat = box(b"mdat", b"\x00" * 494)
+            Path(cmd[-1]).write_bytes(ftyp + moov + mdat)
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
         if mode == "chunk_past_mdat":
             stco_at = FAKE_M4A.index(b"stco")
