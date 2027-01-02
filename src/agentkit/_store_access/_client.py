@@ -38,43 +38,56 @@ _GZIP_LEVEL = 6
 _TIMEOUT = 60.0
 _EARLY_CLOSE_ERRORS = (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError)
 _StatSig = tuple[int, int, int, int, int]
+_SslCacheKey = tuple[
+    str | None, str | None, _StatSig | None, str | None, _StatSig | None
+]
 _DEFAULT_SSL_CONTEXT_FACTORY = ssl.create_default_context
 _SSL_CONTEXT_LOCK = threading.Lock()
-_SSL_CONTEXT_CACHE: (
-    tuple[tuple[str | None, str | None, _StatSig | None], ssl.SSLContext] | None
-) = None
+_SSL_CONTEXT_CACHE: tuple[_SslCacheKey, ssl.SSLContext] | None = None
 
 
-def _ssl_context_key() -> tuple[str | None, str | None, _StatSig | None]:
-    cert_file = os.environ.get("SSL_CERT_FILE")
-    stat_sig: _StatSig | None = None
-    if cert_file:
-        try:
-            st = os.stat(cert_file)
-            stat_sig = (
-                st.st_dev,
-                st.st_ino,
-                st.st_size,
-                st.st_mtime_ns,
-                st.st_ctime_ns,
-            )
-        except (OSError, ValueError):
-            pass
-    return (cert_file, os.environ.get("SSL_CERT_DIR"), stat_sig)
+def _stat_sig(path: str | None) -> _StatSig | None:
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _ssl_context_key() -> _SslCacheKey:
+    paths = ssl.get_default_verify_paths()
+    cafile = paths.cafile or paths.openssl_cafile
+    capath = paths.capath or paths.openssl_capath
+    return (
+        os.environ.get("SSL_CERT_FILE"),
+        cafile,
+        _stat_sig(cafile),
+        capath,
+        _stat_sig(capath),
+    )
+
+
+def _new_https_ssl_context() -> ssl.SSLContext:
+    context = _DEFAULT_SSL_CONTEXT_FACTORY()
+    context.set_alpn_protocols(["http/1.1"])
+    if context.post_handshake_auth is not None:
+        context.post_handshake_auth = True
+    return context
 
 
 def _default_ssl_context() -> ssl.SSLContext:
     global _SSL_CONTEXT_CACHE
     if ssl.create_default_context is not _DEFAULT_SSL_CONTEXT_FACTORY:
         return ssl.create_default_context()
+    if os.environ.get("SSLKEYLOGFILE") or os.environ.get("SSL_CERT_DIR"):
+        return _new_https_ssl_context()
     with _SSL_CONTEXT_LOCK:
         key = _ssl_context_key()
         if _SSL_CONTEXT_CACHE is not None and _SSL_CONTEXT_CACHE[0] == key:
             return _SSL_CONTEXT_CACHE[1]
-        context = _DEFAULT_SSL_CONTEXT_FACTORY()
-        context.set_alpn_protocols(["http/1.1"])
-        if context.post_handshake_auth is not None:
-            context.post_handshake_auth = True
+        context = _new_https_ssl_context()
         _SSL_CONTEXT_CACHE = (key, context)
         return context
 

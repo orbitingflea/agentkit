@@ -52,13 +52,14 @@ def test_default_ssl_context_caches_invalidates_and_respects_monkeypatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(client_mod, "_SSL_CONTEXT_CACHE", None)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
     ca_file = tmp_path / "ca.pem"
     ca_file.write_bytes(b"")
     ca_dir_a, ca_dir_b = tmp_path / "certs-a", tmp_path / "certs-b"
     ca_dir_a.mkdir()
     ca_dir_b.mkdir()
     monkeypatch.setenv("SSL_CERT_FILE", str(ca_file))
-    monkeypatch.setenv("SSL_CERT_DIR", str(ca_dir_a))
 
     ctx1 = client_mod._default_ssl_context()
     assert client_mod._default_ssl_context() is ctx1
@@ -67,13 +68,50 @@ def test_default_ssl_context_caches_invalidates_and_respects_monkeypatch(
     ctx2 = client_mod._default_ssl_context()
     assert ctx2 is not ctx1 and client_mod._default_ssl_context() is ctx2
 
+    monkeypatch.setenv("SSL_CERT_DIR", str(ca_dir_a))
+    ctx_dir_1 = client_mod._default_ssl_context()
+    ctx_dir_2 = client_mod._default_ssl_context()
+    assert ctx_dir_1 is not ctx2 and ctx_dir_2 is not ctx_dir_1
+
     monkeypatch.setenv("SSL_CERT_DIR", str(ca_dir_b))
-    ctx3 = client_mod._default_ssl_context()
-    assert ctx3 is not ctx2
+    ctx_dir_3 = client_mod._default_ssl_context()
+    assert ctx_dir_3 is not ctx_dir_2
+    monkeypatch.delenv("SSL_CERT_DIR")
+
+    keylog_a = tmp_path / "keys-a.log"
+    keylog_b = tmp_path / "keys-b.log"
+    monkeypatch.setenv("SSLKEYLOGFILE", str(keylog_a))
+    ctx_kl_1 = client_mod._default_ssl_context()
+    assert ctx_kl_1.keylog_filename == str(keylog_a)
+    monkeypatch.setenv("SSLKEYLOGFILE", str(keylog_b))
+    ctx_kl_2 = client_mod._default_ssl_context()
+    assert ctx_kl_2.keylog_filename == str(keylog_b)
+    monkeypatch.delenv("SSLKEYLOGFILE")
+    ctx_after_kl = client_mod._default_ssl_context()
+    assert ctx_after_kl.keylog_filename is None
 
     monkeypatch.delenv("SSL_CERT_FILE")
+    sys_ca = tmp_path / "system-ca.pem"
+    sys_ca.write_bytes(b"")
+    sys_dir = tmp_path / "system-certs"
+    sys_dir.mkdir()
+    monkeypatch.setattr(
+        ssl,
+        "get_default_verify_paths",
+        lambda: ssl.DefaultVerifyPaths(
+            str(sys_ca),
+            str(sys_dir),
+            "SSL_CERT_FILE",
+            str(sys_ca),
+            "SSL_CERT_DIR",
+            str(sys_dir),
+        ),
+    )
     ctx4 = client_mod._default_ssl_context()
-    assert ctx4 is not ctx3 and client_mod._default_ssl_context() is ctx4
+    assert ctx4 is not ctx2 and client_mod._default_ssl_context() is ctx4
+    sys_ca.write_bytes(b"\n")
+    ctx5 = client_mod._default_ssl_context()
+    assert ctx5 is not ctx4 and client_mod._default_ssl_context() is ctx5
 
     seen_contexts: list[object] = []
     handler = client_mod._EarlyHTTPSHandler()
@@ -83,7 +121,7 @@ def test_default_ssl_context_caches_invalidates_and_respects_monkeypatch(
         lambda _cls, _req, *, context: seen_contexts.append(context) or object(),
     )
     handler.https_open(urllib.request.Request("https://example.com/healthz"))
-    assert seen_contexts == [ctx4]
+    assert seen_contexts == [ctx5]
 
     explicit = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     explicit_handler = client_mod._EarlyHTTPSHandler(context=explicit)
