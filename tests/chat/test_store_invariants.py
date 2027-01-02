@@ -125,7 +125,7 @@ def test_i11_metacache_rescans_same_tick_dir_unlink_and_recreate(
     )
     real_stat = os.stat
     base_st = real_stat(threads_dir)
-    tick_ns = time.time_ns() + 1_000_000_000
+    tick_ns = 1_700_000_000_000_000_000
     frozen = SimpleNamespace(
         st_mode=base_st.st_mode,
         st_dev=base_st.st_dev,
@@ -141,6 +141,9 @@ def test_i11_metacache_rescans_same_tick_dir_unlink_and_recreate(
         return real_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", same_tick_stat)
+    if hasattr(time, "clock_gettime_ns"):
+        monkeypatch.setattr(time, "clock_gettime_ns", lambda _cid: tick_ns)
+    monkeypatch.setattr(time, "time_ns", lambda: tick_ns)
     bad.write_text("{", encoding="utf-8")
     assert isinstance(dict(store.scan("p1")).get("corrupt"), Exception)
     bad.unlink()

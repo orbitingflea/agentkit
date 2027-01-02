@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +72,7 @@ def test_metadata_cache_avoids_redundant_scandir_and_json_parses(
     store = ThreadStore(tmp_path)
     for i in range(40):
         store.save("p1", Thread(f"t{i:03d}", f"k{i:03d}", f"Title {i}"))
+    time.sleep(0.025)
     assert store.find_by_key("p1", "k000") is not None
 
     scandir_calls = 0
