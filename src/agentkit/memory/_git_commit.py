@@ -8,16 +8,22 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentkit.memory._journal import check_pool_owned, read_locked_pools
+from agentkit.memory._journal import (
+    check_pool_owned,
+    is_pool_copy,
+    read_locked_pools,
+)
 from agentkit.memory._locks import (
     ensure_safe_dir,
     file_lock,
     git_lock_path,
 )
+from agentkit.memory._store import verify_v3_store
 from agentkit.memory._types import (
     V3_DIRNAME,
     AgentKitMemoryError,
     Pool,
+    StoreLayout,
     ValidationError,
 )
 
@@ -270,3 +276,33 @@ def commit_v3_snapshot(
         pushed=not push_error,
         warnings=(push_error,) if push_error else (),
     )
+
+
+def commit_pool_if_dirty(
+    layout: StoreLayout,
+    pool: Pool,
+    *,
+    state_dir: Path,
+    warnings: list[str],
+) -> None:
+    """Verify a pool and replay its WAL, committing via `_extract_io` only if git has changes."""
+    root = layout.pool_root(pool)
+    if root is None or is_pool_copy(root):
+        return
+    try:
+        with read_locked_pools(
+            state_dir,
+            synced=(pool is Pool.SYNCED),
+            local=(pool is Pool.LOCAL),
+        ):
+            verify_v3_store(root, pool)
+            if not has_v3_git_changes(root):
+                return
+    except (AgentKitMemoryError, OSError) as exc:
+        warnings.append(
+            f"skipped git snapshot commit for {pool.value}: store validation failed ({exc})"
+        )
+        return
+    from agentkit.memory._extract_io import commit_validated_pool_snapshot
+
+    commit_validated_pool_snapshot(layout, pool, state_dir=state_dir, warnings=warnings)

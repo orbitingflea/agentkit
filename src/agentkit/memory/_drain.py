@@ -32,6 +32,7 @@ from agentkit.memory._config import (
     load_host_config,
     load_host_paths,
 )
+from agentkit.memory._journal import is_pool_copy
 from agentkit.memory._locks import (
     _trylock_run,
     _unlock_and_unlink,
@@ -432,12 +433,16 @@ def drain_all(
 
     try:
         hp = load_host_paths(host_config)
-        from agentkit.memory._extract_io import commit_validated_pool_snapshot
-        from agentkit.memory._pool_sync import sync_shared_pool
+        if hp.layout.synced is not None and (
+            hp.synced_url is not None or is_pool_copy(hp.layout.synced)
+        ):
+            from agentkit.memory._pool_sync import sync_shared_pool
 
-        warnings.extend(sync_shared_pool(hp, real_state).warnings)
+            warnings.extend(sync_shared_pool(hp, real_state).warnings)
+        from agentkit.memory._git_commit import commit_pool_if_dirty
+
         for pool in (Pool.SYNCED, Pool.LOCAL):
-            commit_validated_pool_snapshot(
+            commit_pool_if_dirty(
                 hp.layout, pool, state_dir=real_state, warnings=warnings
             )
     except (OSError, AgentKitMemoryError) as exc:

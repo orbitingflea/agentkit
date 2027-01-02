@@ -430,3 +430,69 @@ print(json.dumps(sorted(sys.modules)))
         loaded = set(_run_probe(probe, home=home))
         unexpected = sorted(mod for mod in forbidden if mod in loaded)
         assert not unexpected, f"{label}: {unexpected}"
+
+
+def test_memory_configured_host_idle_drain_skips_heavy_imports(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    host, _, _ = _make_host_and_item(tmp_path)
+    host.write_text(
+        host.read_text(encoding="utf-8") + "\n[compactor]\nenabled = false\n",
+        encoding="utf-8",
+    )
+    git_cfg = ("-c", "user.name=Test", "-c", "user.email=test@example.com")
+    for pool_dir in (tmp_path / "synced", tmp_path / "local"):
+        if not (pool_dir / ".git").exists():
+            subprocess.run(["git", "init", "-q"], cwd=pool_dir, check=True)
+        subprocess.run(["git", "add", "v3"], cwd=pool_dir, check=True)
+        subprocess.run(
+            ["git", *git_cfg, "commit", "-qm", "init"], cwd=pool_dir, check=True
+        )
+
+    probe = f"""
+import contextlib, io, json, sys
+from agentkit.cli import main
+
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = main(["memory", "drain", "--all", "--host", {str(host)!r}, "--json"])
+assert rc == 0
+payload = json.loads(buf.getvalue())
+assert "warnings" not in payload, payload
+print(json.dumps(sorted(sys.modules)))
+"""
+    loaded = set(_run_probe(probe, home=home))
+    forbidden = (
+        "agentkit._store_access._client",
+        "agentkit._store_access._sessions",
+        "agentkit._store_access._transcript",
+        "agentkit.agent._view",
+        "agentkit.agent._view_logical",
+        "agentkit.memory._compactor",
+        "agentkit.memory._compactor_context",
+        "agentkit.memory._compactor_plan",
+        "agentkit.memory._compactor_wake",
+        "agentkit.memory._conflicts",
+        "agentkit.memory._extract",
+        "agentkit.memory._extract_io",
+        "agentkit.memory._extract_validate",
+        "agentkit.memory._lint",
+        "agentkit.memory._ops",
+        "agentkit.memory._pool_sync",
+        "agentkit.memory._publish",
+        "agentkit.memory._publish_gates",
+        "agentkit.memory._routing",
+        "agentkit.memory._runners",
+        "agentkit.memory._selector_format",
+        "agentkit.memory._session",
+        "agentkit.memory._source",
+        "agentkit.memory._sync_git",
+        "agentkit.memory._transcript_window",
+        "agentkit.memory._write_lint",
+        "http.client",
+        "sqlite3",
+    )
+    unexpected = sorted(mod for mod in forbidden if mod in loaded)
+    assert not unexpected, unexpected

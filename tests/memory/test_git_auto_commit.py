@@ -594,3 +594,77 @@ def test_commit_validated_pool_snapshot_checks_v3_under_read_locked_pools(
     )
     assert warnings == []
     assert checked_depths == [1]
+
+
+def test_drain_all_replays_pending_wal_and_warns_on_corrupt_store_or_unowned_copy(
+    repo: Path, tmp_path: Path
+) -> None:
+    from agentkit.memory._drain import drain_all
+    from agentkit.memory._journal import mark_pool_copy
+
+    state = tmp_path / "state"
+    init_v3_pool(repo, Pool.SYNCED)
+    _commit(repo, "v3")
+
+    host = tmp_path / "host.toml"
+    host.write_text(
+        f'[paths]\nsynced = "{repo}"\nstate_dir = "{state}"\n'
+        "[compactor]\nenabled = false\n",
+        encoding="utf-8",
+    )
+
+    item_text = format_item(
+        S1,
+        "wal",
+        "Recovered in drain.",
+        [SRC],
+        "Recovered body.",
+        as_of="2026-12-13",
+        recorded_at=TS,
+    ).encode("utf-8")
+    rel = f"v3/items/{S1}.md"
+    atomic_write_json(
+        committed_tx_path(state, Pool.SYNCED),
+        {
+            "pool": Pool.SYNCED.value,
+            "pool_root": str(repo.resolve()),
+            "ops": [
+                build_journal_op(
+                    rel, old_sha256=None, content=item_text, create_only=True
+                )
+            ],
+        },
+    )
+    assert not has_v3_git_changes(repo)
+
+    summary = drain_all(state, host_config=host, spawn=False, now=100.0)
+    assert "warnings" not in summary
+    assert (repo / rel).is_file()
+    assert rel in _head(repo)
+    assert not committed_tx_path(state, Pool.SYNCED).exists()
+
+    no_git = tmp_path / "no_git_bad"
+    init_v3_pool(no_git, Pool.SYNCED)
+    (no_git / "v3" / "store.toml").write_text("version = 2\n", encoding="utf-8")
+    bad_host = tmp_path / "bad_host.toml"
+    bad_host.write_text(
+        f'[paths]\nsynced = "{no_git}"\nstate_dir = "{state}"\n'
+        "[compactor]\nenabled = false\n",
+        encoding="utf-8",
+    )
+    bad_summary = drain_all(state, host_config=bad_host, spawn=False, now=100.0)
+    assert any("store validation failed" in w for w in bad_summary.get("warnings", []))
+
+    copy_dir = tmp_path / "copy_only"
+    mark_pool_copy(copy_dir)
+    copy_host = tmp_path / "copy_host.toml"
+    copy_host.write_text(
+        f'[paths]\nsynced = "{copy_dir}"\nstate_dir = "{state}"\n'
+        "[compactor]\nenabled = false\n",
+        encoding="utf-8",
+    )
+    copy_summary = drain_all(state, host_config=copy_host, spawn=False, now=100.0)
+    assert any(
+        "read-only copy without paths.synced_url configured" in w
+        for w in copy_summary.get("warnings", [])
+    )
