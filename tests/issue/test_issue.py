@@ -280,7 +280,14 @@ def test_windows_can_load_the_tracker() -> None:
         "os.O_BINARY = os.O_NOINHERIT = 0\n"
         "sys.modules.update(fcntl=None, msvcrt=types.ModuleType('msvcrt'))\n"
         "sys.platform = 'win32'\n"
+        "import agentkit._issue_tracker as tracker\n"
+        "import agentkit._issue_tracker._client\n"
+        "import agentkit._store_access._client\n"
+        "import agentkit._store_access._tokens\n"
+        "import agentkit.agent._file_lock\n"
         "import agentkit.issue._cli\n"
+        "for name in tracker.__all__:\n"
+        "    getattr(tracker, name)\n"
     )
     subprocess.run([sys.executable, "-c", script], check=True)
 
