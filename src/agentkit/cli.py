@@ -11,6 +11,9 @@ SETTINGS = {
     "check": "Check agent settings.",
     "hooks": "Manage hooks and session inboxes.",
 }
+UTILITIES = {
+    "doctor": "Diagnose config, runtimes, and global sync.",
+}
 
 
 def _settings(command: str, args: list[str]) -> int:
@@ -54,13 +57,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         is_background_command,
     )
 
-    commands = MODULES | SETTINGS
+    commands = MODULES | SETTINGS | UTILITIES
     if sys.platform == "win32":
         unsupported = {"hooks", *MODULES} - WINDOWS_MODULES
         if name in unsupported:
             print(f"agentkit: {name} is not supported on Windows", file=sys.stderr)
             return 1
         commands = {k: v for k, v in commands.items() if k not in unsupported}
+    if name == "doctor":
+        if sys.platform == "win32":
+            from agentkit.agent._cli import use_utf8_streams
+
+            use_utf8_streams()
+        from agentkit._doctor import main as run_doctor
+
+        return run_doctor(args[1:])
     try:
         if name in SETTINGS:
             return _settings(name, args[1:])
@@ -71,7 +82,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if name not in MODULES:
         from agentkit.agent._cli import main as run
 
-        available = active | SETTINGS.keys()
+        available = active | SETTINGS.keys() | UTILITIES.keys()
         commands = {k: v for k, v in commands.items() if k in available}
         return run(args, extra_commands=commands)
     rest = args[1:]
