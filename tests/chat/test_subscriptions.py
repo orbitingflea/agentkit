@@ -488,6 +488,48 @@ def test_recovery_wake_falls_back_when_thread_moves_between_allowed_projects(
 
     monkeypatch.setattr(Core, "find_thread_by_id", racing_hide)
     hidden_rt = MockRuntime()
-    with chat(tmp_path, adapter, hidden_rt):
+    with chat(tmp_path, adapter, hidden_rt) as (_, router):
+        wait_until(
+            lambda: (
+                not (snap := router.snapshot()).active_sessions
+                and not snap.spawning_threads
+            ),
+            timeout=1.5,
+        )
+    assert hidden_rt.calls == []
+
+
+def test_recovery_worker_skips_thread_moved_to_hidden_project_before_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tstore = ThreadStore(tmp_path)
+    hide_t = Thread("t_hide", "k_hide", "Hide")
+    tstore.save("p1", hide_t)
+    tstore.append_message("p1", "t_hide", "user", "before hide")
+    adapter = RecordingAdapter(hidden_projects={"p_hidden"})
+    with chat(tmp_path, adapter, MockRuntime()):
         pass
+
+    tstore.append_message("p1", "t_hide", "user", "secret after wake")
+    orig_log = Core.thread_log
+    moved = {"done": False}
+
+    def racing_log(self: Core, project: str, thread_id: str) -> object:
+        res = orig_log(self, project, thread_id)
+        if project == "p1" and thread_id == "t_hide" and not moved["done"]:
+            moved["done"] = True
+            _move_thread(tmp_path, tstore, "p1", "p_hidden", hide_t)
+        return res
+
+    monkeypatch.setattr(Core, "thread_log", racing_log)
+    hidden_rt = MockRuntime()
+    with chat(tmp_path, adapter, hidden_rt) as (_, router):
+        wait_until(
+            lambda: (
+                not (snap := router.snapshot()).active_sessions
+                and not snap.spawning_threads
+            ),
+            timeout=1.5,
+        )
+    assert moved["done"] is True
     assert hidden_rt.calls == []
