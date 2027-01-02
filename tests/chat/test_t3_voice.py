@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import threading
 import time
 from collections.abc import Generator
@@ -352,35 +351,153 @@ def test_destination_change_never_redirects_pending_speech(
 ) -> None:
     with _meeting(fake, tmp_path) as (core, router, adapter):
         thread_id = _hear(fake, router, "hello")["threadId"]
-        old_ws, old_req = fake.calls[thread_id]
+        old_ws, _ = fake.calls[thread_id]
         old = core.find_thread_by_key("p1", "k1")
         assert old is not None
         router.unsubscribe(thread_id, old.id)
         router.bind_thread("p1", "k2", thread_id)
 
+        stale = _say(fake, thread_id, "Secret from k1.")
+        assert stale["outcome"] == "error"
+        assert _sent(adapter) == []
+
         router.on_message("p1", "k2", "welcome")
         wait_until(lambda: old_ws not in fake._conns)
         assert fake.calls[thread_id][0] is not old_ws
+        sub_client_ids = [
+            payload["clientId"]
+            for tag, payload in fake.requests
+            if tag == "fork.spokenCall.subscribe"
+        ]
+        assert len(sub_client_ids) == 2
+        assert sub_client_ids[0] != sub_client_ids[1]
 
-        with contextlib.suppress(ConnectionClosed):
-            old_ws.send(
-                json.dumps(
-                    {
-                        "_tag": "Chunk",
-                        "requestId": old_req,
-                        "values": [
-                            {
-                                "type": "play",
-                                "utteranceId": "utt_stale",
-                                "text": "Secret from k1.",
-                                "sentences": ["Secret from k1."],
-                            }
-                        ],
-                    }
-                )
-            )
         assert _say(fake, thread_id, "Welcome to k2.")["outcome"] == "completed"
         assert _sent(adapter) == ["Welcome to k2."]
+
+
+def test_rejected_dispatch_does_not_arm_new_destination_call(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    with _meeting(fake, tmp_path) as (core, router, adapter):
+        thread_id = _hear(fake, router, "hello")["threadId"]
+        old = core.find_thread_by_key("p1", "k1")
+        assert old is not None
+        router.unsubscribe(thread_id, old.id)
+        router.bind_thread("p1", "k2", thread_id)
+        fake.failures[DISPATCH_TAG] = [
+            {"_tag": "DispatchRejected", "message": "Rejected"}
+        ]
+        with pytest.raises(RuntimeError, match="Rejected"):
+            router.on_message("p1", "k2", "welcome")
+        late = _say(fake, thread_id, "Late from k1.")
+        assert late["outcome"] == "error"
+        assert _sent(adapter) == []
+
+
+def test_unsubscribe_during_upload_never_redirects_voice_to_other_chat(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    with _meeting(fake, tmp_path) as (core, router, _):
+        thread_id = _hear(fake, router, "hello")["threadId"]
+        chat_b, _ = core.ensure_thread("p1", "k2")
+        router.subscribe(thread_id, chat_b.id)
+        chat_a = core.find_thread_by_key("p1", "k1")
+        assert chat_a is not None
+        fake.upload_delay = 0.25
+        clip = tmp_path / "clip.wav"
+        clip.write_bytes(b"RIFF")
+        ingested = router.ingest_message("p1", "k1", "clip", files=[str(clip)])
+        with ThreadPoolExecutor() as pool:
+            turn = pool.submit(router.dispatch_ingested, ingested)
+            wait_until(
+                lambda: any("createUploadUrl" in tag for tag, _ in fake.requests)
+            )
+            router.unsubscribe(thread_id, chat_a.id)
+            turn.result()
+        dispatched = fake.commands("message.dispatch")[-1]
+        assert "context" not in dispatched
+
+
+def test_reconnecting_unused_call_still_ends_after_idle_seconds(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    with _meeting(fake, tmp_path, reconnect_delays=(0.01,), idle_seconds=0.25) as (
+        _,
+        router,
+        _,
+    ):
+        thread_id = _hear(fake, router, "hello")["threadId"]
+        started = time.monotonic()
+        reconnections = 0
+        while time.monotonic() - started < 0.8:
+            current = fake.calls.get(thread_id)
+            if current is None or current[0] not in fake._conns:
+                break
+            ws = current[0]
+            time.sleep(0.06)
+            if ws not in fake._conns:
+                break
+            fake.call_end(thread_id, drop=True)
+            reconnections += 1
+            deadline = time.monotonic() + 0.2
+            while time.monotonic() < deadline:
+                rejoined = fake.calls.get(thread_id)
+                if rejoined is not None and rejoined[0] is not ws:
+                    break
+                time.sleep(0.01)
+            else:
+                break
+        assert reconnections >= 1
+        wait_until(
+            lambda: (
+                thread_id not in fake.calls
+                or fake.calls[thread_id][0] not in fake._conns
+            )
+        )
+        time.sleep(0.1)
+        assert (
+            thread_id not in fake.calls or fake.calls[thread_id][0] not in fake._conns
+        )
+
+
+def test_retried_preliminary_voice_clip_preserves_preceding_message_id(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    dropped_once = threading.Event()
+
+    def drop_call_on_first_dispatch(payload: dict[str, Any]) -> None:
+        if dropped_once.is_set():
+            return
+        dropped_once.set()
+        fake.call_end(payload["threadId"], drop=True)
+
+    with _meeting(fake, tmp_path, reconnect_delays=(0.01,)) as (_, router, _):
+        thread_id = _hear(fake, router, "hello")["threadId"]
+        fake.on_dispatch = drop_call_on_first_dispatch
+        fake.actions[DISPATCH_TAG] = ["drop"]
+        router.on_message(
+            "p1",
+            "k1",
+            "part one",
+            voice_part=VoicePart(utterance_id="utt-retry", role="preliminary"),
+        )
+        prelim = fake.commands("message.dispatch")[-1]
+        assert prelim["context"]["records"][0]["payload"]["chunkRole"] == "preliminary"
+        fake.on_dispatch = None
+        wait_until(
+            lambda: thread_id in fake.calls and fake.calls[thread_id][0] in fake._conns
+        )
+        router.on_message(
+            "p1",
+            "k1",
+            "part two",
+            voice_part=VoicePart(utterance_id="utt-retry", role="final"),
+        )
+        final = fake.commands("message.dispatch")[-1]
+        payload = final["context"]["records"][0]["payload"]
+        assert payload["chunkRole"] == "final"
+        assert payload["precedingMessageIds"] == [prelim["messageId"]]
 
 
 def test_early_reply_before_dispatch_response_is_delivered(

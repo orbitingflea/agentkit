@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Self
 
 from agentkit.chat import _t3_client as tc
@@ -64,15 +64,23 @@ class T3Voice:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def join(self, session_id: str) -> str | None:
+    def target(self, session_id: str) -> str | None:
+        """Return the single chat thread followed by `session_id`, or None."""
+        subs = self.router.subscriptions_for(session_id)
+        return subs[0].thread_id if len(subs) == 1 else None
+
+    def join(
+        self, session_id: str, expected_thread_id: str | None = None
+    ) -> str | None:
         """Listen to the T3 thread, and return the chat thread its agents can speak in.
 
-        Pass that thread to `speak_in` before dispatching a message for that chat.
+        Pass that thread to `begin_dispatch` before dispatching a message for that chat.
         """
-        subs = self.router.subscriptions_for(session_id)
-        if len(subs) != 1:
+        chat_thread_id = self.target(session_id)
+        if chat_thread_id is None or (
+            expected_thread_id is not None and chat_thread_id != expected_thread_id
+        ):
             return None  # Speech names no chat thread, so there must be only one.
-        chat_thread_id = subs[0].thread_id
         while True:
             replaced: _Call | None = None
             with self._lock:
@@ -92,13 +100,33 @@ class T3Voice:
             replaced.stop()
         return chat_thread_id if call.wait_joined() else None
 
-    def speak_in(self, session_id: str, chat_thread_id: str) -> bool:
-        """Allow the active call for `(session_id, chat_thread_id)` to post speech."""
+    def begin_dispatch(
+        self, session_id: str, chat_thread_id: str
+    ) -> Callable[[bool], None] | None:
+        """Allow speech during a dispatch for `(session_id, chat_thread_id)`.
+
+        Returns a callback `finish(accepted)` when the call is active, or None.
+        """
         with self._lock:
             if self._closed:
-                return False
+                return None
             call = self._calls.get(session_id)
-        return call is not None and call.chat_thread_id == chat_thread_id and call.arm()
+        if (
+            call is None
+            or call.chat_thread_id != chat_thread_id
+            or not call.begin_dispatch()
+        ):
+            return None
+        done = False
+
+        def finish(accepted: bool) -> None:
+            nonlocal done
+            if done:
+                return
+            done = True
+            call.finish_dispatch(accepted=accepted)
+
+        return finish
 
     def forget(self, call: _Call) -> None:
         with self._lock:
@@ -128,6 +156,7 @@ class _Call:
         self._lock = threading.Lock()
         self._settled, self._stop = threading.Event(), threading.Event()
         self._joined = self._ended = self._armed = False
+        self._in_flight = 0
         self._failures = 0
         now = time.monotonic()
         self._used = now
@@ -144,13 +173,19 @@ class _Call:
             self._used = time.monotonic()
             return not self._ended
 
-    def arm(self) -> bool:
+    def begin_dispatch(self) -> bool:
         with self._lock:
             if not self._joined or self._ended or self._stop.is_set():
                 return False
             self._used = time.monotonic()
-            self._armed = True
+            self._in_flight += 1
             return True
+
+    def finish_dispatch(self, *, accepted: bool) -> None:
+        with self._lock:
+            if accepted:
+                self._armed = True
+            self._in_flight = max(0, self._in_flight - 1)
 
     def wait_joined(self) -> bool:
         self._settled.wait(_JOIN_TIMEOUT)
@@ -264,7 +299,8 @@ class _Call:
                                 self._failures = 0
                                 with self._lock:
                                     self._joined = True
-                                    self._used = time.monotonic()
+                                    if first_attempt:
+                                        self._used = time.monotonic()
                                 self._settled.set()
                             case {
                                 "type": "play",
@@ -315,8 +351,8 @@ class _Call:
 
     def _post(self, text: str) -> None:
         with self._lock:
-            armed = self._armed
-        if not armed:
+            allowed = self._armed or self._in_flight > 0
+        if not allowed:
             raise RuntimeError(
                 "The agent no longer follows the chat that this answers."
             )
