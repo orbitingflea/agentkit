@@ -454,7 +454,7 @@ class LaunchConfig:
     extra_env: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     max_input_tokens: int | None = None
     lane: LaunchLane | None = None
-    prompt_caching: bool = True
+    prompt_caching: bool | Literal["5m", "1h"] = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.runner, CustomRunner) and (
@@ -486,7 +486,14 @@ class LaunchConfig:
             not isinstance(self.lane, str) or self.lane not in LAUNCH_LANES
         ):
             raise ConfigError(f"unknown lane {self.lane!r}")
-        _check_type(self.prompt_caching, bool, "LaunchConfig.prompt_caching")
+        if not isinstance(self.prompt_caching, bool) and self.prompt_caching not in (
+            "5m",
+            "1h",
+        ):
+            raise ConfigError(
+                "LaunchConfig.prompt_caching must be a bool, '5m' or '1h', "
+                f"not {self.prompt_caching!r}"
+            )
 
 
 @dataclass(frozen=True, slots=True)

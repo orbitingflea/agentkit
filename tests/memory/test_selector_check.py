@@ -153,14 +153,14 @@ def test_an_invalid_minimum_grade_logs_a_warning_and_uses_the_default(
     assert "min_grade must be an integer from 0 to 10" in caplog.text
 
 
-def test_a_delivered_note_needs_no_second_check(tmp_path: Path) -> None:
+def test_a_delivered_note_needs_no_second_scan(tmp_path: Path) -> None:
     cfg, synced, _, _ = write_paths_config(tmp_path)
     write_item(synced, synced_id(1))
     ctx = _ctx(tmp_path, cfg, prompt="Fix it")
     for post in handle_checked(ctx, _scan(ctx, [synced_id(1)])):
         post.on_delivered()
     again = _ctx(tmp_path, cfg, prompt="Fix it again")
-    assert handle(again, _scan(again, [synced_id(1)])) == ()
+    assert requests(again) == ()
 
 
 def test_session_task_keeps_the_goal_and_the_newest_activity() -> None:

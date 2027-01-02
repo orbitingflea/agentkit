@@ -29,7 +29,11 @@ from agentkit.agent._allowlist import (
     write_private_text,
 )
 from agentkit.agent._argv import builtin_argv
-from agentkit.agent._builtin import SpawnPlan, prepare_runner_options
+from agentkit.agent._builtin import (
+    SpawnPlan,
+    prepare_runner_options,
+    set_claude_cache_env,
+)
 from agentkit.agent._env_hook import PreparedLaunch
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._mounts import DEFAULT_SANDBOX_CWD
@@ -148,8 +152,8 @@ def _box_env(
     for key in (*workspace.pass_env, *config.secret_env):
         if key in host:
             env[key] = host[key]
-    if runner == "claude" and not config.prompt_caching:
-        env["DISABLE_PROMPT_CACHING"] = "1"
+    if runner == "claude":
+        set_claude_cache_env(config, env)
     env |= config.extra_env
     if runner == "codex":
         # Codex asks Windows for the profile directory and ignores USERPROFILE.

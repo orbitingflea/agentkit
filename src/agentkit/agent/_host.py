@@ -22,6 +22,7 @@ from agentkit.agent._builtin import (
     bwrap_usable,
     prepare_runner_options,
     run_builtin,
+    set_claude_cache_env,
 )
 from agentkit.agent._env_hook import (
     HookMount,
@@ -76,8 +77,7 @@ def _host_env(config: LaunchConfig, *, runner: str | None = None) -> dict[str, s
         env.setdefault("CLAUDE_CODE_SILENT_TURN_REMINDER", "0")
         if IS_WINDOWS:
             env["CLAUDE_CODE_USE_POWERSHELL_TOOL"] = "1"
-        if not config.prompt_caching:
-            env["DISABLE_PROMPT_CACHING"] = "1"
+        set_claude_cache_env(config, env)
     elif effective_runner == "agy":
         env.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
     env.update(config.extra_env)

@@ -1,7 +1,7 @@
 """Stateless background selector plugin for `agentkit memory` v3 pools.
 
 Wave 0 scans the buffer and the `always` channels, Wave 1 the channels that Wave 0 names, and
-the last wave grades all candidates in one call.
+the last wave grades all candidates in one call. No wave sees an item that the session already has.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from agentkit.memory._delivery import MIN_DELIVERY_GRADE
 from agentkit.memory._delivery_state import (
     confirm_posts,
     load_delivery,
+    session_undelivered,
     state_with_unsent,
 )
 from agentkit.memory._hook_policy import is_organizer_env, is_organizer_payload
@@ -53,10 +54,10 @@ from agentkit.memory._selector_runtime import (
     plan_batch,
     resolve_repo_name,
     safe_log_selector,
-    save_session_task,
     target_from_ctx,
 )
 from agentkit.memory._selector_snapshot import (
+    SelectorSnapshot,
     extend_selector_snapshot,
     load_selector_snapshot,
 )
@@ -277,50 +278,48 @@ def requests(ctx: Any) -> Sequence[Any]:
     specs = build_wave0_specs(
         snapshot,
         turn_ctx,
+        scan_ids=_scan_ids(snapshot, host_paths, session_id),
         max_input_tokens=max_in,
         prompt_budget=prompt_budget,
     )
-    if not specs:
-        try:
-            saved_delivery = save_session_task(
-                host_paths.state_dir,
-                session_id,
-                batch_token,
-                asked,
-                delta_text,
-                target=target_from_ctx(events, cursor),
-            )
-        except (AgentKitMemoryError, OSError) as exc:
-            return _RetryBatch(reason=f"cannot save the session task: {exc}")
-        if saved_delivery is not None and saved_delivery.posts:
-            return _SendPosts(
-                _pending_posts(host_paths.state_dir, session_id, saved_delivery)
-            )
-        return ()
-    task = state_with_unsent(host_paths.state_dir, session_id).task.extended(
-        asked, delta_text
-    )
-
-    cache_key = (str(host_paths.state_dir), session_id, batch_token)
-    cache_put(
-        cache_key,
-        SelectorRunState(
-            snapshot=snapshot,
-            cwd=cwd,
-            repo=repo,
-            turn_context=turn_ctx,
-            task=task,
-            page_item_ids={s.key: s.item_ids for s in specs},
-            page_channel_slugs={s.key: s.channel_slugs for s in specs},
+    run = SelectorRunState(
+        snapshot=snapshot,
+        cwd=cwd,
+        repo=repo,
+        turn_context=turn_ctx,
+        task=state_with_unsent(host_paths.state_dir, session_id).task.extended(
+            asked, delta_text
         ),
+        page_item_ids={s.key: s.item_ids for s in specs},
+        page_channel_slugs={s.key: s.channel_slugs for s in specs},
     )
+    if not specs:
+        saved = _save_plan(run, ctx, host_paths, session_id, batch_token)
+        if isinstance(saved, _RetryBatch) or not saved:
+            return saved
+        return _SendPosts(saved)
+    cache_put((str(host_paths.state_dir), session_id, batch_token), run)
     return tuple(map(_batch_request, specs))
+
+
+def _scan_ids(
+    snapshot: SelectorSnapshot, host_paths: HostPaths, session_id: str
+) -> frozenset[str]:
+    return frozenset(
+        session_undelivered(
+            tuple(snapshot.items),
+            snapshot,
+            state_dir=host_paths.state_dir,
+            session_id=session_id,
+        )
+    )
 
 
 def _next_scan(
     run: SelectorRunState,
     nominations: Sequence[Sequence[str]],
     host_paths: HostPaths,
+    session_id: str,
     max_input_tokens: int | None,
     prompt_budget: int | None,
     max_channels: int,
@@ -347,6 +346,7 @@ def _next_scan(
         run.snapshot,
         nominated,
         run.turn_context,
+        scan_ids=_scan_ids(run.snapshot, host_paths, session_id),
         max_input_tokens=max_input_tokens,
         prompt_budget=prompt_budget,
     )
@@ -367,6 +367,37 @@ def _check_specs(
         max_input_tokens=max_in,
         prompt_budget=prompt_budget,
     )
+
+
+def _save_plan(
+    run: SelectorRunState,
+    ctx: Any,
+    host_paths: HostPaths,
+    session_id: str,
+    batch_token: str,
+) -> tuple[_Post, ...] | _RetryBatch:
+    """Complete `run`: save its delivery plan, advance the round, and return the unsent posts."""
+    events = ctx.events
+    try:
+        delivery = plan_batch(
+            run,
+            host_paths=host_paths,
+            session_id=session_id,
+            batch_token=batch_token,
+            min_grade=_int_option(ctx, "min_grade", MIN_DELIVERY_GRADE, range(11)),
+            common_log=make_common_log(
+                session_id, events[-1], cwd=run.cwd, repo=run.repo, wave=run.wave_index
+            ),
+            host_config=_host_config_from_ctx(ctx),
+            target=target_from_ctx(events, getattr(ctx, "cursor", None)),
+        )
+    except (AgentKitMemoryError, OSError) as exc:
+        return _RetryBatch(reason=f"cannot save the delivery plan: {exc}")
+    for row in run.ok_rows:
+        if run.matched_channels:
+            row = {**row, "matched_channels": list(run.matched_channels)}
+        safe_log_selector(host_paths.state_dir, row)
+    return _pending_posts(host_paths.state_dir, session_id, delivery)
 
 
 def handle(ctx: Any, results: Sequence[Any]) -> Any:
@@ -427,6 +458,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
                 run,
                 parsed.root_nominations,
                 host_paths,
+                session_id,
                 max_in,
                 prompt_budget,
                 _int_option(
@@ -457,24 +489,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
             return _MoreRequests(tuple(map(_batch_request, specs)))
 
     cache_pop(cache_key)
-    try:
-        delivery = plan_batch(
-            run,
-            host_paths=host_paths,
-            session_id=session_id,
-            batch_token=batch_token,
-            min_grade=_int_option(ctx, "min_grade", MIN_DELIVERY_GRADE, range(11)),
-            common_log=common_log,
-            host_config=_host_config_from_ctx(ctx),
-            target=target_from_ctx(events, cursor),
-        )
-    except (AgentKitMemoryError, OSError) as exc:
-        return _RetryBatch(reason=f"cannot save the delivery plan: {exc}")
-    for row in run.ok_rows:
-        if run.matched_channels:
-            row = {**row, "matched_channels": list(run.matched_channels)}
-        safe_log_selector(host_paths.state_dir, row)
-    return _pending_posts(host_paths.state_dir, session_id, delivery)
+    return _save_plan(run, ctx, host_paths, session_id, batch_token)
 
 
 PLUGIN = _Plugin(_empty_preamble, _skip_shared_turn, handle, (), requests)

@@ -30,7 +30,7 @@ sources:
     title: "Memory selector plugin"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2027-01-02T12:48:32+00:00
+  at: 2027-01-02T14:04:43+00:00
 status: stable
 ---
 
@@ -45,7 +45,7 @@ status: stable
 
 Each item stores YAML frontmatter (`id`, `keywords`, `summary`, `as_of`, `recorded_at`, `sources`) above a Markdown body. Thin channel index files under `<pool>/v3/channels/<slug>.md` group items into `global` (`scan: always`) and domain channels (`scan: matched`); unfiled items surface immediately in the derived L0 buffer. The Python code uses only the Python 3.11+ standard library. The hooks, the write guard and the delivery of selected items also need `agentkit-hooks-runner`, transcript reads need `agentkit-session-reader`, `agentkit memory serve` needs `agentkit-store-core`, and the compactor scheduler needs `agentkit-compactor-core` (on `PATH`, or at `AGENTKIT_COMPACTOR_CORE_BIN`). Built-in runners (`claude`, `codex`, `agy`) import `agentkit.agent` lazily.
 
-- `agentkit.memory.helper_plugin` selects items in three rounds. Round 1 scans the L0 buffer and `global` and ranks the 16 matched channels most likely to help. Round 2 scans the first 12. Round 3, the check, reads the bodies of all picked items next to the standing rules and the goal of the session, and gives each item a grade from 0 to 10 for how much worse the next step of the agent would turn out without it. Items of grade 3 or higher go to the session inbox with their summary and full body. An item in an open conflict comes with the other items of the conflict and the sources of each. A session often gets nothing. Two experiments chose [the check](experiments/2026-12-31-memory-selector-precision.md) and [the number of channels and the lowest grade](experiments/2027-01-02-memory-selector-recall.md).
+- `agentkit.memory.helper_plugin` selects items in three rounds. Round 1 scans the L0 buffer and `global` and ranks the 16 matched channels most likely to help. Round 2 scans the first 12. Both rounds leave out the items that the session already has. Round 3, the check, reads the bodies of all picked items next to the standing rules and the goal of the session, and gives each item a grade from 0 to 10 for how much worse the next step of the agent would turn out without it. Items of grade 3 or higher go to the session inbox with their summary and full body. An item in an open conflict comes with the other items of the conflict and the sources of each. A session often gets nothing. Two experiments chose [the check](experiments/2026-12-31-memory-selector-precision.md) and [the number of channels and the lowest grade](experiments/2027-01-02-memory-selector-recall.md).
 - Worker agents look up other items with `agentkit memory list` and `agentkit memory read`, verify conflict citations with `agentkit memory source show`, and leave pool files read-only. A delivered item needs no `read`.
 - `agentkit memory write` lets a working agent add one item to the L0 buffer. It finds each `--quote` in the transcript of the session, applies the evidence checks and the write-lint of the Extractor, and stores the item in the same form as an extracted one. `--revises <id>` opens a conflict with the corrected item. The next extraction of the session is told about the item.[^write]
 - `agentkit memory move <id> --to <page>` deletes an item once an existing doc page states its fact, so each fact lives in one place. With the three `--keep-*` options it keeps the item and replaces its text with what the page does not state. It writes through `publish()` and refuses items in an unresolved conflict.
@@ -175,8 +175,8 @@ workspace = "empty"
 stateless = true
 max_rounds = 3
 request_parallelism = 6
-launch = { runner = "claude", model = "claude-haiku-5-5", effort = "medium", timeout_seconds = 60, max_input_tokens = 95000 }
-request_launches = { check = { runner = "claude", model = "claude-opus-5-6", effort = "low", timeout_seconds = 120 } }
+launch = { runner = "claude", model = "claude-haiku-5-5", effort = "medium", timeout_seconds = 60, max_input_tokens = 95000, prompt_caching = false }
+request_launches = { check = { runner = "claude", model = "claude-opus-5-6", effort = "low", timeout_seconds = 120, prompt_caching = "5m" } }
 launches = ["interactive-cli", "acp", "t3-thread", "t3-delegate"]
 scheduled_turns = false
 when = [
@@ -197,6 +197,7 @@ The helper must have `stateless = true` and no other plugin; otherwise the plugi
 
 - `scheduled_turns = false` [skips retrieval](helper.md#work-and-recovery) in turns that a T3 Code scheduled task started. A person's message in the same thread gets memory as usual.
 - `request_launches.check` sets the model of the check. Without it, the check uses the model of `launch`.
+- `prompt_caching` keeps cache writes cheap. The scans differ for each session, so they would write a cache that nothing reads. Checks share only the rules, and a [5-minute cache](agent.md) costs less to write than a 1-hour cache.
 - `rules_files` lists the instruction files that the agent already follows, so that the check rejects items that repeat them. A relative path starts at the root of the repository of the session and must stay in it.
 - One selection runs up to `request_parallelism` model calls at once, and all helpers share the [`max_concurrency` slots](helper.md#work-and-recovery), 4 by default. For the example, set `max_concurrency = 12` at the top of the file, before the first table. With 12 channels, two calls at once take about 67 s at the median and four about 47 s. On a small machine, use `max_concurrency = 8` and `request_parallelism = 4`.
 - `max_channels` (1 to 16, default 12) is the number of matched channels that round 2 scans. A lower value costs less and misses more useful items.
