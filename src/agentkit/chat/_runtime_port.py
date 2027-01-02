@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from agentkit.chat._attachments import Attachment
-from agentkit.chat._types import Runtime
+from agentkit.chat._types import AttachmentRejected, Runtime
 from agentkit.chat._voice_part import VoicePart
 
 logger = logging.getLogger(__name__)
@@ -59,15 +59,15 @@ class RuntimePort:
     def check_files(self, files: Sequence[Attachment]) -> None:
         """Raise unless the runtime can take every one of `files`."""
         if files and not self.max_file_bytes:
-            raise ValueError("Runtime does not support file attachments")
+            raise AttachmentRejected("Runtime does not support file attachments")
         if self.max_turn_files and len(files) > self.max_turn_files:
-            raise ValueError(
+            raise AttachmentRejected(
                 f"Cannot attach {len(files)} files: runtime accepts at most "
                 f"{self.max_turn_files} files per turn"
             )
         for name, fp in files:
             if not 0 < os.fstat(fp.fileno()).st_size <= self.max_file_bytes:
-                raise ValueError(
+                raise AttachmentRejected(
                     f"Cannot attach {name!r}: size must be 1 to "
                     f"{self.max_file_bytes} bytes"
                 )

@@ -11,9 +11,11 @@ import socket
 import threading
 import urllib.parse
 from collections.abc import Callable, Mapping
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
+from agentkit.chat._lifecycle import Lifecycle
 from agentkit.chat._meeting_attendee import ListenAddress
 from agentkit.chat._meeting_zoom_oauth import ZoomOAuthCallbacks
 from agentkit.chat._rpc import UnixRpcServer
@@ -79,29 +81,35 @@ class MeetingReceiverServer:
         self._zoom_oauth = zoom_oauth
         self._tick_interval = tick_interval
         self._stop = threading.Event()
-        with contextlib.ExitStack() as stack:
-            if zoom_oauth is not None:
-                stack.callback(zoom_oauth.close)
-            webhook = HTTPServer(
-                (webhook_listen.host, webhook_listen.port), self._make_http_handler()
-            )
-            stack.callback(webhook.server_close)
-            self.webhook_port = webhook.server_address[1]
-            self._start(stack, "webhook", webhook.serve_forever, webhook.shutdown)
+        self._life = Lifecycle(threading.Condition(), "meeting receiver")
+        try:
+            with contextlib.ExitStack() as stack:
+                if zoom_oauth is not None:
+                    stack.callback(zoom_oauth.close)
+                webhook = HTTPServer(
+                    (webhook_listen.host, webhook_listen.port),
+                    self._make_http_handler(),
+                )
+                stack.callback(webhook.server_close)
+                self.webhook_port = webhook.server_address[1]
+                self._start(stack, "webhook", webhook.serve_forever, webhook.shutdown)
 
-            audio = self._listen_for_audio(websocket_listen)
-            self.websocket_port = audio.socket.getsockname()[1]
-            self._start(stack, "ws", audio.serve_forever, audio.shutdown)
-            self._start(stack, "tick", self._tick_loop, self._stop.set)
-            control = UnixRpcServer(
-                control_socket_path,
-                on_control,
-                fixed_path=True,
-                thread_name="agentkit-meeting-control",
-                closed_error="meeting control socket is closed",
-            )
-            stack.callback(control.close)
-            self._running = stack.pop_all()
+                audio = self._listen_for_audio(websocket_listen)
+                self.websocket_port = audio.socket.getsockname()[1]
+                self._start(stack, "ws", audio.serve_forever, audio.shutdown)
+                self._start(stack, "tick", self._tick_loop, self._stop.set)
+                control = UnixRpcServer(
+                    control_socket_path,
+                    on_control,
+                    fixed_path=True,
+                    thread_name="agentkit-meeting-control",
+                    closed_error="meeting control socket is closed",
+                )
+                stack.callback(control.close)
+                self._running = stack.pop_all()
+        except BaseException:
+            self._life.close(on_mark=self._stop.set)
+            raise
 
     @staticmethod
     def _start(
@@ -125,19 +133,32 @@ class MeetingReceiverServer:
 
     def close(self) -> None:
         """Stop all listeners and wait for worker threads to exit."""
-        self._stop.set()
-        self._running.close()
+        self._life.close(on_mark=self._stop.set, after_mark=self._running.close)
+
+    def _run_callback(self, fn: Callable[[], None]) -> bool:
+        ctx = self._life.enter()
+        try:
+            ctx.__enter__()
+        except RuntimeError:
+            return False
+        try:
+            fn()
+        finally:
+            ctx.__exit__(None, None, None)
+        return True
 
     def _tick_loop(self) -> None:
         while not self._stop.wait(self._tick_interval):
             try:
-                self._on_tick()
+                if not self._run_callback(self._on_tick):
+                    return
             except Exception:
                 logger.warning("Meeting audio tick failed", exc_info=True)
 
     def _make_http_handler(self) -> type[http.server.BaseHTTPRequestHandler]:
         secret = self._secret
         on_webhook = self._on_webhook
+        run_callback = self._run_callback
         zoom_oauth = self._zoom_oauth
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -201,10 +222,13 @@ class MeetingReceiverServer:
                     self._send(400, b'{"error":"invalid_payload"}', "application/json")
                     return
                 try:
-                    on_webhook(payload)
+                    accepted = run_callback(partial(on_webhook, payload))
                 except Exception:
                     logger.warning("Meeting webhook handler failed", exc_info=True)
                     self._send(500, b'{"error":"handler_failed"}', "application/json")
+                    return
+                if not accepted:
+                    self._send(503, b'{"error":"shutting_down"}', "application/json")
                     return
                 self._send(200, b'{"ok":true}', "application/json")
 
@@ -239,7 +263,10 @@ class MeetingReceiverServer:
                 except ConnectionClosed:
                     return
                 try:
-                    self._on_audio_frame(json.loads(frame))
+                    if not self._run_callback(
+                        partial(self._on_audio_frame, json.loads(frame))
+                    ):
+                        return
                 except Exception:
                     logger.warning("Meeting audio frame handler failed", exc_info=True)
 

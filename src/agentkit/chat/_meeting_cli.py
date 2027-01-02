@@ -415,6 +415,7 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
         adapter.bind(t3_stack.router, validate_session=runtime.validate_session)
         if cfg.autotitle is not None:
             start_autotitle(stack, t3_stack.core, cfg.autotitle)
+        stack.callback(adapter.flush_all)
         stack.enter_context(
             MeetingReceiverServer(
                 secret_token=secret,
@@ -428,8 +429,5 @@ def cli_entrypoint(argv: Sequence[str] | None = None) -> int:
                 zoom_oauth=zoom_oauth,
             )
         )
-        try:
-            stop.wait()
-        finally:
-            adapter.flush_all()
+        stop.wait()
     return 0

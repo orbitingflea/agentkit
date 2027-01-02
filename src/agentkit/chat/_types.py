@@ -19,6 +19,10 @@ class SessionInvalidError(RuntimeError):
     """Raised by Runtime.turn when a session_id cannot be resumed."""
 
 
+class AttachmentRejected(ValueError):
+    """Raised by Runtime.check_files when an attachment violates runtime limits."""
+
+
 class PostConflict(RuntimeError):
     """Raised by `Core.post` when newer messages arrived after `expected_last_msg_id`.
 
