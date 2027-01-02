@@ -54,11 +54,14 @@ fn call(kind: &str, row: &Value, record: &Value) -> Option<Event> {
 }
 
 /// A call below another turn is of a different agent, but the user hears the speech of every agent.
-fn is_finished_here(row: &Value, record: &Value) -> bool {
+fn is_finished_here(kind: &str, row: &Value, record: &Value) -> bool {
     let is_absent = |value: Option<&Value>| matches!(value, None | Some(Value::Null));
     let status = row.get("status");
-    let name = record.get("toolName").and_then(Value::as_text);
-    (is_absent(record.get("parentItemId")) || name.is_some_and(is_dialogue_tool))
+    let is_dialogue = filled(record.get("toolName")).is_some_and(|raw| {
+        let args = given(kind, record).flatten();
+        is_dialogue_tool(&unwrap(&raw, args).name)
+    });
+    (is_absent(record.get("parentItemId")) || is_dialogue)
         && (is_absent(status) || status.and_then(Value::as_text) == Some("completed"))
 }
 
@@ -108,7 +111,7 @@ pub fn decode(
         let kind = row.get("type")?.as_text()?;
         let items = if let Some(role) = role(kind) {
             messages.turn(role, row, &record)?
-        } else if !is_for_messages || !is_call(kind) || is_finished_here(row, &record) {
+        } else if !is_for_messages || !is_call(kind) || is_finished_here(kind, row, &record) {
             vec![event(row, &record, is_for_messages)?]
         } else {
             Vec::new()
@@ -184,9 +187,9 @@ mod tests {
             ])
         };
         let tables = object(vec![
-            ("messages", Value::List(Vec::new())),
+            ("orchestration_v2_projection_messages", Value::List(Vec::new())),
             (
-                "turn_items",
+                "orchestration_v2_projection_turn_items",
                 Value::List(vec![
                     row("t1", speech_payload),
                     row("t2", send_payload),

@@ -53,13 +53,39 @@ fn excerpt(selected: &str) -> String {
     }
 }
 
+fn is_unspaced_script(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0e00}'..='\u{0eff}'
+            | '\u{1000}'..='\u{109f}'
+            | '\u{1780}'..='\u{17ff}'
+            | '\u{2e80}'..='\u{a4cf}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{fe30}'..='\u{fe4f}'
+            | '\u{ff65}'..='\u{ff9f}'
+            | '\u{1b000}'..='\u{1b16f}'
+            | '\u{20000}'..='\u{3ffff}'
+    )
+}
+
+fn is_combining_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036f}'
+            | '\u{1ab0}'..='\u{1aff}'
+            | '\u{1dc0}'..='\u{1dff}'
+            | '\u{fe20}'..='\u{fe2f}'
+    )
+}
+
 /// Finds a place that T3 counts in UTF-16 units. A place inside a word moves to the start of the word.
 fn place(said: &str, units: i64) -> usize {
     let mut seen = 0;
     let mut word = None;
     for (at, c) in said.char_indices() {
-        // Chinese, Japanese, Korean and Thai have no spaces between words.
-        let is_letter = (c.is_alphanumeric() && c < '\u{e00}') || matches!(c, '\'' | '’');
+        let is_letter = (c.is_alphanumeric() && !is_unspaced_script(c))
+            || is_combining_mark(c)
+            || matches!(c, '\'' | '’');
         word = if is_letter { word.or(Some(at)) } else { None };
         if seen >= units {
             return word.unwrap_or(at);
@@ -88,7 +114,7 @@ fn mark(said: &str, offsets: &[Value], selections: &[Value]) -> String {
         if !out.is_empty() && !out.ends_with(is_space) {
             out.push(' ');
         }
-        out.push_str(&format!("[selected: \"{}\"]", excerpt(selected)));
+        out.push_str(&format!("[selected: {}]", json::write(&json::text(&excerpt(selected)))));
         if at < said.len() && !said[at..].starts_with(is_space) {
             out.push(' ');
         }

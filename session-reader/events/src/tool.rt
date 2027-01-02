@@ -2,7 +2,50 @@ use crate::text::{is_blank, strip};
 use json::Value;
 
 fn is_t3_server(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "t3-code" | "t3_code")
+    matches!(
+        name.to_lowercase().as_str(),
+        "t3-code" | "t3_code" | "t3code" | "t3-code-direct" | "t3_code_direct"
+    )
+}
+
+fn strip_ascii_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &text[prefix.len()..])
+}
+
+fn t3_tool_name(name: &str) -> Option<&str> {
+    let trimmed = strip(name);
+    if let Some(rest) = strip_ascii_prefix(trimmed, "mcp__") {
+        let (server, tool) = rest.split_once("__")?;
+        return (is_t3_server(server) && !tool.is_empty()).then_some(tool);
+    }
+    for prefix in [
+        "mcp_t3-code-direct_",
+        "mcp_t3_code_direct_",
+        "mcp_t3-code_",
+        "mcp_t3_code_",
+        "mcp_t3code_",
+        "mcp-t3-code-direct-",
+        "mcp-t3_code_direct-",
+        "mcp-t3-code-",
+        "mcp-t3_code-",
+        "mcp-t3code-",
+    ] {
+        if let Some(tool) = strip_ascii_prefix(trimmed, prefix) {
+            return (!tool.is_empty()).then_some(tool);
+        }
+    }
+    for sep in ['/', ':', '.'] {
+        if let Some((server, tool)) = trimmed.split_once(sep) {
+            return (is_t3_server(server) && !tool.is_empty()).then_some(tool);
+        }
+    }
+    if strip_ascii_prefix(trimmed, "mcp_").is_some()
+        || strip_ascii_prefix(trimmed, "mcp-").is_some()
+    {
+        return None;
+    }
+    Some(trimmed)
 }
 
 fn agy_argument(value: &Value) -> Value {
@@ -41,12 +84,12 @@ pub fn arguments(raw: Option<&Value>) -> Option<Value> {
 
 /// Whether the call speaks to the user in a T3 voice call.
 pub fn is_speech(name: &str) -> bool {
-    name.ends_with("voice_speak") || name.ends_with("voice_release_draft")
+    matches!(t3_tool_name(name), Some("voice_speak" | "voice_release_draft"))
 }
 
 /// Whether the call posts text directly to the user in a T3 logical session.
 pub fn is_user_message_tool(name: &str) -> bool {
-    name.ends_with("send_to_user") || name.ends_with("message_user")
+    matches!(t3_tool_name(name), Some("send_to_user" | "message_user"))
 }
 
 /// Whether the call delivers assistant dialogue directly to the user.
@@ -109,12 +152,7 @@ fn mcp_call(args: &Value) -> Option<Call> {
 }
 
 fn is_t3_proxy(name: &str) -> bool {
-    if let Some(rest) = name.strip_prefix("mcp__") {
-        let parts: Vec<&str> = rest.split("__").collect();
-        return parts.len() == 2 && is_t3_server(parts[0]) && parts[1] == "tool_call";
-    }
-    let lower = name.to_lowercase();
-    name == "tool_call" || lower == "mcp_t3-code_tool_call" || lower == "mcp_t3_code_tool_call"
+    t3_tool_name(name) == Some("tool_call")
 }
 
 /// Finds the tool that a call is for, through the proxies of Antigravity and T3.

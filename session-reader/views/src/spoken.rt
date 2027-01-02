@@ -20,6 +20,40 @@ fn find_field(output: &Value, field: &str) -> Option<Value> {
     }
 }
 
+fn find_in_output(output: &str, field: &str) -> Option<Value> {
+    if let Some(value) = json::parse(output) {
+        return find_field(&value, field);
+    }
+    let bytes = output.as_bytes();
+    let mut line_start = 0;
+    while line_start < bytes.len() {
+        let mut at = line_start;
+        while matches!(bytes.get(at), Some(b' ' | b'\t' | b'\r')) {
+            at += 1;
+        }
+        if matches!(bytes.get(at), Some(b'{' | b'[' | b'"')) {
+            if let Some((value, end)) = json::parse_at(output, at) {
+                let mut rest = end;
+                while matches!(bytes.get(rest), Some(b' ' | b'\t' | b'\r')) {
+                    rest += 1;
+                }
+                if rest == bytes.len() || bytes[rest] == b'\n' {
+                    if let Some(found) = find_field(&value, field) {
+                        return Some(found);
+                    }
+                    line_start = if rest < bytes.len() { rest + 1 } else { rest };
+                    continue;
+                }
+            }
+        }
+        match bytes[line_start..].iter().position(|&b| b == b'\n') {
+            Some(offset) => line_start += offset + 1,
+            None => break,
+        }
+    }
+    None
+}
+
 /// Gives the part of a spoken reply that the user heard.
 pub fn heard(call: &Event, answer: &Event) -> Option<String> {
     if !is_speech(call.tool_name.as_deref()?)
@@ -28,12 +62,15 @@ pub fn heard(call: &Event, answer: &Event) -> Option<String> {
     {
         return None;
     }
-    let spoken = find_field(&json::parse(answer.output.as_deref()?)?, "spokenMessage")?;
-    let is_speaking = spoken.get("status").and_then(Value::as_text) == Some("speaking");
-    if is_speaking || spoken.get("heardCount")?.as_integer()? == 0 {
+    let spoken = find_in_output(answer.output.as_deref()?, "spokenMessage")?;
+    let is_done = matches!(
+        spoken.get("status").and_then(Value::as_text),
+        Some("completed" | "interrupted")
+    );
+    if !is_done || spoken.get("heardCount")?.as_integer()? <= 0 {
         return None;
     }
-    let end = spoken.get("cutoffCharIndex")?.as_integer()? as usize;
+    let end = usize::try_from(spoken.get("cutoffCharIndex")?.as_integer()?).ok()?;
     let mut units = 0usize;
     let mut text = String::new();
     for c in spoken.get("text")?.as_text()?.chars() {
@@ -43,7 +80,7 @@ pub fn heard(call: &Event, answer: &Event) -> Option<String> {
         }
         text.push(c);
     }
-    Some(text)
+    if is_blank(&text) { None } else { Some(text) }
 }
 
 /// Gives the text a `send_to_user` or `message_user` call showed the user.
@@ -54,7 +91,7 @@ pub fn sent_to_user(call: &Event, answer: &Event) -> Option<String> {
     {
         return None;
     }
-    let raw = find_field(&json::parse(answer.output.as_deref()?)?, "sentMessage")?;
+    let raw = find_in_output(answer.output.as_deref()?, "sentMessage")?;
     let text = raw.as_text()?;
     if is_blank(text) { None } else { Some(text.to_string()) }
 }
