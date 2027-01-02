@@ -4,28 +4,19 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from agentkit._markdown import render
 from agentkit.agent import SessionTarget
 from agentkit.memory import (
     CatalogEntry,
+    Pool,
     ReadFreshness,
     StoreLayout,
     ValidationError,
 )
-from agentkit.memory._delivery_state import (
-    log_delivery,
-    pending_posts,
-    settle_replayed_posts,
-)
 from agentkit.memory._ids import item_sort_key, pool_for_item_id
 from agentkit.memory._journal import read_locked_pools
-from agentkit.memory._replay import ReplayPlan, fits_hook_reply, plan_replay
-from agentkit.memory._routing import RoutingSnapshot, resolve_pool_redirect
-from agentkit.memory._selector_snapshot import (
-    _load_snapshot_unlocked,
-    _resolve_target_ids,
-)
 from agentkit.memory._session_state import (
     SessionDelivery,
     _load_entry,
@@ -39,6 +30,10 @@ from agentkit.memory._store import (
     resolve_target_pools,
     validate_pool_roots,
 )
+
+if TYPE_CHECKING:
+    from agentkit.memory._replay import ReplayPlan
+    from agentkit.memory._routing import RoutingSnapshot
 
 
 def check_read_freshness(
@@ -75,14 +70,21 @@ def check_read_freshness(
         redirected_read: list[tuple[str, tuple[str, ...]]] = []
         deleted_read: list[str] = []
 
+        items_dirs: dict[Pool, Path] = {}
         for item_id in sorted(state.read, key=item_sort_key):
             pool = pool_for_item_id(item_id)
             root = layout.pool_root(pool)
             # The cards of a missing pool are not deleted; check them when it is back.
             if root is None or pool not in pools:
                 continue
-            path = pool_items_dir(root, pool) / f"{item_id}.md"
+            items_dir = items_dirs.get(pool)
+            if items_dir is None:
+                items_dir = pool_items_dir(root, pool)
+                items_dirs[pool] = items_dir
+            path = items_dir / f"{item_id}.md"
             if not (path.exists() or path.is_symlink()):
+                from agentkit.memory._routing import resolve_pool_redirect
+
                 try:
                     _, targets = resolve_pool_redirect(root, pool, item_id)
                 except ValidationError as exc:
@@ -107,17 +109,24 @@ def check_read_freshness(
             warnings=tuple(warnings),
             redirected_read=tuple(redirected_read),
         )
-        while not fits_hook_reply(
-            format_read_freshness(freshness, host_config=host_config)
-        ):
-            freshness = replace(
-                freshness,
-                updated_read=freshness.updated_read[: len(freshness.updated_read) // 2],
-                deleted_read=freshness.deleted_read[: len(freshness.deleted_read) // 2],
-                redirected_read=freshness.redirected_read[
-                    : len(freshness.redirected_read) // 2
-                ],
-            )
+        if freshness.has_changes:
+            from agentkit.memory._replay import fits_hook_reply
+
+            while not fits_hook_reply(
+                format_read_freshness(freshness, host_config=host_config)
+            ):
+                freshness = replace(
+                    freshness,
+                    updated_read=freshness.updated_read[
+                        : len(freshness.updated_read) // 2
+                    ],
+                    deleted_read=freshness.deleted_read[
+                        : len(freshness.deleted_read) // 2
+                    ],
+                    redirected_read=freshness.redirected_read[
+                        : len(freshness.redirected_read) // 2
+                    ],
+                )
 
         # An empty hash stops a second notice but keeps the card in the next replay.
         for entry in freshness.updated_read:
@@ -178,6 +187,17 @@ def replay_session(
     `ValidationError` without mutating session state if a configured pool referenced by
     the session is unavailable.
     """
+    from agentkit.memory._delivery_state import (
+        log_delivery,
+        pending_posts,
+        settle_replayed_posts,
+    )
+    from agentkit.memory._replay import ReplayPlan, plan_replay
+    from agentkit.memory._selector_snapshot import (
+        _load_snapshot_unlocked,
+        _resolve_target_ids,
+    )
+
     _validate_session_id(session)
     layout = StoreLayout(synced=synced, local=local)
     target_pools = resolve_target_pools(layout)

@@ -244,9 +244,20 @@ def test_memory_hook_prompt_submit_and_noop_skip_heavy_imports(
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
-    host, state, _ = _make_host_and_item(tmp_path)
+    host, state, item_id = _make_host_and_item(tmp_path)
     transcript = tmp_path / "session.jsonl"
     transcript.write_text('{"type":"user","message":"hello"}\n', encoding="utf-8")
+
+    from agentkit.memory._session_state import _locked_session
+    from agentkit.memory._store import load_item, pool_items_dir
+
+    item = load_item(
+        pool_items_dir(tmp_path / "synced", Pool.SYNCED) / f"{item_id}.md",
+        pool=Pool.SYNCED,
+    )
+    with _locked_session(state, "sid-prompt-read") as st:
+        st.read[item_id] = {"sha256": item.revision.sha256, "read_seq": 1}
+        st.read_seq = 1
 
     noop_ev = json.dumps({"event": "PreToolUse", "session_id": "sid-noop"})
     prompt_ev = json.dumps(
@@ -258,7 +269,15 @@ def test_memory_hook_prompt_submit_and_noop_skip_heavy_imports(
             "prompt": "hello",
         }
     )
-
+    prompt_read_ev = json.dumps(
+        {
+            "event": "PromptSubmit",
+            "session_id": "sid-prompt-read",
+            "launch": "interactive-cli",
+            "transcript_path": str(transcript),
+            "prompt": "hello",
+        }
+    )
     prompt_t3_ev = json.dumps(
         {
             "event": "PromptSubmit",
@@ -269,20 +288,34 @@ def test_memory_hook_prompt_submit_and_noop_skip_heavy_imports(
         }
     )
 
+    prompt_forbidden = (
+        "agentkit.agent._sub_scope",
+        "agentkit.memory._conflicts",
+        "agentkit.memory._delivery",
+        "agentkit.memory._delivery_state",
+        "agentkit.memory._replay",
+        "agentkit.memory._routing",
+        "agentkit.memory._selector_format",
+        "agentkit.memory._selector_snapshot",
+        "hmac",
+        "secrets",
+    )
+
     for label, payload, extra_forbidden in (
         (
             "noop",
             noop_ev,
             (
                 "agentkit.agent._sub_restore",
-                "agentkit.agent._sub_scope",
+                *prompt_forbidden,
                 "agentkit.memory._bookmarks",
                 "agentkit.memory._session_lifecycle",
                 "agentkit.memory._store",
             ),
         ),
-        ("prompt", prompt_ev, ("agentkit.agent._sub_scope",)),
-        ("prompt_t3", prompt_t3_ev, ("agentkit.agent._sub_scope",)),
+        ("prompt", prompt_ev, prompt_forbidden),
+        ("prompt_read", prompt_read_ev, prompt_forbidden),
+        ("prompt_t3", prompt_t3_ev, prompt_forbidden),
     ):
         probe = f"""
 import io, json, sys
@@ -300,6 +333,78 @@ print(json.dumps(sorted(sys.modules)))
         assert not unexpected, f"{label}: {unexpected}"
 
     assert list((state / "bookmarks").glob("*.json")), "expected PromptSubmit bookmark"
+
+
+def test_pool_items_dir_hoisted_per_active_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentkit.memory._selector_snapshot as snap_mod
+    import agentkit.memory._session_lifecycle as lc_mod
+    from agentkit.memory import StoreLayout
+    from agentkit.memory._session_state import _locked_session
+    from agentkit.memory._store import load_item, pool_items_dir
+
+    synced = tmp_path / "synced"
+    local = tmp_path / "local"
+    state = tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    init_v3_pool(local, Pool.LOCAL)
+
+    synced_ids: list[str] = []
+    for i in range(4):
+        iid, _ = append_item(
+            synced,
+            Pool.SYNCED,
+            host_tag="aa",
+            keywords=f"k{i}",
+            summary=f"Synced item {i}",
+            sources=("repo:README.md#L1-L1#sha:000000000000",),
+            body=f"Body {i}",
+            state_dir=state,
+            auto_commit=False,
+        )
+        synced_ids.append(iid)
+
+    idir = pool_items_dir(synced, Pool.SYNCED)
+    with _locked_session(state, "sid-hoist") as st:
+        for idx, iid in enumerate(synced_ids, start=1):
+            it = load_item(idir / f"{iid}.md", pool=Pool.SYNCED)
+            st.read[iid] = {"sha256": it.revision.sha256, "read_seq": idx}
+        st.read_seq = len(synced_ids)
+
+    lc_calls: list[Pool] = []
+
+    def _lc_spy(root: Path, pool: Pool) -> Path:
+        lc_calls.append(pool)
+        return pool_items_dir(root, pool)
+
+    monkeypatch.setattr(lc_mod, "pool_items_dir", _lc_spy)
+
+    empty_freshness = lc_mod.check_read_freshness(
+        synced, local, session="sid-empty", state_dir=state
+    )
+    assert not empty_freshness.has_changes
+    assert lc_calls == []
+
+    freshness = lc_mod.check_read_freshness(
+        synced, local, session="sid-hoist", state_dir=state
+    )
+    assert not freshness.has_changes
+    assert lc_calls == [Pool.SYNCED]
+
+    snap_calls: list[Pool] = []
+
+    def _snap_spy(root: Path, pool: Pool) -> Path:
+        snap_calls.append(pool)
+        return pool_items_dir(root, pool)
+
+    monkeypatch.setattr(snap_mod, "pool_items_dir", _snap_spy)
+
+    snap = snap_mod.load_selector_snapshot(
+        StoreLayout(synced=synced, local=local), state_dir=state
+    )
+    assert set(snap.items) == set(synced_ids)
+    assert snap_calls == [Pool.SYNCED]
 
 
 def test_memory_list_skips_heavy_imports(tmp_path: Path) -> None:
