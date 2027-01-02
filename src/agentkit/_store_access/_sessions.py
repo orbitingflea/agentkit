@@ -105,14 +105,8 @@ def upload_session(target: SessionTarget, *, include_runners: bool = False) -> N
     """Make the current transcript of one session available in the store."""
     client = StoreClient.from_config()
     if isinstance(target, T3SessionTarget):
-        payload = export_t3_trace(target)
-        if include_runners:
-            _upload_logical_session(client, target, payload)
-            return
-        client.upsert_bytes_by_aliases(
-            [f"{_T3_TRACE}:{target.thread_id}"],
-            payload,
-            content_type=T3_TRANSCRIPT_CONTENT_TYPE,
+        _upload_t3_session(
+            client, target, export_t3_trace(target), include_runners=include_runners
         )
         return
     for _, session_id, path in iter_native_transcripts([Path(target.path)]):
@@ -128,47 +122,69 @@ def upload_session(target: SessionTarget, *, include_runners: bool = False) -> N
     raise StoreValidationError(f"not a native session transcript: {target.path}")
 
 
-def _upload_logical_session(
-    client: StoreClient, target: T3SessionTarget, main_payload: bytes
+def _upload_t3_session(
+    client: StoreClient,
+    target: T3SessionTarget,
+    main_payload: bytes,
+    *,
+    include_runners: bool,
 ) -> None:
     from agentkit.agent._transcripts import default_transcript_roots
     from agentkit.agent._view_logical_sources import read_sqlite_logical_session
 
     info = read_sqlite_logical_session(target.thread_id, base_dir=target.base_dir)
-    if info is not None and (len(info.runners) > 1 or info.native_sessions):
-        runners_out = [
-            {
-                "runnerId": r.runner_id,
-                "name": r.name,
-                "role": r.role,
-                "physicalThreadId": r.physical_thread_id,
-                "status": r.status,
-                "receivesUserMessages": r.receives_user_messages,
-                "canManageRunners": r.can_manage_runners,
-                "nativeSessions": [
-                    {"provider": n.provider, "sessionId": n.session_id}
-                    for n in r.native_sessions
-                ],
-                **({"task": r.task} if r.task is not None else {}),
-            }
-            for r in info.runners
-        ]
-        main_payload = _enrich_t3_trace(
-            main_payload,
-            {
-                "runners": runners_out,
-                "nativeSessions": [
-                    {"provider": n.provider, "sessionId": n.session_id}
-                    for n in info.native_sessions
-                ],
-            },
-        )
+    if info is not None:
+        if info.thread_id == target.thread_id and (
+            len(info.runners) > 1 or info.native_sessions
+        ):
+            runners_out = [
+                {
+                    "runnerId": r.runner_id,
+                    "name": r.name,
+                    "role": r.role,
+                    "physicalThreadId": r.physical_thread_id,
+                    "status": r.status,
+                    "receivesUserMessages": r.receives_user_messages,
+                    "canManageRunners": r.can_manage_runners,
+                    "nativeSessions": [
+                        {"provider": n.provider, "sessionId": n.session_id}
+                        for n in r.native_sessions
+                    ],
+                    **({"task": r.task} if r.task is not None else {}),
+                }
+                for r in info.runners
+            ]
+            main_payload = _enrich_t3_trace(
+                main_payload,
+                {
+                    "runners": runners_out,
+                    "nativeSessions": [
+                        {"provider": n.provider, "sessionId": n.session_id}
+                        for n in info.native_sessions
+                    ],
+                },
+            )
+        else:
+            own = next(
+                (r for r in info.runners if r.physical_thread_id == target.thread_id),
+                None,
+            )
+            if own is not None and own.native_sessions:
+                main_payload = _enrich_t3_trace(
+                    main_payload,
+                    {
+                        "nativeSessions": [
+                            {"provider": n.provider, "sessionId": n.session_id}
+                            for n in own.native_sessions
+                        ]
+                    },
+                )
     client.upsert_bytes_by_aliases(
         [f"{_T3_TRACE}:{target.thread_id}"],
         main_payload,
         content_type=T3_TRANSCRIPT_CONTENT_TYPE,
     )
-    if info is None:
+    if not include_runners or info is None:
         return
     wanted_native: set[tuple[str, str]] = set()
     for runner in info.runners:

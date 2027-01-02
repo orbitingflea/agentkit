@@ -347,6 +347,18 @@ def test_upload_session_with_include_runners_backs_up_logical_and_physical(
     assert [r.name for r in discovered.runners] == ["main", "worker-a"]
     assert any(ref.session_id == NAT_WORKER for ref in discovered.native_sessions)
 
+    serve_t3(monkeypatch, serve)
+    upload_session(T3SessionTarget(LOGICAL, base_dir=str(base)))
+    serve_t3(
+        monkeypatch,
+        lambda *a, **kw: ProcOutcome(1, b"", b"offline", False, False),
+    )
+    after_standard_upload = list_session_runners(LOGICAL)
+    assert after_standard_upload.source == "store"
+    assert [r.name for r in after_standard_upload.runners] == ["main", "worker-a"]
+    worker_after = read_session_view(thread_id=LOGICAL, runner="worker-a")
+    assert [e.text for e in worker_after.events] == [f"body:{WORKER_PHYS}"]
+
 
 def test_store_discovery_handles_plain_trace_rejects_unowned_and_enriches_workers(
     put: Put, monkeypatch: pytest.MonkeyPatch

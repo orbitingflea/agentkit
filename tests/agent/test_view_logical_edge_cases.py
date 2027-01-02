@@ -365,3 +365,135 @@ def test_archive_runner_discovery_rejects_unowned_rows_and_bad_aliases(
     t3_write(tmp_path, bad)
     with pytest.raises(SessionViewError):
         agentkit.agent.list_session_runners(LOGICAL)
+
+
+def test_runner_merge_native_isolates_selected_runner_from_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(ARCHIVE_DIR_ENV, str(tmp_path / "archive"))
+    monkeypatch.setenv(ARCHIVE_INDEX_ENV, str(tmp_path / "index.tsv"))
+    p_main = tmp_path / "archive" / "claude" / f"{NAT_1}.jsonl"
+    p_worker = tmp_path / "archive" / "codex" / f"{NAT_2}.jsonl"
+    _write_claude_jsonl(
+        p_main,
+        [
+            (
+                "MAIN PRIVATE",
+                "MAIN REPLY",
+                "2026-01-01T00:00:01Z",
+                "2026-01-01T00:00:02Z",
+            )
+        ],
+    )
+    _write_codex_jsonl(
+        p_worker,
+        [
+            (
+                "WORKER ONLY",
+                "WORKER REPLY",
+                "2026-01-01T00:00:03Z",
+                "2026-01-01T00:00:04Z",
+            )
+        ],
+    )
+    (tmp_path / "index.tsv").write_text(
+        "\n".join(
+            [
+                f"store:claude\tclaude\t{NAT_1}\towner\tverified\t{NAT_1}.jsonl",
+                f"store:codex\tcodex\t{NAT_2}\towner\tverified\t{NAT_2}.jsonl",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    base = tmp_path / "t3base"
+    db_path = base / "userdata" / "statev2.sqlite"
+    db_path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.executescript(
+            f"""
+            CREATE TABLE {T3_PREFIX}threads (thread_id TEXT PRIMARY KEY, payload_json TEXT);
+            CREATE TABLE {T3_PREFIX}provider_threads (
+                provider_thread_id TEXT PRIMARY KEY,
+                thread_id TEXT,
+                provider TEXT,
+                driver TEXT,
+                payload_json TEXT
+            );
+            CREATE TABLE fork_logical_session_runners (
+                thread_id TEXT,
+                runner_id TEXT,
+                role TEXT,
+                physical_thread_id TEXT,
+                status TEXT,
+                name TEXT
+            );
+            """
+        )
+        db.execute(f"INSERT INTO {T3_PREFIX}threads VALUES (?, '{{}}')", (LOGICAL,))
+        db.executemany(
+            "INSERT INTO fork_logical_session_runners VALUES (?, ?, ?, ?, 'active', ?)",
+            [
+                (LOGICAL, "primary", "primary", LOGICAL, "main"),
+                (LOGICAL, "wrk-fe", "worker", WORKER_PHYS, "frontend"),
+            ],
+        )
+        db.executemany(
+            f"INSERT INTO {T3_PREFIX}provider_threads VALUES (?, ?, ?, ?, ?)",
+            [
+                (
+                    "pt-m",
+                    LOGICAL,
+                    "claude",
+                    "claudeAgent",
+                    json.dumps(
+                        {
+                            "nativeThreadRef": {
+                                "driver": "claudeAgent",
+                                "nativeId": NAT_1,
+                                "strength": "strong",
+                            }
+                        }
+                    ),
+                ),
+                (
+                    "pt-w",
+                    WORKER_PHYS,
+                    "codex",
+                    "codex",
+                    json.dumps(
+                        {
+                            "nativeThreadRef": {
+                                "driver": "codex",
+                                "nativeId": NAT_2,
+                                "strength": "strong",
+                            }
+                        }
+                    ),
+                ),
+            ],
+        )
+
+    serve_t3(
+        monkeypatch,
+        lambda *a, **kw: ProcOutcome(1, b"", b"offline", False, False),
+    )
+    fe_view = read_session_view(
+        thread_id=LOGICAL,
+        base_dir=base,
+        runner="frontend",
+        merge_native=True,
+        view="messages",
+    )
+    assert [e.text for e in fe_view.events] == ["WORKER ONLY", "WORKER REPLY"]
+    assert fe_view.thread is not None
+    assert fe_view.thread["runner_name"] == "frontend"
+
+    direct_phys = read_session_view(
+        thread_id=WORKER_PHYS,
+        base_dir=base,
+        merge_native=True,
+        view="messages",
+    )
+    assert [e.text for e in direct_phys.events] == ["WORKER ONLY", "WORKER REPLY"]

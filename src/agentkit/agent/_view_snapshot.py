@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 from agentkit.agent._errors import SessionViewError
 from agentkit.agent._session_reader import decode_events, read_answer
-from agentkit.agent._view_archive_config import ArchiveMatch
+from agentkit.agent._transcripts import find_main_session
+from agentkit.agent._view_archive_config import ArchiveMatch, view_provider_name
 from agentkit.agent._view_chat import READER_TEMPLATES
 from agentkit.agent._view_decode import read_file_view
 from agentkit.agent._view_types import (
@@ -106,6 +108,94 @@ def read_match_session_view(
     if session_view.provider is None and match.provider is not None:
         return replace(session_view, provider=match.provider)
     return session_view
+
+
+class ArchiveKeys(NamedTuple):
+    mode: Literal["direct", "mapped", "primary"]
+    sessions: tuple[tuple[str | None, str], ...] = ()
+
+
+def read_stored_thread(
+    thread_id: str,
+    *,
+    keys: ArchiveKeys | None,
+    view: SessionViewKind,
+    limit: int | None,
+    merge_native: bool = False,
+) -> SessionView | None:
+    """Read a missing T3 thread from the artifact store, supporting 1:N native merging."""
+    from agentkit._store_access import _sessions as store
+    from agentkit.agent._view_logical_sources import merge_native_views
+
+    if not store.is_store_configured():
+        return None
+    aliases = store.list_t3_aliases(thread_id)
+    provider: str | None = None
+    if keys is None:
+        aliases = [*store.list_native_aliases(thread_id), *aliases]
+    elif len(keys.sessions) == 1:
+        ((mapped_provider, uid),) = keys.sessions
+        aliases += store.list_native_aliases(uid, mapped_provider)
+        provider = view_provider_name(mapped_provider)
+    found = store.read_stored_session(
+        aliases,
+        view=view,
+        limit=limit,
+        thread_id=thread_id,
+        provider=provider,
+    )
+    if found is not None:
+        return found
+    if keys is not None and keys.mode == "mapped":
+        if len(keys.sessions) > 1:
+            valid_sessions = [(p, u) for p, u in keys.sessions if p is not None]
+            located, missing, unresolved = store.read_stored_native_sessions(
+                valid_sessions,
+                view=view,
+                limit=None if merge_native else limit,
+            )
+            if merge_native and located and not missing and not unresolved:
+                return merge_native_views(
+                    thread_id,
+                    [(p, u, v) for p, u, v in located],
+                    view=view,
+                    limit=limit,
+                )
+            detail: dict[str, Any] = {"thread_id": thread_id}
+            if located:
+                detail["located"] = [(p, u) for p, u, _ in located]
+            if missing:
+                detail["missing"] = missing
+            if unresolved:
+                detail["unresolved"] = unresolved
+            raise SessionViewError(detail)
+        raise SessionViewError({"thread_id": thread_id, "not in store": keys.sessions})
+    return None
+
+
+def read_stored_file(
+    path: Path,
+    *,
+    view: SessionViewKind,
+    start_line: int,
+    end_line: int | None,
+    limit: int | None,
+) -> SessionView | None:
+    """Read a missing local native transcript file from the artifact store."""
+    from agentkit._store_access import _sessions as store
+
+    session = find_main_session(Path(os.path.abspath(path)))
+    if session is None or not store.is_store_configured():
+        return None
+    provider, session_id = session
+    return store.read_stored_session(
+        store.list_native_aliases(session_id, provider),
+        view=view,
+        limit=limit,
+        start_line=start_line,
+        end_line=end_line,
+        provider=view_provider_name(provider),
+    )
 
 
 def decode_jsonl_session_view(

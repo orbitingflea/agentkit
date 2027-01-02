@@ -7,7 +7,7 @@ import os
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal
 
 from agentkit.agent._errors import (
     ConfigError,
@@ -22,7 +22,6 @@ from agentkit.agent._session_stream_types import (
 from agentkit.agent._session_stream_types import (
     _resolve_t3_base_dir,
 )
-from agentkit.agent._transcripts import find_main_session
 from agentkit.agent._view_archive import (
     resolve_archived_for_path,
     resolve_archived_for_session_id,
@@ -32,7 +31,6 @@ from agentkit.agent._view_archive_config import (
     ArchiveMatch,
     resolve_archive_config,
     validate_archive_inputs,
-    view_provider_name,
 )
 from agentkit.agent._view_archive_index import read_index
 from agentkit.agent._view_archive_t3 import read_t3_archive
@@ -50,7 +48,15 @@ from agentkit.agent._view_logical_sources import (
     read_native_session_view,
     read_sqlite_logical_session,
 )
-from agentkit.agent._view_snapshot import make_t3_view, read_match_session_view
+from agentkit.agent._view_snapshot import (
+    ArchiveKeys as _ArchiveKeys,
+)
+from agentkit.agent._view_snapshot import (
+    make_t3_view,
+    read_match_session_view,
+    read_stored_file,
+    read_stored_thread,
+)
 from agentkit.agent._view_types import (
     SessionView,
     SessionViewKind,
@@ -60,11 +66,6 @@ from agentkit.agent._view_types import (
 )
 
 DEFAULT_T3_TIMEOUT_SECONDS = 60.0
-
-
-class _ArchiveKeys(NamedTuple):
-    mode: Literal["direct", "mapped", "primary"]
-    sessions: tuple[tuple[str | None, str], ...] = ()
 
 
 def _mapped_keys(refs: Any) -> _ArchiveKeys:
@@ -285,86 +286,6 @@ def _read_thread_archive(
     raise SessionViewError({"thread_id": thread_id, "missing": sessions})
 
 
-def _read_stored_thread(
-    thread_id: str,
-    *,
-    keys: _ArchiveKeys | None,
-    view: SessionViewKind,
-    limit: int | None,
-    merge_native: bool = False,
-) -> SessionView | None:
-    from agentkit._store_access import _sessions as store
-
-    if not store.is_store_configured():
-        return None
-    aliases = store.list_t3_aliases(thread_id)
-    provider: str | None = None
-    if keys is None:
-        aliases = [*store.list_native_aliases(thread_id), *aliases]
-    elif len(keys.sessions) == 1:
-        ((mapped_provider, uid),) = keys.sessions
-        aliases += store.list_native_aliases(uid, mapped_provider)
-        provider = view_provider_name(mapped_provider)
-    found = store.read_stored_session(
-        aliases,
-        view=view,
-        limit=limit,
-        thread_id=thread_id,
-        provider=provider,
-    )
-    if found is not None:
-        return found
-    if keys is not None and keys.mode == "mapped":
-        if len(keys.sessions) > 1:
-            valid_sessions = [(p, u) for p, u in keys.sessions if p is not None]
-            located, missing, unresolved = store.read_stored_native_sessions(
-                valid_sessions,
-                view=view,
-                limit=None if merge_native else limit,
-            )
-            if merge_native and located and not missing and not unresolved:
-                return merge_native_views(
-                    thread_id,
-                    [(p, u, v) for p, u, v in located],
-                    view=view,
-                    limit=limit,
-                )
-            detail: dict[str, Any] = {"thread_id": thread_id}
-            if located:
-                detail["located"] = [(p, u) for p, u, _ in located]
-            if missing:
-                detail["missing"] = missing
-            if unresolved:
-                detail["unresolved"] = unresolved
-            raise SessionViewError(detail)
-        raise SessionViewError({"thread_id": thread_id, "not in store": keys.sessions})
-    return None
-
-
-def _read_stored_file(
-    path: Path,
-    *,
-    view: SessionViewKind,
-    start_line: int,
-    end_line: int | None,
-    limit: int | None,
-) -> SessionView | None:
-    from agentkit._store_access import _sessions as store
-
-    session = find_main_session(Path(os.path.abspath(path)))
-    if session is None or not store.is_store_configured():
-        return None
-    provider, session_id = session
-    return store.read_stored_session(
-        store.list_native_aliases(session_id, provider),
-        view=view,
-        limit=limit,
-        start_line=start_line,
-        end_line=end_line,
-        provider=view_provider_name(provider),
-    )
-
-
 def _read_local_session_view(
     path: Path | str,
     *,
@@ -396,7 +317,7 @@ def _read_local_session_view(
             match = resolve_archived_for_path(file_path, cfg)
             stored = None
             if not cfg.enabled:
-                stored = _read_stored_file(
+                stored = read_stored_file(
                     file_path,
                     view=view,
                     start_line=start_line,
@@ -433,6 +354,7 @@ def _read_thread_view(
     archive_dir: Path | str | None,
     archive_index: Path | str | None,
     merge_native: bool,
+    runner_sessions: Any = None,
 ) -> SessionView:
     result: SessionView | _T3UnavailableError
     try:
@@ -452,10 +374,34 @@ def _read_thread_view(
             raise
         result = exc
         keys = None
-    if merge_native and environment_id is None and (keys is None or not keys.sessions):
-        sqlite_info = read_sqlite_logical_session(thread_id, base_dir=base_dir)
-        if sqlite_info is not None and sqlite_info.native_sessions:
-            keys = _mapped_keys(sqlite_info.native_sessions)
+    if environment_id is None:
+        if runner_sessions is not None:
+            if keys is not None and keys.mode == "mapped":
+                allowed = {(r.provider, r.session_id) for r in runner_sessions}
+                keys = _ArchiveKeys(
+                    "mapped", tuple(s for s in keys.sessions if s in allowed)
+                )
+            elif (
+                merge_native and runner_sessions and (keys is None or not keys.sessions)
+            ):
+                keys = _mapped_keys(runner_sessions)
+        elif merge_native and (keys is None or not keys.sessions):
+            sqlite_info = read_sqlite_logical_session(thread_id, base_dir=base_dir)
+            if sqlite_info is not None:
+                refs = (
+                    sqlite_info.native_sessions
+                    if sqlite_info.thread_id == thread_id
+                    else next(
+                        (
+                            r.native_sessions
+                            for r in sqlite_info.runners
+                            if r.physical_thread_id == thread_id
+                        ),
+                        (),
+                    )
+                )
+                if refs:
+                    keys = _mapped_keys(refs)
     try:
         cfg = resolve_archive_config(
             archive_dir=archive_dir, archive_index=archive_index
@@ -470,7 +416,7 @@ def _read_thread_view(
                 merge_native=merge_native,
             )
         else:
-            archived = _read_stored_thread(
+            archived = read_stored_thread(
                 thread_id,
                 keys=keys,
                 view=view,
@@ -534,6 +480,8 @@ def read_session_view(
             )
         _check_clean_str(thread_id, "thread_id")
         resolved_base = _resolve_t3_base_dir(base_dir)
+        chosen = None
+        info = None
         if runner is not None or native_session is not None:
             info = list_session_runners(
                 thread_id,
@@ -562,32 +510,9 @@ def read_session_view(
                     archive_index=archive_index,
                     runner=chosen,
                 )
-            assert chosen is not None
-            runner_view = _read_thread_view(
-                chosen.physical_thread_id,
-                base_dir=resolved_base,
-                environment_id=environment_id,
-                view=resolved_view,
-                limit=limit,
-                all_items=all_items,
-                timeout_seconds=timeout_seconds,
-                archive_dir=archive_dir,
-                archive_index=archive_index,
-                merge_native=merge_native,
-            )
-            return replace(
-                runner_view,
-                thread={
-                    **(runner_view.thread or {}),
-                    "logical_thread_id": info.thread_id,
-                    "runner_id": chosen.runner_id,
-                    "runner_name": chosen.name,
-                    "runner_role": chosen.role,
-                    "physical_thread_id": chosen.physical_thread_id,
-                },
-            )
-        return _read_thread_view(
-            thread_id,
+        target_tid = chosen.physical_thread_id if chosen is not None else thread_id
+        view_result = _read_thread_view(
+            target_tid,
             base_dir=resolved_base,
             environment_id=environment_id,
             view=resolved_view,
@@ -597,6 +522,20 @@ def read_session_view(
             archive_dir=archive_dir,
             archive_index=archive_index,
             merge_native=merge_native,
+            runner_sessions=chosen.native_sessions if chosen is not None else None,
+        )
+        if chosen is None or info is None:
+            return view_result
+        return replace(
+            view_result,
+            thread={
+                **(view_result.thread or {}),
+                "logical_thread_id": info.thread_id,
+                "runner_id": chosen.runner_id,
+                "runner_name": chosen.name,
+                "runner_role": chosen.role,
+                "physical_thread_id": chosen.physical_thread_id,
+            },
         )
 
     assert path is not None
