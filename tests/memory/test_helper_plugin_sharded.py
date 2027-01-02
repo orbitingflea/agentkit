@@ -271,3 +271,132 @@ def test_a_delivered_item_comes_back_after_turns_with_nothing_to_scan(
         # A retry of the same batch does not count as another turn.
         assert requests(_ctx(f"Turn {turn}")) == ()
     assert [r.key for r in requests(_ctx("Later"))] == [scan.key]
+
+
+def test_delivered_channels_do_not_consume_wave1_channel_limit(tmp_path: Path) -> None:
+    cfg, synced, _, state_dir = write_paths_config(tmp_path)
+    s_buf, s_a, s_b, s_c = (synced_id(n) for n in (1, 2, 3, 4))
+    for item_id in (s_buf, s_a, s_b, s_c):
+        _write_item(synced, item_id)
+    _write_channel(synced, "alpha", "Alpha channel", [s_a])
+    _write_channel(synced, "beta", "Beta channel", [s_b])
+    _write_channel(synced, "gamma", "Gamma channel", [s_c])
+
+    def _ctx(prompt: str) -> SelectorCtx:
+        event = {
+            "event": "PromptSubmit",
+            "session_id": "sess-limit",
+            "cwd": str(tmp_path),
+            "prompt": prompt,
+        }
+        return SelectorCtx((event,), None, {"host_config": str(cfg), "max_channels": 1})
+
+    # Turn 1 delivers alpha's only item.
+    ctx1 = _ctx("First")
+    assert [r.key for r in requests(ctx1)] == ["root"]
+    w1 = handle(
+        ctx1,
+        (BatchResult("root", _ok_record(json.dumps({"channels": ["alpha"]}))),),
+    )
+    assert [r.key for r in w1.requests] == ["channel:alpha"]
+    (post1,) = handle_checked(
+        ctx1,
+        (BatchResult("channel:alpha", _ok_record(json.dumps({"picks": [s_a]}))),),
+    )
+    post1.on_delivered()
+
+    # Turn 2 nominates alpha ahead of beta and gamma with max_channels=1; alpha has
+    # nothing left, so beta takes the slot and gamma stays capped out.
+    ctx2 = _ctx("Second")
+    assert [r.key for r in requests(ctx2)] == ["root"]
+    w2 = handle(
+        ctx2,
+        (
+            BatchResult(
+                "root",
+                _ok_record(json.dumps({"channels": ["alpha", "beta", "gamma"]})),
+            ),
+        ),
+    )
+    assert [r.key for r in w2.requests] == ["channel:beta"]
+    (post2,) = handle_checked(
+        ctx2,
+        (BatchResult("channel:beta", _ok_record(json.dumps({"picks": [s_b]}))),),
+    )
+    post2.on_delivered()
+
+    # Turn 3 nominates only delivered channels plus a buffered pick: Wave 1 is skipped
+    # and check runs directly without logging an empty matched_channels entry.
+    ctx3 = _ctx("Third")
+    assert [r.key for r in requests(ctx3)] == ["root"]
+    w3 = handle(
+        ctx3,
+        (
+            BatchResult(
+                "root",
+                _ok_record(
+                    json.dumps({"channels": ["alpha", "beta"], "picks": [s_buf]})
+                ),
+            ),
+        ),
+    )
+    assert [r.key for r in w3.requests] == ["check"]
+    (post3,) = handle(
+        ctx3,
+        (BatchResult("check", _ok_record(json.dumps({s_buf: 8}))),),
+    )
+    post3.on_delivered()
+
+    rows = [
+        json.loads(line)
+        for line in (state_dir / "selector.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip()
+    ]
+    beta_rows = [r for r in rows if r.get("batch_key") == "channel:beta"]
+    assert beta_rows and beta_rows[-1].get("matched_channels") == ["beta"]
+    turn3_root = [r for r in rows if r.get("batch_key") == "root"][-1]
+    assert "matched_channels" not in turn3_root
+
+
+def test_wave0_loads_session_state_with_unsent_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentkit.memory._delivery_state as delivery_state
+    from agentkit.memory._session_state import _SessionState
+
+    cfg, synced, _, _ = write_paths_config(tmp_path)
+    s_first, s_second = synced_id(1), synced_id(2)
+    _write_item(synced, s_first)
+    _write_item(synced, s_second)
+
+    def _ctx(prompt: str) -> SelectorCtx:
+        event = {
+            "event": "PromptSubmit",
+            "session_id": "sess-once",
+            "cwd": str(tmp_path),
+            "prompt": prompt,
+        }
+        return SelectorCtx((event,), None, {"host_config": str(cfg)})
+
+    ctx1 = _ctx("First")
+    assert [r.key for r in requests(ctx1)] == ["root"]
+    # Leave the first post unsent so the next turn must replay pending posts.
+    handle_checked(
+        ctx1,
+        (BatchResult("root", _ok_record(json.dumps({"picks": [s_first]}))),),
+    )
+
+    calls = 0
+    orig_with_unsent = delivery_state.with_unsent
+
+    def counting_with_unsent(state: _SessionState) -> _SessionState:
+        nonlocal calls
+        calls += 1
+        return orig_with_unsent(state)
+
+    monkeypatch.setattr(delivery_state, "with_unsent", counting_with_unsent)
+    reqs = requests(_ctx("Second"))
+    assert [r.key for r in reqs] == ["root"]
+    assert calls == 1
