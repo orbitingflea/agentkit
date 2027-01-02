@@ -1422,3 +1422,54 @@ def test_push_gate_preserves_local_destination_in_sentinel_stage(
     assert not stale9.exists()
     assert dest_wip.read_text(encoding="utf-8") == "keep dest wt\n"
     assert git(dest_wt_main, "rev-parse", "refs/heads/main") == head_sha2
+
+    # 14. Destination outside staging with a symlinked objects/pack directory inside a stage.
+    sympack_stage = _holder("agentkit-review-run-sympack")
+    sympack_dest = init_bare(tmp_path / "outside-sympack.git")
+    git(work, "push", str(sympack_dest), "main")
+    git(sympack_dest, "repack", "-a", "-d")
+    sympack_target = sympack_stage / "pack"
+    (sympack_dest / "objects" / "pack").rename(sympack_target)
+    try:
+        os.symlink(sympack_target, sympack_dest / "objects" / "pack")
+    except OSError:
+        sympack_target = None
+    if sympack_target is not None:
+        head_sha3 = _dated_commit(work, "c.txt", "clean 3\n", "third", 1700000020)
+        stale10 = _holder("agentkit-review-push-gate-stale10")
+        err_sympack = io.StringIO()
+        rc_sympack = run_git_push_gate(
+            ["-C", str(work), "push", str(sympack_dest), "main"],
+            host_config=host_toml,
+            runner_override={"fake": leak_runner()},
+            stderr=err_sympack,
+            execute=True,
+        )
+        assert rc_sympack == 0, err_sympack.getvalue()
+        assert not stale10.exists()
+        assert sympack_target.is_dir()
+        assert any(sympack_target.glob("*.pack"))
+        assert git(sympack_dest, "rev-parse", "refs/heads/main") == head_sha3
+
+    # 15. Source repo using GIT_OBJECT_DIRECTORY / GIT_ALTERNATE_OBJECT_DIRECTORIES in a stage.
+    envobj_stage = _holder("agentkit-review-run-envobj")
+    envobj_dir = envobj_stage / "objects"
+    envobj_dir.mkdir()
+    env_dest = init_bare(tmp_path / "outside-envobj-dest.git")
+    stale11 = _holder("agentkit-review-push-gate-stale11")
+    with monkeypatch.context() as mp:
+        mp.setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", str(envobj_dir))
+        err_envobj = io.StringIO()
+        rc_envobj = run_git_push_gate(
+            ["-C", str(work), "push", str(env_dest), "main"],
+            host_config=host_toml,
+            runner_override={"fake": leak_runner()},
+            stderr=err_envobj,
+            execute=True,
+        )
+    assert rc_envobj == 0, err_envobj.getvalue()
+    assert not stale11.exists()
+    assert envobj_dir.is_dir()
+    assert git(env_dest, "rev-parse", "refs/heads/main") == git(
+        work, "rev-parse", "HEAD"
+    )

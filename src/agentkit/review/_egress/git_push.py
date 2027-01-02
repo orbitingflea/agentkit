@@ -266,14 +266,54 @@ def _push_remote_urls(
     return urls
 
 
-def _repo_protected_paths(real_git: str, git_dir: Path, common_dir: Path) -> list[Path]:
+def _repo_protected_paths(
+    real_git: str,
+    git_dir: Path,
+    common_dir: Path,
+    *,
+    cwd: Path | None,
+    effective_cwd: Path | None = None,
+    preserve_object_env: bool = False,
+) -> list[Path]:
     """Return metadata, object storage, alternates, and worktrees for one Git repository."""
-    paths: list[Path] = [git_dir, common_dir, common_dir / "objects"]
-    env = clean_env()
-    base_cmd = [real_git, "--git-dir", str(git_dir), "-c", "core.fsmonitor=false"]
-    if (common_dir / "objects" / "info" / "alternates").is_file():
+    obj_dirs: list[Path] = [common_dir / "objects"]
+    extra_env: dict[str, str] = {}
+    if preserve_object_env:
+        if raw_obj := os.environ.get("GIT_OBJECT_DIRECTORY"):
+            obj_dir = (
+                effective_cwd / raw_obj if effective_cwd is not None else Path(raw_obj)
+            )
+            obj_dirs.append(obj_dir)
+            extra_env["GIT_OBJECT_DIRECTORY"] = str(obj_dir)
+        if raw_alts := os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+            extra_env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = raw_alts
+
+    paths: list[Path] = [git_dir, common_dir]
+    for obj_dir in obj_dirs:
+        paths.extend((obj_dir, obj_dir / "pack"))
+
+    env = clean_env(extra_env or None, preserve_user_config=True)
+    run_cwd = None if cwd is None else str(cwd)
+    base_cmd = [real_git]
+    if effective_cwd is not None:
+        base_cmd.extend(("-C", str(effective_cwd)))
+    base_cmd.extend(
+        (
+            "--git-dir",
+            str(git_dir),
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+        )
+    )
+    has_alternates = bool(extra_env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")) or any(
+        (obj_dir / "info" / "alternates").is_file() for obj_dir in obj_dirs
+    )
+    if has_alternates:
         count = subprocess.run(
             [*base_cmd, "-c", "core.quotePath=false", "count-objects", "-v"],
+            cwd=run_cwd,
             capture_output=True,
             env=env,
             check=False,
@@ -292,9 +332,11 @@ def _repo_protected_paths(real_git: str, git_dir: Path, common_dir: Path) -> lis
                         continue
                     raw = parsed
                 if raw:
-                    paths.append(Path(raw))
+                    alt = Path(raw)
+                    paths.extend((alt, alt / "pack"))
     wt_list = subprocess.run(
         [*base_cmd, "worktree", "list", "--porcelain", "-z"],
+        cwd=run_cwd,
         capture_output=True,
         env=env,
         check=False,
@@ -307,6 +349,7 @@ def _repo_protected_paths(real_git: str, git_dir: Path, common_dir: Path) -> lis
                     paths.append(Path(wt_raw))
     top = subprocess.run(
         [*base_cmd, "rev-parse", "--path-format=absolute", "--show-toplevel"],
+        cwd=run_cwd,
         capture_output=True,
         env=env,
         check=False,
@@ -316,7 +359,9 @@ def _repo_protected_paths(real_git: str, git_dir: Path, common_dir: Path) -> lis
     return paths
 
 
-def _destination_repo_paths(real_git: str, probe: Path) -> list[Path]:
+def _destination_repo_paths(
+    real_git: str, probe: Path, *, cwd: Path | None
+) -> list[Path]:
     """Return metadata, object storage, and worktrees of a local destination."""
     args = (
         [real_git, "--git-dir", str(probe)]
@@ -327,14 +372,17 @@ def _destination_repo_paths(real_git: str, probe: Path) -> list[Path]:
         [
             *args,
             "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
             "core.fsmonitor=false",
             "rev-parse",
             "--path-format=absolute",
             "--git-dir",
             "--git-common-dir",
         ],
+        cwd=None if cwd is None else str(cwd),
         capture_output=True,
-        env=clean_env(),
+        env=clean_env(preserve_user_config=True),
         check=False,
     )
     if proc.returncode != 0:
@@ -346,13 +394,15 @@ def _destination_repo_paths(real_git: str, probe: Path) -> list[Path]:
     ]
     if len(lines) < 2:
         return lines
-    return _repo_protected_paths(real_git, lines[0], lines[1])
+    return _repo_protected_paths(real_git, lines[0], lines[1], cwd=cwd)
 
 
 def _local_destination_paths(
     real_git: str,
     urls: Sequence[str],
     base_dirs: Sequence[Path],
+    *,
+    cwd: Path | None,
 ) -> list[Path]:
     """Resolve existing local Git destination paths and their repo roots for stage protection."""
     protected: list[Path] = []
@@ -375,7 +425,7 @@ def _local_destination_paths(
                 if not os.path.lexists(probe):
                     continue
                 protected.append(probe)
-                protected.extend(_destination_repo_paths(real_git, probe))
+                protected.extend(_destination_repo_paths(real_git, probe, cwd=cwd))
     return protected
 
 
@@ -503,10 +553,15 @@ def _check_invocation(
             *host.stage_protected_paths(),
             *repo_roots(source_repo),
             *_repo_protected_paths(
-                real_git, source_repo.git_dir, source_repo.common_dir
+                real_git,
+                source_repo.git_dir,
+                source_repo.common_dir,
+                cwd=cwd,
+                effective_cwd=effective_cwd,
+                preserve_object_env=True,
             ),
             *opt_paths,
-            *_local_destination_paths(real_git, remote_urls, dest_base_dirs),
+            *_local_destination_paths(real_git, remote_urls, dest_base_dirs, cwd=cwd),
         ]
         if work_tree is not None:
             protected_paths.append(work_tree)
