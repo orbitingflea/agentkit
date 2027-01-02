@@ -10,7 +10,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 from agentkit._markdown import render
 from agentkit.chat._bounded import BoundedDict
@@ -124,10 +124,12 @@ class ZoomWebAdapter:
         self._lock = threading.Lock()
         self._drain_lock = threading.Lock()
         self._in_meeting = False
-        self._chat_state: Literal["history", "live", "leaving"] = "history"
+        self._saw_history = False
+        self._left_meeting = False
         self._opened_chat = False
         self._speaker_id = "meeting"
         self._speaker_seen_at = 0.0
+        self._page_chat_ids: BoundedDict[str, bool] = BoundedDict(4096)
         self._seen_chat: BoundedDict[str, bool] = BoundedDict(4096)
         self._waiting: deque[Callable[[], None]] = deque()
 
@@ -185,28 +187,12 @@ class ZoomWebAdapter:
             if has_left or room_changed:
                 self._keep_clips(self._segmenter.flush_all(), old_room)
                 self._opened_chat = False
-            if room_changed:
-                self._chat_state = "history"
-            elif has_left and not state.has_ended and self._chat_state == "live":
-                self._chat_state = "leaving"
-            elif (
-                state.in_meeting
-                and not state.has_ended
-                and self._chat_state == "leaving"
-            ):
-                self._chat_state = "history"
-            is_live = self._chat_state == "live" or (
-                self._chat_state == "leaving" and state.has_ended
+            is_live = self._advance_chat_state(
+                state,
+                should_read_chat=should_read_chat,
+                has_left=has_left,
+                room_changed=room_changed,
             )
-            if state.has_ended:
-                self._chat_state = "history"
-            elif (
-                should_read_chat
-                and not has_left
-                and self._chat_state != "live"
-                and (state.chat_messages or state.chat_input_ready)
-            ):
-                self._chat_state = "live"
             self._shown_own_name = _plain_name(state.self_name) or self._shown_own_name
             if speaker := " ".join(state.active_speaker.split()):
                 self._speaker_id = normalize_speaker_id(speaker)
@@ -224,6 +210,51 @@ class ZoomWebAdapter:
                 )
             )
         return state
+
+    def _reset_chat_state(self) -> None:
+        self._saw_history = False
+        self._left_meeting = False
+        self._page_chat_ids.clear()
+
+    def _advance_chat_state(
+        self,
+        state: ZoomPageState,
+        *,
+        should_read_chat: bool,
+        has_left: bool,
+        room_changed: bool,
+    ) -> bool:
+        if room_changed:
+            self._reset_chat_state()
+        if state.has_ended:
+            is_live = self._saw_history
+            self._reset_chat_state()
+            return is_live
+        has_chat = bool(state.chat_messages or state.chat_input_ready)
+        if has_left or (self._saw_history and not state.in_meeting and not has_chat):
+            self._left_meeting = True
+        chat_reloaded = (
+            self._left_meeting
+            and should_read_chat
+            and bool(self._page_chat_ids)
+            and bool(state.chat_messages)
+            and all(msg.id not in self._page_chat_ids for msg in state.chat_messages)
+        )
+        if (
+            self._require_in_meeting and self._left_meeting and state.in_meeting
+        ) or chat_reloaded:
+            self._reset_chat_state()
+        is_live = self._saw_history
+        if should_read_chat and has_chat:
+            self._saw_history = True
+            if state.chat_messages:
+                for msg in state.chat_messages:
+                    self._page_chat_ids[msg.id] = True
+            elif state.in_meeting:
+                self._page_chat_ids.clear()
+            if state.in_meeting:
+                self._left_meeting = False
+        return is_live
 
     def _try_open_chat(self) -> bool:
         try:
