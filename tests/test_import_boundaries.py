@@ -5,10 +5,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import io
-import os
 import re
-import shutil
-import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -20,53 +17,30 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 _KEPT_RE = re.compile(r"Contracts: ([1-9]\d*) kept, 0 broken\.")
 
 
-def _load_importlinter() -> Any | None:
-    try:
-        configuration = importlib.import_module("importlinter.configuration")
-        use_cases = importlib.import_module("importlinter.application.use_cases")
-    except ModuleNotFoundError:
-        return None
+def _load_importlinter() -> Any:
+    pytest.importorskip(
+        "importlinter",
+        reason="import-linter is not installed (install with pip install -e '.[dev]')",
+    )
+    configuration = importlib.import_module("importlinter.configuration")
+    use_cases = importlib.import_module("importlinter.application.use_cases")
     configuration.configure()
     return use_cases
 
 
 def _run_lint_imports(config_path: Path) -> tuple[bool, str]:
     use_cases = _load_importlinter()
-    if use_cases is not None:
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            passed = bool(
-                use_cases.lint_imports(
-                    config_filename=str(config_path),
-                    cache_dir=None,
-                    is_debug_mode=True,
-                    no_logo=True,
-                )
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        passed = bool(
+            use_cases.lint_imports(
+                config_filename=str(config_path),
+                cache_dir=None,
+                is_debug_mode=True,
+                no_logo=True,
             )
-        return passed, buf.getvalue()
-    executable = shutil.which("lint-imports")
-    if executable is None:
-        pytest.skip(
-            "import-linter is not installed (install with pip install -e '.[dev]')"
         )
-    assert executable is not None
-    env = {
-        **os.environ,
-        "PYTHONPATH": (
-            f"{REPO_ROOT / 'src'}{os.pathsep}{os.environ['PYTHONPATH']}"
-            if os.environ.get("PYTHONPATH")
-            else str(REPO_ROOT / "src")
-        ),
-    }
-    proc = subprocess.run(
-        [executable, "--no-cache", "--no-logo", str(config_path)],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return proc.returncode == 0, proc.stdout + proc.stderr
+    return passed, buf.getvalue()
 
 
 def test_import_linter_contracts_declared_in_pyproject() -> None:

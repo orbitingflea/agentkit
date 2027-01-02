@@ -18,7 +18,7 @@ agentkit = "agentkit.cli:main"
 discord = ["discord.py>=2.6", "websockets>=15"]
 discord-voice = ["av>=14", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.7,<2.8", "websockets>=15"]
 t3code = ["websockets>=15"]
-dev = ["av>=14", "black", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.7,<2.8", "import-linter", "pyrefly", "pytest", "pyyaml", "ruff", "websockets>=15", "setuptools>=68"]
+dev = ["av>=14", "black", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.7,<2.8", "import-linter>=2.11", "pyrefly", "pytest", "pyyaml", "ruff", "websockets>=15", "setuptools>=68"]
 
 [tool.setuptools.dynamic]
 version = {attr = "agentkit.__version__"}
@@ -221,38 +221,75 @@ source_modules = [
     "agentkit.chat._router_core",
     "agentkit.chat._router_engine",
     "agentkit.chat._router_store",
+    "agentkit.chat.router",
     "agentkit.chat._store",
+    "agentkit.chat._store_cache",
     "agentkit.chat._log",
     "agentkit.chat._adapter_port",
+    "agentkit.chat._runtime_port",
     "agentkit.chat._lifecycle",
     "agentkit.chat._types",
     "agentkit.chat._validate",
 ]
 forbidden_modules = [
+    "agentkit.chat._discord_backfill",
+    "agentkit.chat._discord_catchup",
+    "agentkit.chat._discord_chunks",
+    "agentkit.chat._discord_cli",
+    "agentkit.chat._discord_create",
+    "agentkit.chat._discord_directory",
+    "agentkit.chat._discord_events",
+    "agentkit.chat._discord_ingest",
+    "agentkit.chat._discord_loop",
+    "agentkit.chat._discord_names",
+    "agentkit.chat._discord_ready",
+    "agentkit.chat._discord_settings",
+    "agentkit.chat._discord_taskboard",
+    "agentkit.chat._discord_voice_audio",
+    "agentkit.chat._discord_voice_cli",
+    "agentkit.chat._discord_voice_room",
+    "agentkit.chat._discord_wire",
     "agentkit.chat.discord",
     "agentkit.chat.discord_voice",
-    "agentkit.chat._discord_cli",
-    "agentkit.chat._discord_events",
-    "agentkit.chat._discord_wire",
-    "agentkit.chat.zulip",
     "agentkit.chat._zulip_cli",
     "agentkit.chat._zulip_events",
+    "agentkit.chat._zulip_http",
+    "agentkit.chat._zulip_ingest",
+    "agentkit.chat._zulip_outbound",
+    "agentkit.chat._zulip_read",
+    "agentkit.chat._zulip_settings",
+    "agentkit.chat._zulip_sync",
+    "agentkit.chat._zulip_typing",
     "agentkit.chat._zulip_wire",
-    "agentkit.chat.wecom",
+    "agentkit.chat.zulip",
     "agentkit.chat._wecom_cli",
     "agentkit.chat._wecom_history",
+    "agentkit.chat._wecom_mcp",
     "agentkit.chat._wecom_wire",
-    "agentkit.chat.meeting",
+    "agentkit.chat._wecom_ws",
+    "agentkit.chat.wecom",
+    "agentkit.chat._meeting_attendee",
     "agentkit.chat._meeting_cli",
     "agentkit.chat._meeting_server",
-    "agentkit.chat.zoom_web",
+    "agentkit.chat._meeting_zoom_oauth",
+    "agentkit.chat.meeting",
+    "agentkit.chat._zoom_web_audio",
+    "agentkit.chat._zoom_web_cdp",
     "agentkit.chat._zoom_web_cli",
-    "agentkit.chat.web",
-    "agentkit.chat._web_cli",
+    "agentkit.chat._zoom_web_dom",
+    "agentkit.chat.zoom_web",
     "agentkit.chat._web_adapter",
-    "agentkit.chat.t3code",
+    "agentkit.chat._web_cli",
+    "agentkit.chat._web_handler",
+    "agentkit.chat._web_http",
+    "agentkit.chat.web",
+    "agentkit.chat._t3_bridge",
     "agentkit.chat._t3_client",
+    "agentkit.chat._t3_failures",
     "agentkit.chat._t3_runtime",
+    "agentkit.chat._t3_voice",
+    "agentkit.chat._t3_watcher",
+    "agentkit.chat.t3code",
 ]
 
 [[tool.importlinter.contracts]]
@@ -260,12 +297,173 @@ name = "Chat transport adapters are independent"
 type = "independence"
 modules = [
     "agentkit.chat.discord",
+    "agentkit.chat.discord_voice",
     "agentkit.chat.zulip",
     "agentkit.chat.wecom",
     "agentkit.chat.meeting",
     "agentkit.chat.zoom_web",
     "agentkit.chat.web",
 ]
+
+[[tool.importlinter.contracts]]
+name = "Discord adapter modules stay private to Discord"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._discord_backfill",
+    "agentkit.chat._discord_catchup",
+    "agentkit.chat._discord_chunks",
+    "agentkit.chat._discord_cli",
+    "agentkit.chat._discord_create",
+    "agentkit.chat._discord_directory",
+    "agentkit.chat._discord_events",
+    "agentkit.chat._discord_ingest",
+    "agentkit.chat._discord_loop",
+    "agentkit.chat._discord_names",
+    "agentkit.chat._discord_ready",
+    "agentkit.chat._discord_settings",
+    "agentkit.chat._discord_taskboard",
+    "agentkit.chat._discord_voice_audio",
+    "agentkit.chat._discord_voice_cli",
+    "agentkit.chat._discord_voice_room",
+    "agentkit.chat._discord_wire",
+    "agentkit.chat.discord",
+    "agentkit.chat.discord_voice",
+]
+allowed_importers = [
+    "agentkit.chat._discord_backfill",
+    "agentkit.chat._discord_catchup",
+    "agentkit.chat._discord_chunks",
+    "agentkit.chat._discord_cli",
+    "agentkit.chat._discord_create",
+    "agentkit.chat._discord_directory",
+    "agentkit.chat._discord_events",
+    "agentkit.chat._discord_ingest",
+    "agentkit.chat._discord_loop",
+    "agentkit.chat._discord_names",
+    "agentkit.chat._discord_ready",
+    "agentkit.chat._discord_settings",
+    "agentkit.chat._discord_taskboard",
+    "agentkit.chat._discord_voice_audio",
+    "agentkit.chat._discord_voice_cli",
+    "agentkit.chat._discord_voice_room",
+    "agentkit.chat._discord_wire",
+    "agentkit.chat.discord",
+    "agentkit.chat.discord_voice",
+]
+
+[[tool.importlinter.contracts]]
+name = "Zulip adapter modules stay private to Zulip"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._zulip_cli",
+    "agentkit.chat._zulip_events",
+    "agentkit.chat._zulip_http",
+    "agentkit.chat._zulip_ingest",
+    "agentkit.chat._zulip_outbound",
+    "agentkit.chat._zulip_read",
+    "agentkit.chat._zulip_settings",
+    "agentkit.chat._zulip_sync",
+    "agentkit.chat._zulip_typing",
+    "agentkit.chat._zulip_wire",
+    "agentkit.chat.zulip",
+]
+allowed_importers = [
+    "agentkit.chat._zulip_cli",
+    "agentkit.chat._zulip_events",
+    "agentkit.chat._zulip_http",
+    "agentkit.chat._zulip_ingest",
+    "agentkit.chat._zulip_outbound",
+    "agentkit.chat._zulip_read",
+    "agentkit.chat._zulip_settings",
+    "agentkit.chat._zulip_sync",
+    "agentkit.chat._zulip_typing",
+    "agentkit.chat._zulip_wire",
+    "agentkit.chat.zulip",
+]
+
+[[tool.importlinter.contracts]]
+name = "WeCom adapter modules stay private to WeCom"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._wecom_cli",
+    "agentkit.chat._wecom_history",
+    "agentkit.chat._wecom_mcp",
+    "agentkit.chat._wecom_wire",
+    "agentkit.chat._wecom_ws",
+    "agentkit.chat.wecom",
+]
+allowed_importers = [
+    "agentkit.chat._wecom_cli",
+    "agentkit.chat._wecom_history",
+    "agentkit.chat._wecom_mcp",
+    "agentkit.chat._wecom_wire",
+    "agentkit.chat._wecom_ws",
+    "agentkit.chat.wecom",
+]
+
+[[tool.importlinter.contracts]]
+name = "Meeting adapter modules stay private to Meeting"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._meeting_attendee",
+    "agentkit.chat._meeting_cli",
+    "agentkit.chat._meeting_server",
+    "agentkit.chat._meeting_zoom_oauth",
+    "agentkit.chat.meeting",
+]
+allowed_importers = [
+    "agentkit.chat._meeting_attendee",
+    "agentkit.chat._meeting_cli",
+    "agentkit.chat._meeting_server",
+    "agentkit.chat._meeting_zoom_oauth",
+    "agentkit.chat.meeting",
+]
+
+[[tool.importlinter.contracts]]
+name = "Zoom web adapter modules stay private to Zoom web"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._zoom_web_audio",
+    "agentkit.chat._zoom_web_cdp",
+    "agentkit.chat._zoom_web_cli",
+    "agentkit.chat._zoom_web_dom",
+    "agentkit.chat.zoom_web",
+]
+allowed_importers = [
+    "agentkit.chat._zoom_web_audio",
+    "agentkit.chat._zoom_web_cdp",
+    "agentkit.chat._zoom_web_cli",
+    "agentkit.chat._zoom_web_dom",
+    "agentkit.chat.zoom_web",
+]
+
+[[tool.importlinter.contracts]]
+name = "Web adapter modules stay private to Web"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._web_adapter",
+    "agentkit.chat._web_cli",
+    "agentkit.chat._web_handler",
+    "agentkit.chat._web_http",
+    "agentkit.chat.web",
+]
+allowed_importers = [
+    "agentkit.chat._web_adapter",
+    "agentkit.chat._web_cli",
+    "agentkit.chat._web_handler",
+    "agentkit.chat._web_http",
+    "agentkit.chat.web",
+]
+ignored_imports = [
+    "agentkit.chat._meeting_server -> agentkit.chat._web_http",
+]
+unmatched_ignored_imports_alerting = "error"
 
 [[tool.importlinter.contracts]]
 name = "Store internal layers"
