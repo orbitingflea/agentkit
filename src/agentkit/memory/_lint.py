@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
+import itertools
 import os
 import re
 from collections.abc import Collection, Mapping, Sequence
@@ -36,7 +36,6 @@ from agentkit.memory._types import (
     REDIRECTS_FILENAME,
     STORE_TOML_FILENAME,
     V3_DIRNAME,
-    Item,
     LintIssue,
     LintReport,
     Pool,
@@ -73,11 +72,42 @@ _DEFAULT_FORBIDDEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+_VIRTUAL_PATH: Path = Path()
+_VIRTUAL_REVISION: RevisionMarker = RevisionMarker("")
+_RAW_LOCAL_REF_RE: re.Pattern[bytes] = re.compile(rb"l-[0-9a-hjkmnp-tv-z]{11}")
+
+_ItemLintCacheEntry = tuple[str | None, tuple[LintIssue, ...], tuple[LintIssue, ...]]
+_ChannelLintCacheEntry = tuple[Channel | None, tuple[LintIssue, ...]]
+
+
+def _raw_bytes_may_have_synced_h5(raw: bytes) -> bool:
+    if b"/home/" in raw or b"/Users/" in raw or b"~/" in raw or b"\\" in raw:
+        return True
+    return b"l-" in raw and _RAW_LOCAL_REF_RE.search(raw) is not None
+
+
 def find_forbidden_patterns(
     texts: Sequence[str],
     *,
     patterns: Sequence[tuple[re.Pattern[str], str]] = _DEFAULT_FORBIDDEN_PATTERNS,
 ) -> list[str]:
+    if not patterns:
+        return []
+    if patterns is _DEFAULT_FORBIDDEN_PATTERNS:
+        found: list[str] = []
+        home_pat, home_desc = _DEFAULT_FORBIDDEN_PATTERNS[0]
+        win_pat, win_desc = _DEFAULT_FORBIDDEN_PATTERNS[1]
+        for text in texts:
+            if (
+                "/home/" in text or "/Users/" in text or "~/" in text
+            ) and home_pat.search(text):
+                found.append(home_desc)
+                break
+        for text in texts:
+            if ":\\Users\\" in text and win_pat.search(text):
+                found.append(win_desc)
+                break
+        return found
     return [
         desc
         for pattern, desc in patterns
@@ -88,44 +118,104 @@ def find_forbidden_patterns(
 def find_local_item_refs(texts: Sequence[str]) -> tuple[str, ...]:
     refs: set[str] = set()
     for text in texts:
-        refs.update(extract_local_item_id_refs(text))
-    return tuple(sorted(refs, key=item_sort_key))
+        if "l-" in text:
+            refs.update(extract_local_item_id_refs(text))
+    return tuple(sorted(refs, key=item_sort_key)) if refs else ()
 
 
-def _lint_item_content(
-    item: Item,
-    *,
+def _lint_single_item(
     pool: Pool,
-    label: str,
+    rel: str,
+    sub: str,
+    raw: bytes,
+    *,
     allow_legacy_sources: bool,
     forbidden: Sequence[tuple[re.Pattern[str], str]],
-    issues: list[LintIssue],
-) -> None:
+) -> _ItemLintCacheEntry:
+    label = f"{pool.value}/{rel}"
+    try:
+        item = parse_item_text(
+            raw.decode("utf-8"),
+            pool=pool,
+            expected_id=sub[:-3],
+            path=_VIRTUAL_PATH,
+            revision=_VIRTUAL_REVISION,
+        )
+    except (UnicodeDecodeError, ValidationError) as exc:
+        return None, (LintIssue(label, str(exc)),), ()
+
+    item_issues: list[LintIssue] = []
     for src in item.sources:
         try:
             parsed_src = parse_source_ref(src)
         except ValidationError as exc:
-            issues.append(LintIssue(label, f"H1 invalid source: {exc}"))
+            item_issues.append(LintIssue(label, f"H1 invalid source: {exc}"))
             continue
         if parsed_src.is_legacy and not allow_legacy_sources:
-            issues.append(
+            item_issues.append(
                 LintIssue(label, f"H1 legacy source forbidden on new writes: {src!r}")
             )
-    if _RELATIVE_MD_LINK_RE.search(item.body):
-        issues.append(
+    if "](" in item.body and _RELATIVE_MD_LINK_RE.search(item.body):
+        item_issues.append(
             LintIssue(
                 label,
                 "H3 relative Markdown prose link found; use bare v3 item IDs instead",
             )
         )
-    checked_texts = (
-        item.keywords,
-        item.summary,
-        item.body,
-        *(item.sources if pool is Pool.SYNCED else ()),
-    )
-    for desc in find_forbidden_patterns(checked_texts, patterns=forbidden):
-        issues.append(LintIssue(label, f"H5 forbidden {desc} in item text"))
+    h5_local: list[LintIssue] = []
+    if pool is Pool.SYNCED:
+        checked_texts = (item.keywords, item.summary, item.body, *item.sources)
+        for desc in find_forbidden_patterns(checked_texts, patterns=forbidden):
+            item_issues.append(LintIssue(label, f"H5 forbidden {desc} in item text"))
+        for ref in find_local_item_refs(checked_texts):
+            h5_local.append(
+                LintIssue(
+                    label,
+                    f"H5 synced item cannot reference local item: {ref}",
+                )
+            )
+    return item.id, tuple(item_issues), tuple(h5_local)
+
+
+def _lint_single_channel(
+    pool: Pool,
+    rel: str,
+    sub: str,
+    raw: bytes,
+    *,
+    forbidden: Sequence[tuple[re.Pattern[str], str]],
+) -> _ChannelLintCacheEntry:
+    label = f"{pool.value}/{rel}"
+    try:
+        ch = parse_channel_text(
+            raw.decode("utf-8"),
+            pool=pool,
+            expected_slug=sub[:-3],
+        )
+    except (UnicodeDecodeError, ValidationError) as exc:
+        return None, (LintIssue(label, str(exc)),)
+
+    ch_issues: list[LintIssue] = []
+    if ch.child_channels:
+        ch_issues.append(
+            LintIssue(label, "H4 '@channel:' depth-3 pointers are rejected in v1")
+        )
+    if any(a > b for a, b in itertools.pairwise(ch.members)):
+        ch_issues.append(
+            LintIssue(label, "H4 channel member IDs must be sorted canonically")
+        )
+    if forbidden:
+        for desc in find_forbidden_patterns((ch.label,), patterns=forbidden):
+            ch_issues.append(LintIssue(label, f"H5 forbidden {desc} in channel label"))
+    if pool is Pool.SYNCED:
+        for ref in find_local_item_refs((ch.label,)):
+            ch_issues.append(
+                LintIssue(
+                    label,
+                    f"H5 synced channel label cannot reference local item: {ref}",
+                )
+            )
+    return ch, tuple(ch_issues)
 
 
 def _item_rel_sort_key(rel: str) -> tuple[int, str]:
@@ -138,18 +228,16 @@ def _item_rel_sort_key(rel: str) -> tuple[int, str]:
     return item_sort_key(stem)
 
 
-def lint_virtual_pool(
+def _lint_virtual_pool_impl(
     pool: Pool,
     files: Mapping[str, bytes],
     *,
     allow_legacy_sources: bool = True,
     legacy_forbidden_rels: Collection[str] | None = None,
+    skip_item_rels: Collection[str] = (),
+    item_memo: dict[tuple[str, bytes, bool], _ItemLintCacheEntry] | None = None,
+    channel_memo: dict[tuple[str, bytes], _ChannelLintCacheEntry] | None = None,
 ) -> tuple[int, list[LintIssue]]:
-    """Run deterministic H1–H5 validation over an in-memory `v3/` file snapshot.
-
-    When `allow_legacy_sources` is False and `legacy_forbidden_rels` is given,
-    legacy sources are forbidden only on item paths in `legacy_forbidden_rels`.
-    """
     issues: list[LintIssue] = []
     prefix_items = f"{V3_DIRNAME}/{ITEMS_DIRNAME}/"
     prefix_channels = f"{V3_DIRNAME}/{CHANNELS_DIRNAME}/"
@@ -174,16 +262,34 @@ def lint_virtual_pool(
         if allow_legacy_sources or legacy_forbidden_rels is None
         else frozenset(legacy_forbidden_rels)
     )
-
-    item_rels = sorted(
-        (rel for rel in files if rel.startswith(prefix_items)),
-        key=_item_rel_sort_key,
+    skip_items: frozenset[str] = (
+        skip_item_rels
+        if isinstance(skip_item_rels, frozenset)
+        else frozenset(skip_item_rels)
     )
+
+    raw_item_rels: list[str] = []
+    channel_rels: list[str] = []
     own_ids: set[str] = set()
-    h5_local_issues: list[LintIssue] = []
     items_checked = 0
+    prefix_items_len = len(prefix_items)
+    for rel in files:
+        if rel.startswith(prefix_items):
+            if rel in skip_items:
+                sub = rel[prefix_items_len:]
+                if "/" not in sub and sub.endswith(".md"):
+                    own_ids.add(sub[:-3])
+                    items_checked += 1
+            else:
+                raw_item_rels.append(rel)
+        elif rel.startswith(prefix_channels):
+            channel_rels.append(rel)
+    item_rels = sorted(raw_item_rels, key=_item_rel_sort_key)
+    channel_rels.sort()
+
+    h5_local_issues: list[LintIssue] = []
     for rel in item_rels:
-        sub = rel[len(prefix_items) :]
+        sub = rel[prefix_items_len:]
         label = f"{pool.value}/{rel}"
         if "/" in sub:
             issues.append(
@@ -197,48 +303,38 @@ def lint_virtual_pool(
             continue
         items_checked += 1
         raw = files[rel]
-        try:
-            item = parse_item_text(
-                raw.decode("utf-8"),
-                pool=pool,
-                expected_id=sub[:-3],
-                path=Path(rel),
-                revision=RevisionMarker(hashlib.sha256(raw).hexdigest()),
-            )
-        except (UnicodeDecodeError, ValidationError) as exc:
-            issues.append(LintIssue(label, str(exc)))
-            continue
-        own_ids.add(item.id)
         item_allow_legacy = allow_legacy_sources or (
             legacy_forbidden is not None and rel not in legacy_forbidden
         )
-        _lint_item_content(
-            item,
-            pool=pool,
-            label=label,
-            allow_legacy_sources=item_allow_legacy,
-            forbidden=forbidden,
-            issues=issues,
-        )
-        if pool is Pool.SYNCED:
-            for ref in find_local_item_refs(
-                (item.body, item.keywords, item.summary, *item.sources)
-            ):
-                h5_local_issues.append(
-                    LintIssue(
-                        label,
-                        f"H5 synced item cannot reference local item: {ref}",
-                    )
-                )
+        memo_key = (rel, raw, item_allow_legacy)
+        cached = None if item_memo is None else item_memo.get(memo_key)
+        if cached is None:
+            cached = _lint_single_item(
+                pool,
+                rel,
+                sub,
+                raw,
+                allow_legacy_sources=item_allow_legacy,
+                forbidden=forbidden,
+            )
+            if item_memo is not None:
+                item_memo[memo_key] = cached
+        parsed_id, item_issues, item_h5_local = cached
+        if parsed_id is not None:
+            own_ids.add(parsed_id)
+        if item_issues:
+            issues.extend(item_issues)
+        if item_h5_local:
+            h5_local_issues.extend(item_h5_local)
 
     if h5_local_issues:
         issues.extend(h5_local_issues)
 
-    channel_rels = sorted(rel for rel in files if rel.startswith(prefix_channels))
     channels: dict[str, Channel] = {}
-    membership_counts: dict[str, list[str]] = {iid: [] for iid in own_ids}
+    membership_counts: dict[str, list[str]] = {}
+    prefix_channels_len = len(prefix_channels)
     for rel in channel_rels:
-        sub = rel[len(prefix_channels) :]
+        sub = rel[prefix_channels_len:]
         label = f"{pool.value}/{rel}"
         if "/" in sub:
             issues.append(
@@ -251,35 +347,17 @@ def lint_virtual_pool(
             )
             continue
         raw = files[rel]
-        try:
-            ch = parse_channel_text(
-                raw.decode("utf-8"),
-                pool=pool,
-                expected_slug=sub[:-3],
-                path=Path(rel),
-                revision=RevisionMarker(hashlib.sha256(raw).hexdigest()),
-            )
-        except (UnicodeDecodeError, ValidationError) as exc:
-            issues.append(LintIssue(label, str(exc)))
+        ch_key = (rel, raw)
+        ch_cached = None if channel_memo is None else channel_memo.get(ch_key)
+        if ch_cached is None:
+            ch_cached = _lint_single_channel(pool, rel, sub, raw, forbidden=forbidden)
+            if channel_memo is not None:
+                channel_memo[ch_key] = ch_cached
+        ch, ch_issues = ch_cached
+        if ch_issues:
+            issues.extend(ch_issues)
+        if ch is None:
             continue
-        if ch.child_channels:
-            issues.append(
-                LintIssue(label, "H4 '@channel:' depth-3 pointers are rejected in v1")
-            )
-        if list(ch.members) != sorted(ch.members, key=item_sort_key):
-            issues.append(
-                LintIssue(label, "H4 channel member IDs must be sorted canonically")
-            )
-        for desc in find_forbidden_patterns((ch.label,), patterns=forbidden):
-            issues.append(LintIssue(label, f"H5 forbidden {desc} in channel label"))
-        if pool is Pool.SYNCED:
-            for ref in find_local_item_refs((ch.label,)):
-                issues.append(
-                    LintIssue(
-                        label,
-                        f"H5 synced channel label cannot reference local item: {ref}",
-                    )
-                )
         channels[ch.slug] = ch
         for member in ch.members:
             if member not in own_ids:
@@ -287,7 +365,11 @@ def lint_virtual_pool(
                     LintIssue(label, f"H4 dangling channel member pointer: {member}")
                 )
             else:
-                membership_counts[member].append(ch.slug)
+                slugs = membership_counts.get(member)
+                if slugs is None:
+                    membership_counts[member] = [ch.slug]
+                else:
+                    slugs.append(ch.slug)
 
     if "global" not in channels:
         issues.append(
@@ -296,10 +378,11 @@ def lint_virtual_pool(
                 "H4 v3 pool must contain channels/global.md",
             )
         )
-    for iid, slugs in sorted(
-        membership_counts.items(), key=lambda kv: item_sort_key(kv[0])
-    ):
-        if len(slugs) > 2:
+    over_limit = [
+        (iid, slugs) for iid, slugs in membership_counts.items() if len(slugs) > 2
+    ]
+    if over_limit:
+        for iid, slugs in sorted(over_limit, key=lambda kv: item_sort_key(kv[0])):
             issues.append(
                 LintIssue(
                     f"{pool.value}/{prefix_items}{iid}.md",
@@ -347,6 +430,26 @@ def lint_virtual_pool(
                     issues.append(LintIssue(label, str(exc)))
 
     return items_checked, issues
+
+
+def lint_virtual_pool(
+    pool: Pool,
+    files: Mapping[str, bytes],
+    *,
+    allow_legacy_sources: bool = True,
+    legacy_forbidden_rels: Collection[str] | None = None,
+) -> tuple[int, list[LintIssue]]:
+    """Run deterministic H1–H5 validation over an in-memory `v3/` file snapshot.
+
+    When `allow_legacy_sources` is False and `legacy_forbidden_rels` is given,
+    legacy sources are forbidden only on item paths in `legacy_forbidden_rels`.
+    """
+    return _lint_virtual_pool_impl(
+        pool,
+        files,
+        allow_legacy_sources=allow_legacy_sources,
+        legacy_forbidden_rels=legacy_forbidden_rels,
+    )
 
 
 def snapshot_pool_v3_files(

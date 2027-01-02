@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -17,7 +16,15 @@ from agentkit.memory._conflicts import (
     resolve_redirect,
 )
 from agentkit.memory._ids import pool_for_item_id
-from agentkit.memory._lint import lint_virtual_pool, snapshot_pool_v3_files
+from agentkit.memory._lint import (
+    _DEFAULT_FORBIDDEN_PATTERNS,
+    _ChannelLintCacheEntry,
+    _ItemLintCacheEntry,
+    _lint_single_channel,
+    _lint_virtual_pool_impl,
+    _raw_bytes_may_have_synced_h5,
+    snapshot_pool_v3_files,
+)
 from agentkit.memory._locks import sha256_bytes
 from agentkit.memory._source import (
     SourceReceipt,
@@ -27,6 +34,7 @@ from agentkit.memory._source import (
 )
 from agentkit.memory._store import item_rel_path, parse_item_text, verify_v3_store
 from agentkit.memory._types import (
+    CHANNELS_DIRNAME,
     CONFLICTS_FILENAME,
     ITEMS_DIRNAME,
     REDIRECTS_FILENAME,
@@ -39,6 +47,9 @@ from agentkit.memory._types import (
     ValidationError,
 )
 
+_VIRTUAL_PATH: Path = Path()
+_VIRTUAL_REVISION: RevisionMarker = RevisionMarker("")
+
 
 def _is_all_legacy(raw: bytes | None, item_id: str) -> bool:
     """Return True iff `raw` parses as an item whose `sources` are all `legacy:`."""
@@ -49,8 +60,8 @@ def _is_all_legacy(raw: bytes | None, item_id: str) -> bool:
             raw.decode("utf-8"),
             pool=pool_for_item_id(item_id),
             expected_id=item_id,
-            path=Path(item_rel_path(item_id)),
-            revision=RevisionMarker(hashlib.sha256(raw).hexdigest()),
+            path=_VIRTUAL_PATH,
+            revision=_VIRTUAL_REVISION,
         )
         return all(parse_source_ref(src).is_legacy for src in item.sources)
     except (UnicodeDecodeError, ValidationError):
@@ -95,6 +106,71 @@ def _require_receipts(card: _Side, partners: Sequence[_Side], reason: str) -> No
     )
 
 
+def _collect_changed_reference_ids(
+    pool: Pool,
+    before_files: Mapping[str, bytes],
+    after_files: Mapping[str, bytes],
+    touched_set: frozenset[str],
+    changed_channels: Sequence[str],
+    channel_memo: dict[tuple[str, bytes], _ChannelLintCacheEntry],
+) -> set[str]:
+    needed: set[str] = set()
+    prefix_channels_len = len(f"{V3_DIRNAME}/{CHANNELS_DIRNAME}/")
+    forbidden = _DEFAULT_FORBIDDEN_PATTERNS if pool is Pool.SYNCED else ()
+
+    for rel in changed_channels:
+        sub = rel[prefix_channels_len:]
+        if "/" in sub or not sub.endswith(".md"):
+            continue
+        for snap in (after_files, before_files):
+            raw = snap.get(rel)
+            if raw is None:
+                continue
+            key = (rel, raw)
+            entry = channel_memo.get(key)
+            if entry is None:
+                entry = _lint_single_channel(pool, rel, sub, raw, forbidden=forbidden)
+                channel_memo[key] = entry
+            ch = entry[0]
+            if ch is not None:
+                needed.update(ch.members)
+
+    conflicts_rel = f"{V3_DIRNAME}/{CONFLICTS_FILENAME}"
+    if conflicts_rel in touched_set or before_files.get(
+        conflicts_rel
+    ) != after_files.get(conflicts_rel):
+        for snap in (after_files, before_files):
+            raw = snap.get(conflicts_rel)
+            if raw is None:
+                continue
+            try:
+                recs = parse_conflicts_json(raw.decode("utf-8"), pool=pool)
+            except (UnicodeDecodeError, ValidationError):
+                continue
+            for rec in recs:
+                if pool_for_item_id(rec.id_a) is pool:
+                    needed.add(rec.id_a)
+                if pool_for_item_id(rec.id_b) is pool:
+                    needed.add(rec.id_b)
+
+    redirects_rel = f"{V3_DIRNAME}/{REDIRECTS_FILENAME}"
+    if redirects_rel in touched_set or before_files.get(
+        redirects_rel
+    ) != after_files.get(redirects_rel):
+        for snap in (after_files, before_files):
+            raw = snap.get(redirects_rel)
+            if raw is None:
+                continue
+            try:
+                entries = parse_redirects_text(raw.decode("utf-8"), pool=pool)
+            except (UnicodeDecodeError, ValidationError):
+                continue
+            for entry in entries:
+                needed.add(entry.old_id)
+
+    return needed
+
+
 def select_blocking_lint_issues(
     *,
     pool: Pool,
@@ -104,29 +180,73 @@ def select_blocking_lint_issues(
     allow_legacy_sources: bool,
 ) -> list[LintIssue]:
     """Return lint issues on touched files plus any newly introduced pool issues (`after - before`)."""
-    legacy_forbidden_rels: frozenset[str] | None = None
-    if not allow_legacy_sources:
-        item_prefix = f"{V3_DIRNAME}/{ITEMS_DIRNAME}/"
-        forbidden = {rel for rel in touched_rels if rel.startswith(item_prefix)}
-        for rel, raw in after_files.items():
-            if rel.startswith(item_prefix) and before_files.get(rel) != raw:
-                forbidden.add(rel)
-        legacy_forbidden_rels = frozenset(forbidden)
+    touched_set = frozenset(touched_rels)
+    item_prefix = f"{V3_DIRNAME}/{ITEMS_DIRNAME}/"
+    channel_prefix = f"{V3_DIRNAME}/{CHANNELS_DIRNAME}/"
+    item_prefix_len = len(item_prefix)
+    check_synced_h5 = pool is Pool.SYNCED
+    forbidden_legacy: set[str] | None = (
+        None
+        if allow_legacy_sources
+        else {rel for rel in touched_set if rel.startswith(item_prefix)}
+    )
+    changed_channels: list[str] = []
+    stable_item_rels: list[tuple[str, str | None]] = []
 
-    _, after_issues = lint_virtual_pool(
+    for rel, raw in after_files.items():
+        if rel.startswith(item_prefix):
+            unchanged = before_files.get(rel) == raw
+            if not unchanged and forbidden_legacy is not None:
+                forbidden_legacy.add(rel)
+            if unchanged and rel not in touched_set:
+                sub = rel[item_prefix_len:]
+                if "/" not in sub and sub.endswith(".md"):
+                    if check_synced_h5 and _raw_bytes_may_have_synced_h5(raw):
+                        continue
+                    stable_item_rels.append((rel, sub[:-3]))
+                else:
+                    stable_item_rels.append((rel, None))
+        elif rel.startswith(channel_prefix) and (
+            rel in touched_set or before_files.get(rel) != raw
+        ):
+            changed_channels.append(rel)
+
+    for rel in before_files.keys() - after_files.keys():
+        if rel.startswith(channel_prefix):
+            changed_channels.append(rel)
+
+    legacy_forbidden_rels = (
+        None if forbidden_legacy is None else frozenset(forbidden_legacy)
+    )
+    item_memo: dict[tuple[str, bytes, bool], _ItemLintCacheEntry] = {}
+    channel_memo: dict[tuple[str, bytes], _ChannelLintCacheEntry] = {}
+    needed_own_ids = _collect_changed_reference_ids(
+        pool, before_files, after_files, touched_set, changed_channels, channel_memo
+    )
+    skip_item_rels = frozenset(
+        rel for rel, iid in stable_item_rels if iid is None or iid not in needed_own_ids
+    )
+
+    _, after_issues = _lint_virtual_pool_impl(
         pool,
         after_files,
         allow_legacy_sources=allow_legacy_sources,
         legacy_forbidden_rels=legacy_forbidden_rels,
+        skip_item_rels=skip_item_rels,
+        item_memo=item_memo,
+        channel_memo=channel_memo,
     )
     if not after_issues:
         return []
-    touched_labels = {f"{pool.value}/{rel}" for rel in touched_rels}
-    _, before_issues = lint_virtual_pool(
+    touched_labels = {f"{pool.value}/{rel}" for rel in touched_set}
+    _, before_issues = _lint_virtual_pool_impl(
         pool,
         before_files,
         allow_legacy_sources=allow_legacy_sources,
         legacy_forbidden_rels=legacy_forbidden_rels,
+        skip_item_rels=skip_item_rels,
+        item_memo=item_memo,
+        channel_memo=channel_memo,
     )
     before_counts = Counter(before_issues)
     blocking: list[LintIssue] = []

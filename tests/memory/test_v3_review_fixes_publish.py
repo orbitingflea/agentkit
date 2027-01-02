@@ -385,7 +385,7 @@ def test_i12_i13_i19_i45_publish_validation_guards(tmp_path: Path) -> None:
 def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agentkit.memory import _publish_gates
+    from agentkit.memory import _lint, _publish_gates
 
     synced = tmp_path / "synced"
     state = tmp_path / "state"
@@ -393,22 +393,23 @@ def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
     src = make_src(tmp_path / "code", "clean.txt", "verified line\n")
 
     seen_snapshots: list[dict[str, bytes]] = []
-    real_lint = _publish_gates.lint_virtual_pool
+    parsed_ids: list[str] = []
+    real_lint = _publish_gates._lint_virtual_pool_impl
+    real_parse = _lint.parse_item_text
 
-    def _spy_lint(
-        pool, files, *, allow_legacy_sources=True, legacy_forbidden_rels=None
-    ):
+    def _spy_lint(pool, files, **kwargs):
         seen_snapshots.append(dict(files))
-        return real_lint(
-            pool,
-            files,
-            allow_legacy_sources=allow_legacy_sources,
-            legacy_forbidden_rels=legacy_forbidden_rels,
+        return real_lint(pool, files, **kwargs)
+
+    def _spy_parse(raw, *, pool, expected_id, path, revision):
+        parsed_ids.append(expected_id)
+        return real_parse(
+            raw, pool=pool, expected_id=expected_id, path=path, revision=revision
         )
 
-    monkeypatch.setattr(_publish_gates, "lint_virtual_pool", _spy_lint)
+    monkeypatch.setattr(_publish_gates, "_lint_virtual_pool_impl", _spy_lint)
+    monkeypatch.setattr(_lint, "parse_item_text", _spy_parse)
 
-    # Clean pool append: after-pool lint is empty, so before-pool lint is skipped.
     s_new, res = append_nocommit(
         synced,
         Pool.SYNCED,
@@ -422,8 +423,8 @@ def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
     assert res.status == "applied"
     assert len(seen_snapshots) == 1
     assert f"v3/items/{s_new}.md" in seen_snapshots[0]
+    assert parsed_ids == [s_new]
 
-    # Repairing a pre-existing issue so after-pool is clean also skips before-pool lint.
     broken_path = synced / "v3" / "items" / f"{S1}.md"
     broken_path.write_text(
         format_item(
@@ -438,6 +439,7 @@ def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
         encoding="utf-8",
     )
     seen_snapshots.clear()
+    parsed_ids.clear()
     fixed_bytes = format_item(
         S1,
         "fixed",
@@ -456,8 +458,8 @@ def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
     assert res_fix.status == "applied"
     assert len(seen_snapshots) == 1
     assert seen_snapshots[0][f"v3/items/{S1}.md"] == fixed_bytes
+    assert parsed_ids == [S1]
 
-    # Pre-existing untouched issue forces fallback to before-pool lint (2 calls) and excuses it.
     broken_path.write_text(
         format_item(
             S1,
@@ -471,6 +473,7 @@ def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
         encoding="utf-8",
     )
     seen_snapshots.clear()
+    parsed_ids.clear()
     s_other, res_dirty = append_nocommit(
         synced,
         Pool.SYNCED,
@@ -482,11 +485,10 @@ def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
         as_of="2026-12-13",
     )
     assert res_dirty.status == "applied"
-    assert len(seen_snapshots) == 2
+    assert len(seen_snapshots) == 1
     assert f"v3/items/{s_other}.md" in seen_snapshots[0]
-    assert f"v3/items/{s_other}.md" not in seen_snapshots[1]
+    assert parsed_ids == [s_other]
 
-    # Synced H5 issue on an untouched file still blocks after falling back to before-pool lint.
     broken_path.write_text(
         format_item(
             S1,
@@ -500,6 +502,7 @@ def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
         encoding="utf-8",
     )
     seen_snapshots.clear()
+    parsed_ids.clear()
     with pytest.raises(GateError, match="H5 forbidden machine-local home path"):
         append_nocommit(
             synced,
@@ -512,6 +515,7 @@ def test_select_blocking_lint_issues_skips_before_lint_when_after_is_clean(
             as_of="2026-12-13",
         )
     assert len(seen_snapshots) == 2
+    assert parsed_ids.count(S1) == 1
 
 
 def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path(
@@ -540,10 +544,15 @@ def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path
     )
 
     seen_calls: list[tuple[bool, frozenset[str] | None]] = []
-    real_lint = _publish_gates.lint_virtual_pool
+    real_lint = _publish_gates._lint_virtual_pool_impl
 
     def _spy_lint(
-        pool, files, *, allow_legacy_sources=True, legacy_forbidden_rels=None
+        pool,
+        files,
+        *,
+        allow_legacy_sources=True,
+        legacy_forbidden_rels=None,
+        **kwargs,
     ):
         seen_calls.append(
             (
@@ -560,11 +569,11 @@ def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path
             files,
             allow_legacy_sources=allow_legacy_sources,
             legacy_forbidden_rels=legacy_forbidden_rels,
+            **kwargs,
         )
 
-    monkeypatch.setattr(_publish_gates, "lint_virtual_pool", _spy_lint)
+    monkeypatch.setattr(_publish_gates, "_lint_virtual_pool_impl", _spy_lint)
 
-    # (a) Untouched legacy item does NOT trigger a second whole-pool lint pass.
     s_new, res = append_nocommit(
         synced,
         Pool.SYNCED,
@@ -578,7 +587,6 @@ def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path
     assert res.status == "applied"
     assert seen_calls == [(False, frozenset({f"v3/items/{s_new}.md"}))]
 
-    # (b) Newly introduced legacy item is still blocked.
     seen_calls.clear()
     with pytest.raises(GateError, match="legacy source forbidden"):
         append_nocommit(
@@ -593,7 +601,6 @@ def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path
         )
     assert len(seen_calls) == 2
 
-    # (b') Touching an existing legacy item while keeping its legacy source is still blocked.
     seen_calls.clear()
     edited_legacy = format_item(
         S1,
@@ -617,7 +624,6 @@ def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path
         (False, frozenset({legacy_rel})),
     ]
 
-    # (c) Pre-existing non-legacy lint issues alongside untouched legacy items still subtract accurately.
     broken_rel = f"v3/items/{S2}.md"
     (synced / broken_rel).write_text(
         format_item(
@@ -643,10 +649,8 @@ def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path
         as_of="2026-12-13",
     )
     assert res_with_broken.status == "applied"
-    assert len(seen_calls) == 2
+    assert len(seen_calls) == 1
 
-    # Direct select_blocking_lint_issues still catches a newly modified legacy item even if omitted from touched_rels,
-    # and preserves synced H5 blocking alongside untouched legacy items.
     snap, _ = snapshot_pool_v3_files(synced, Pool.SYNCED)
     after_unlisted = dict(snap)
     unlisted_rel = f"v3/items/{S9}.md"
@@ -669,7 +673,6 @@ def test_select_blocking_lint_issues_untouched_legacy_hits_single_pass_fast_path
     assert [i.file for i in unlisted_blocking] == [f"synced/{unlisted_rel}"]
     assert "legacy source forbidden" in unlisted_blocking[0].message
 
-    # Standalone lint_virtual_pool(allow_legacy_sources=False) still flags all legacy items by default.
     _, full_issues = lint_virtual_pool(Pool.SYNCED, snap, allow_legacy_sources=False)
     assert any(
         issue.file == f"synced/{legacy_rel}"
