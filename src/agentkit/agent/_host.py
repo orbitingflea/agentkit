@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 from collections.abc import Generator
 from pathlib import Path
@@ -22,7 +24,12 @@ from agentkit.agent._builtin import (
     prepare_runner_options,
     run_builtin,
 )
-from agentkit.agent._env_hook import PreparedLaunch, host_bwrap_options
+from agentkit.agent._env_hook import (
+    HookMount,
+    PreparedLaunch,
+    find_home_mount,
+    host_bwrap_options,
+)
 from agentkit.agent._errors import ConfigError
 from agentkit.agent._platform import IS_WINDOWS, home_env, home_from_env
 from agentkit.agent._proc import _MEMRUN_ENV_KEYS
@@ -79,6 +86,35 @@ def _host_env(config: LaunchConfig, *, runner: str | None = None) -> dict[str, s
     return env
 
 
+def _bwrap_usable(bwrap_path: str) -> bool:
+    true_bin = shutil.which("true")
+    probe_cmd = [true_bin] if true_bin is not None else [sys.executable, "-c", ""]
+    try:
+        proc = subprocess.run(
+            [bwrap_path, "--dev-bind", "/", "/", "--", *probe_cmd],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
+def _single_writable_gemini_mount(
+    active: PreparedLaunch | None,
+    orig_home: Path,
+) -> HookMount | None:
+    if active is None or len(active.mounts) != 1:
+        return None
+    mount = find_home_mount(active, orig_home, ".gemini")
+    if mount is None or not mount.rw:
+        return None
+    return mount
+
+
 @contextlib.contextmanager
 def _plan_host(
     req: OneShotRequest,
@@ -90,18 +126,32 @@ def _plan_host(
     agy_session_used: list[tuple[Path, str]],
 ) -> Generator[SpawnPlan, None, None]:
     env = _host_env(req.config, runner=runner)
-    bwrap: str | None = None
-    if active is not None and active.mounts:
-        if IS_WINDOWS:
-            raise ConfigError("launch hook mounts are not supported on Windows")
-        bwrap = shutil.which("bwrap", path=env.get("PATH")) or shutil.which("bwrap")
-        if bwrap is None:
-            raise ConfigError("bwrap not found")
     env_home = home_from_env(env)
     host_home = Path(env_home) if env_home is not None else None
     orig_home = Path(
         os.path.abspath(host_home if host_home is not None else Path.home())
     )
+    is_agy_allowlist = runner == "agy" and isinstance(req.tools, AllowlistTools)
+    bwrap: str | None = None
+    direct_allowlist_gemini: Path | None = None
+    if active is not None and active.mounts:
+        if IS_WINDOWS:
+            raise ConfigError("launch hook mounts are not supported on Windows")
+        found = shutil.which("bwrap", path=env.get("PATH")) or shutil.which("bwrap")
+        agy_gemini_mount = (
+            _single_writable_gemini_mount(active, orig_home)
+            if is_agy_allowlist
+            else None
+        )
+        if agy_gemini_mount is not None:
+            if found is not None and _bwrap_usable(os.path.abspath(found)):
+                bwrap = os.path.abspath(found)
+            else:
+                direct_allowlist_gemini = Path(agy_gemini_mount.src)
+        elif found is None:
+            raise ConfigError("bwrap not found")
+        else:
+            bwrap = os.path.abspath(found)
     _routed, model, effort, gemini_mount = prepare_runner_options(
         req, runner, active, orig_home
     )
@@ -111,7 +161,7 @@ def _plan_host(
             persist_session=req.persist_session,
             resume_id=req.resume_id,
         )
-        if runner == "agy" and isinstance(req.tools, AllowlistTools)
+        if is_agy_allowlist
         else None
     )
     with (
@@ -120,6 +170,7 @@ def _plan_host(
             req.tools,
             host_home=host_home,
             create_cli_state=gemini_mount is None,
+            gemini_dir=direct_allowlist_gemini,
             session_token=session_token,
         ) as allowlist_dir,
         prepare_system_prompt(req.system_prompt) as system_prompt_file,
@@ -163,7 +214,7 @@ def _plan_host(
                 argv=tuple(argv),
                 env=env,
                 cwd=workspace.cwd,
-                bwrap=BwrapWrap(os.path.abspath(bwrap), tuple(opts)),
+                bwrap=BwrapWrap(bwrap, tuple(opts)),
                 secrets=secrets,
             )
             return
