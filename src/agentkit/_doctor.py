@@ -120,6 +120,19 @@ def _is_executable_file(path: Path, *, is_windows: bool) -> bool:
     return is_windows or os.access(path, os.X_OK)
 
 
+def _find_windows_exe(name: str, *, path: str | None = None) -> str | None:
+    return find_command(name, path=path, is_windows=True, pathext=".EXE")
+
+
+def _kernel_path(path: Path) -> Path:
+    expanded = Path(os.path.expanduser(os.fspath(path)))
+    absolute = expanded if expanded.is_absolute() else Path.cwd() / expanded
+    try:
+        return absolute.resolve(strict=True)
+    except OSError:
+        return absolute
+
+
 def _module_summary(active: frozenset[str], *, is_windows: bool) -> DoctorCheck:
     if is_windows:
         usable = sorted(active & WINDOWS_MODULES)
@@ -222,12 +235,29 @@ def check_runtimes(
                     DoctorCheck("runtimes", "node", "ok", f"{raw} ({node_path})")
                 )
 
-    git_path = find_command("git", path=path, is_windows=is_windows)
-    checks.append(
-        DoctorCheck("runtimes", "git", "ok", git_path)
-        if git_path
-        else DoctorCheck("runtimes", "git", "error", "not found on PATH")
-    )
+    if is_windows:
+        git_path = _find_windows_exe("git", path=path)
+        if git_path:
+            checks.append(DoctorCheck("runtimes", "git", "ok", git_path))
+        elif git_wrapper := find_command("git", path=path, is_windows=True):
+            checks.append(
+                DoctorCheck(
+                    "runtimes",
+                    "git",
+                    "error",
+                    f"{git_wrapper} (wrapper; project sync requires git.exe)",
+                    hint="put git.exe on PATH",
+                )
+            )
+        else:
+            checks.append(DoctorCheck("runtimes", "git", "error", "not found on PATH"))
+    else:
+        git_path = find_command("git", path=path, is_windows=False)
+        checks.append(
+            DoctorCheck("runtimes", "git", "ok", git_path)
+            if git_path
+            else DoctorCheck("runtimes", "git", "error", "not found on PATH")
+        )
     return checks, usable_node
 
 
@@ -284,7 +314,13 @@ def check_helpers(
             installed_bin = home / ".agentkit" / "hooks-runner" / binary
             if _is_executable_file(installed_bin, is_windows=is_windows):
                 checks.append(
-                    DoctorCheck("helpers", binary, "ok", f"{installed_bin} (installed)")
+                    DoctorCheck(
+                        "helpers",
+                        binary,
+                        "warn",
+                        f"not found on PATH or checkout (only installed copy at {installed_bin})",
+                        hint=f"put {binary} on PATH, build hooks-rs, or set {env_var}",
+                    )
                 )
                 continue
         checks.append(
@@ -306,33 +342,35 @@ def check_agents(
     checks: list[DoctorCheck] = []
     for runner in _AGENT_CLIS:
         env_var = f"AGENTKIT_{runner.upper()}_BIN"
-        override = os.environ.get(env_var, "").strip()
-        if override:
-            if not _is_executable_file(Path(override), is_windows=is_windows):
-                checks.append(
-                    DoctorCheck(
-                        "agents",
-                        runner,
-                        "error",
-                        f"{env_var} is not an executable file: {override}",
-                    )
-                )
-            elif is_windows and not override.lower().endswith(".exe"):
-                checks.append(
-                    DoctorCheck(
-                        "agents",
-                        runner,
-                        "error",
-                        f"{override} (via {env_var}; Windows launcher requires .exe)",
-                    )
-                )
-            else:
-                checks.append(
-                    DoctorCheck("agents", runner, "ok", f"{override} (via {env_var})")
-                )
-            continue
+        override = os.environ.get(env_var, "")
         if is_windows:
-            exe_found = find_command(f"{runner}.exe", path=path, is_windows=True)
+            if override:
+                if not _is_executable_file(Path(override), is_windows=True):
+                    checks.append(
+                        DoctorCheck(
+                            "agents",
+                            runner,
+                            "error",
+                            f"{env_var} is not an executable file: {override}",
+                        )
+                    )
+                elif not override.lower().endswith(".exe"):
+                    checks.append(
+                        DoctorCheck(
+                            "agents",
+                            runner,
+                            "error",
+                            f"{override} (via {env_var}; Windows launcher requires .exe)",
+                        )
+                    )
+                else:
+                    checks.append(
+                        DoctorCheck(
+                            "agents", runner, "ok", f"{override} (via {env_var})"
+                        )
+                    )
+                continue
+            exe_found = _find_windows_exe(runner, path=path)
             if exe_found:
                 checks.append(DoctorCheck("agents", runner, "ok", exe_found))
                 continue
@@ -351,11 +389,41 @@ def check_agents(
                     DoctorCheck("agents", runner, "warn", "not found on PATH")
                 )
             continue
-        found = find_command(runner, path=path, is_windows=False)
-        if not found:
+
+        on_path = find_command(runner, path=path, is_windows=False)
+        if override:
+            if not _is_executable_file(Path(override), is_windows=False):
+                checks.append(
+                    DoctorCheck(
+                        "agents",
+                        runner,
+                        "error",
+                        f"{env_var} is not an executable file: {override}",
+                    )
+                )
+            elif on_path:
+                checks.append(
+                    DoctorCheck(
+                        "agents",
+                        runner,
+                        "ok",
+                        f"{on_path} (sandbox override: {override} via {env_var})",
+                    )
+                )
+            else:
+                checks.append(
+                    DoctorCheck(
+                        "agents",
+                        runner,
+                        "warn",
+                        f"{override} (via {env_var}; not found on PATH for host runs)",
+                    )
+                )
+            continue
+        if not on_path:
             checks.append(DoctorCheck("agents", runner, "warn", "not found on PATH"))
         else:
-            checks.append(DoctorCheck("agents", runner, "ok", found))
+            checks.append(DoctorCheck("agents", runner, "ok", on_path))
     return checks
 
 
@@ -436,6 +504,8 @@ def check_subscriptions(
         try:
             raw = _read_subscription_file(file_path)
             state = parse_state(file_path, raw)
+        except FileNotFoundError:
+            continue
         except (OSError, SubscriptionError) as exc:
             errors.append(f"{entry.name}: {exc}")
             continue
@@ -508,7 +578,7 @@ def _run_sync_check(
     if runner:
         env.setdefault("AGENTKIT_HOOKS_RUNNER_BIN", runner)
     if is_windows:
-        git_path = find_command("git", is_windows=True)
+        git_path = _find_windows_exe("git")
         env["PATH"] = clean_windows_path(
             env.get("PATH", ""),
             prepend_dir=os.path.dirname(git_path) if git_path else None,
@@ -574,7 +644,7 @@ def check_sync(
         )
     ]
     if project is not None:
-        resolved_project = Path(os.path.expanduser(os.fspath(project))).resolve()
+        resolved_project = _kernel_path(project)
         checks.append(
             _run_sync_check(
                 "project",
@@ -592,16 +662,8 @@ def run_doctor(
     *, home: Path | None = None, project: Path | None = None
 ) -> DoctorReport:
     """Run all read-only host diagnostic checks for home and optional project."""
-    resolved_home = (
-        Path(os.path.expanduser(os.fspath(home))).resolve()
-        if home is not None
-        else Path.home().resolve()
-    )
-    resolved_project = (
-        Path(os.path.expanduser(os.fspath(project))).resolve()
-        if project is not None
-        else None
-    )
+    resolved_home = _kernel_path(home) if home is not None else Path.home().resolve()
+    resolved_project = _kernel_path(project) if project is not None else None
     config_checks = check_config(resolved_home, is_windows=IS_WINDOWS)
     runtime_checks, node_path = check_runtimes()
     helper_checks = check_helpers(resolved_home, is_windows=IS_WINDOWS)

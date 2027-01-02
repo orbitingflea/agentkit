@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -125,6 +126,15 @@ def test_config_and_sync_skipped(tmp_path: Path) -> None:
     assert project_not_dir[1].status == "error"
     assert "not a directory" in project_not_dir[1].summary
 
+    existing_proj = tmp_path / "real-project"
+    existing_proj.mkdir()
+    missing_dotdot = tmp_path / "no-such-parent" / ".." / "real-project"
+    collapsed_check = doctor.check_sync(
+        tmp_path, node_path="/usr/bin/node", project=missing_dotdot
+    )
+    assert collapsed_check[1].status == "error"
+    assert "does not exist" in collapsed_check[1].summary
+
 
 def test_windows_path_parity_skips_cwd_and_accepts_cmd_wrappers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -163,12 +173,12 @@ def test_windows_path_parity_skips_cwd_and_accepts_cmd_wrappers(
     real_run = subprocess.run
 
     def _capture_runtime_run(
-        cmd: list[str], **kwargs: object
+        cmd: list[str], **kwargs: Any
     ) -> subprocess.CompletedProcess[str]:
         env = kwargs.get("env")
         assert isinstance(env, dict)
         runtime_envs.append(dict(env))
-        return real_run(cmd, **kwargs)  # type: ignore[arg-type]
+        return real_run(cmd, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", _capture_runtime_run)
     _, usable_node_hardened = doctor.check_runtimes(
@@ -220,6 +230,24 @@ def test_windows_path_parity_skips_cwd_and_accepts_cmd_wrappers(
     with pytest.raises(ValueError, match="install Node.js"):
         agentkit_cli._settings("check", ["global"])
 
+    git_wrapper_dir = tmp_path / "git-wrapper-bin"
+    _make_cmd_echo(git_wrapper_dir / "node.cmd", "v22.20.0")
+    _make_exec(git_wrapper_dir / "git.cmd", "@echo off\r\n")
+    wrapper_checks, _ = doctor.check_runtimes(
+        is_windows=True, path=str(git_wrapper_dir)
+    )
+    wrapper_by_name = {c.name: c for c in wrapper_checks}
+    assert wrapper_by_name["git"].status == "error"
+    assert "git.exe" in wrapper_by_name["git"].summary
+
+    monkeypatch.setenv("PATHEXT", ".CMD;.BAT")
+    no_exe_pathext_checks, _ = doctor.check_runtimes(
+        is_windows=True, path=str(good_bin)
+    )
+    no_exe_by_name = {c.name: c for c in no_exe_pathext_checks}
+    assert no_exe_by_name["git"].status == "ok"
+    assert no_exe_by_name["git"].summary == str(good_git_exe)
+
 
 def test_check_helpers_and_agents(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -248,6 +276,7 @@ def test_check_helpers_and_agents(
     _make_exec(win_wrapper_dir / "claude.cmd")
     claude_exe = _make_exec(win_exe_dir / "claude.exe")
     _make_exec(win_wrapper_dir / "codex.cmd")
+    monkeypatch.setenv("PATHEXT", ".CMD;.BAT")
     win_agents = {
         c.name: c
         for c in doctor.check_agents(
@@ -267,6 +296,11 @@ def test_check_helpers_and_agents(
     }
     assert override_agents["codex"].status == "error"
     assert "requires .exe" in override_agents["codex"].summary
+    monkeypatch.setenv("AGENTKIT_CODEX_BIN", f"{claude_exe} ")
+    trailing_ws_win = {
+        c.name: c for c in doctor.check_agents(is_windows=True, path=str(win_exe_dir))
+    }
+    assert trailing_ws_win["codex"].status == "error"
     monkeypatch.delenv("AGENTKIT_CODEX_BIN")
 
     if sys.platform == "win32":
@@ -293,10 +327,20 @@ def test_check_helpers_and_agents(
             home, is_windows=False, path=str(empty_bin), repo_root=fake_repo
         )
     }
-    assert found_helpers["agentkit-hooks-runner"].status == "ok"
+    assert found_helpers["agentkit-hooks-runner"].status == "warn"
     assert str(installed_runner) in found_helpers["agentkit-hooks-runner"].summary
     assert found_helpers["agentkit-t3-command-check"].status == "ok"
     assert str(checkout_t3) in found_helpers["agentkit-t3-command-check"].summary
+
+    path_runner = _make_exec(empty_bin / "agentkit-hooks-runner")
+    on_path_helpers = {
+        c.name: c
+        for c in doctor.check_helpers(
+            home, is_windows=False, path=str(empty_bin), repo_root=fake_repo
+        )
+    }
+    assert on_path_helpers["agentkit-hooks-runner"].status == "ok"
+    assert on_path_helpers["agentkit-hooks-runner"].summary == str(path_runner)
 
     monkeypatch.setenv("AGENTKIT_HOOKS_RUNNER_BIN", str(tmp_path / "missing-runner"))
     broken_override = {
@@ -318,13 +362,31 @@ def test_check_helpers_and_agents(
     }
     assert agent_checks["claude"].status == "ok"
     assert agent_checks["claude"].summary == str(claude_bin)
-    assert agent_checks["codex"].status == "ok"
-    assert "AGENTKIT_CODEX_BIN" in agent_checks["codex"].summary
+    assert agent_checks["codex"].status == "warn"
+    assert "not found on PATH for host runs" in agent_checks["codex"].summary
     assert agent_checks["agy"].status == "error"
+
+    codex_path_bin = _make_exec(agent_bin / "codex")
+    both_checks = {
+        c.name: c for c in doctor.check_agents(is_windows=False, path=str(agent_bin))
+    }
+    assert both_checks["codex"].status == "ok"
+    assert str(codex_path_bin) in both_checks["codex"].summary
+    assert "AGENTKIT_CODEX_BIN" in both_checks["codex"].summary
+
+    monkeypatch.setenv("AGENTKIT_CODEX_BIN", f"{codex_override} ")
+    monkeypatch.setenv("AGENTKIT_CLAUDE_BIN", "   ")
+    ws_checks = {
+        c.name: c for c in doctor.check_agents(is_windows=False, path=str(agent_bin))
+    }
+    assert ws_checks["codex"].status == "error"
+    assert ws_checks["claude"].status == "error"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX subscription store checks")
-def test_check_subscriptions_readonly_and_validation(tmp_path: Path) -> None:
+def test_check_subscriptions_readonly_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     home = tmp_path / "home"
     home.mkdir()
 
@@ -382,6 +444,27 @@ def test_check_subscriptions_readonly_and_validation(tmp_path: Path) -> None:
     sym_check = doctor.check_subscriptions(home, is_windows=False)
     assert sym_check[0].status == "error"
     assert any("sym.json" in line for line in sym_check[0].detail)
+
+    link_target.unlink()
+    dangling_check = doctor.check_subscriptions(home, is_windows=False)
+    assert dangling_check[0].status == "error"
+    assert any("sym.json" in line for line in dangling_check[0].detail)
+    (subs_dir / "sym.json").unlink()
+
+    vanishing = subs_dir / "sid-vanish.json"
+    vanishing.write_text("{}", encoding="utf-8")
+    rule_file.write_text("# Rule\n", encoding="utf-8")
+    orig_read = doctor._read_subscription_file
+
+    def _racing_read(path: Path) -> bytes:
+        if path == vanishing:
+            vanishing.unlink()
+        return orig_read(path)
+
+    monkeypatch.setattr(doctor, "_read_subscription_file", _racing_read)
+    raced = doctor.check_subscriptions(home, is_windows=False)
+    assert raced[0].status == "ok"
+    assert raced[0].summary == "1 scope(s), 1 subscribed file(s)"
 
 
 def test_cli_lazy_readonly_and_broken_config(tmp_path: Path) -> None:
