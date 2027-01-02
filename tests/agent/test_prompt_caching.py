@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fakes import (
@@ -13,7 +14,7 @@ from fakes import (
     run_sandbox_env_probe,
 )
 
-from agentkit.agent import LaunchConfig, SandboxWorkspace, run
+from agentkit.agent import ConfigError, LaunchConfig, SandboxWorkspace, run
 from agentkit.agent._host import _host_env
 from agentkit.agent._sandbox import _bwrap_options, _sandbox_env
 
@@ -129,3 +130,45 @@ def test_sandbox_run_propagates_prompt_caching_env(
     )
     expected = "1" if runner == "claude" else None
     assert reply["disable_cache"] == expected
+
+
+_CACHE_VARS = (
+    "DISABLE_PROMPT_CACHING",
+    "FORCE_PROMPT_CACHING_5M",
+    "ENABLE_PROMPT_CACHING_1H",
+)
+
+
+@pytest.mark.parametrize("runner", RUNNER_NAMES)
+@pytest.mark.parametrize("inherited", [(), _CACHE_VARS])
+@pytest.mark.parametrize(
+    ("prompt_caching", "chosen"),
+    [
+        (False, "DISABLE_PROMPT_CACHING"),
+        ("5m", "FORCE_PROMPT_CACHING_5M"),
+        ("1h", "ENABLE_PROMPT_CACHING_1H"),
+        (True, None),
+    ],
+)
+def test_prompt_caching_choice_replaces_inherited_claude_settings(
+    runner: RunnerName,
+    inherited: tuple[str, ...],
+    prompt_caching: Any,
+    chosen: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in _CACHE_VARS:
+        monkeypatch.delenv(name, raising=False)
+    for name in inherited:
+        monkeypatch.setenv(name, "1")
+    config = LaunchConfig(runner=runner, model="m", prompt_caching=prompt_caching)
+    workspace = SandboxWorkspace({}, pass_env=_CACHE_VARS)
+    expected = {chosen} if runner == "claude" and chosen else set(inherited)
+    for env in (_host_env(config), _sandbox_env(config, workspace, "/usr/bin:/bin")):
+        assert {name for name in _CACHE_VARS if env.get(name) == "1"} == expected
+
+
+@pytest.mark.parametrize("value", ["2h", "", 0, 1, None])
+def test_launch_config_rejects_an_unknown_prompt_caching_value(value: Any) -> None:
+    with pytest.raises(ConfigError, match="prompt_caching"):
+        LaunchConfig(runner="claude", model="m", prompt_caching=value)

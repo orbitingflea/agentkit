@@ -7,7 +7,7 @@ import datetime
 import hashlib
 import json
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -184,11 +184,9 @@ def extract_turn_text(
 
 
 def _channel_items(
-    snapshot: SelectorSnapshot, member_ids: Sequence[str]
+    snapshot: SelectorSnapshot, member_ids: Sequence[str], scan_ids: Collection[str]
 ) -> list[tuple[str, str]]:
-    ordered = sorted(
-        (mid for mid in member_ids if mid in snapshot.items), key=item_sort_key
-    )
+    ordered = sorted((mid for mid in member_ids if mid in scan_ids), key=item_sort_key)
     return [(mid, format_item_line(snapshot.items[mid])) for mid in ordered]
 
 
@@ -196,9 +194,11 @@ def build_wave0_specs(
     snapshot: SelectorSnapshot,
     turn_context: str,
     *,
+    scan_ids: Collection[str],
     max_input_tokens: int | None,
     prompt_budget: int | None = None,
 ) -> list[PageSpec]:
+    """Build the Wave 0 requests with only the items of `scan_ids`, a part of `snapshot.items`."""
     routing = snapshot.routing
     matched_chs = [
         ch
@@ -206,9 +206,9 @@ def build_wave0_specs(
         if ch.scan == "matched" and ch.all_members
     ]
     buf_items = [
-        (bid, format_item_line(it))
+        (bid, format_item_line(snapshot.items[bid]))
         for bid in routing.buffer_ids
-        if (it := snapshot.items.get(bid)) is not None
+        if bid in scan_ids
     ]
     specs = paginate_root_requests(
         matched_chs,
@@ -222,7 +222,7 @@ def build_wave0_specs(
         key=lambda c: channel_sort_key(c.slug),
     )
     for ch in always_chs:
-        items = _channel_items(snapshot, ch.all_members)
+        items = _channel_items(snapshot, ch.all_members, scan_ids)
         prefix = "global" if ch.slug == "global" else f"always:{ch.slug}"
         specs.extend(
             paginate_channel_requests(
@@ -242,15 +242,17 @@ def build_wave1_specs(
     slugs: Sequence[str],
     turn_context: str,
     *,
+    scan_ids: Collection[str],
     max_input_tokens: int | None,
     prompt_budget: int | None = None,
 ) -> list[PageSpec]:
+    """Build the Wave 1 requests with only the items of `scan_ids`, a part of `snapshot.items`."""
     specs: list[PageSpec] = []
     for slug in slugs:
         ch = snapshot.routing.channels.get(slug)
         if ch is None:
             continue
-        items = _channel_items(snapshot, ch.all_members)
+        items = _channel_items(snapshot, ch.all_members, scan_ids)
         specs.extend(
             paginate_channel_requests(
                 ch.slug,

@@ -186,3 +186,56 @@ def test_handle_opens_the_best_ranked_channels_up_to_max_channels(
     expected = [f"channel:{slug}" for slug in ranked[:opened]]
     assert [r.key for r in more.requests] == expected
     assert ("max_channels must be an integer" in caplog.text) == warns
+
+
+def test_scans_leave_out_the_items_that_the_session_already_has(tmp_path: Path) -> None:
+    cfg, synced, _, _ = write_paths_config(tmp_path)
+    always, buffered, member = (
+        [synced_id(base), synced_id(base + 1)] for base in (1, 11, 21)
+    )
+    for item_id in (*always, *buffered, *member):
+        _write_item(synced, item_id)
+    _write_channel(synced, "global", "Global rules", always, scan="always")
+    _write_channel(synced, "backend", "Backend services", member)
+    delivered = [always[0], buffered[0], member[0]]
+
+    def _run(session: str, prompt: str) -> tuple[dict[str, str], object]:
+        """Run one selection that picks `delivered`, and return the scan prompts and posts."""
+        event = {
+            "event": "PromptSubmit",
+            "session_id": session,
+            "cwd": str(tmp_path),
+            "prompt": prompt,
+        }
+        ctx = SelectorCtx((event,), None, {"host_config": str(cfg)})
+        wave0 = requests(ctx)
+        root = json.dumps({"channels": ["backend"], "picks": delivered})
+        picks = json.dumps({"picks": delivered})
+        replies = tuple(
+            BatchResult(r.key, _ok_record(root if r.key == "root" else picks))
+            for r in wave0
+        )
+        wave1 = handle(ctx, replies).requests
+        scans = {r.key: r.system_prompt or "" for r in (*wave0, *wave1)}
+        reply = (BatchResult("channel:backend", _ok_record(picks)),)
+        return scans, handle_checked(ctx, reply)
+
+    def _shown(scans: dict[str, str]) -> dict[str, list[str]]:
+        ids = (*always, *buffered, *member)
+        return {key: [i for i in ids if i in text] for key, text in scans.items()}
+
+    everything = {"root": buffered, "global": always, "channel:backend": member}
+    remaining = {key: ids[1:] for key, ids in everything.items()}
+
+    scans, posts = _run("sess-a", "First")
+    assert _shown(scans) == everything
+    assert isinstance(posts, tuple) and len(posts) == 1
+    # A planned post counts as delivered before its receipt arrives.
+    assert _shown(_run("sess-a", "Second")[0]) == remaining
+    posts[0].on_delivered()
+    assert _shown(_run("sess-a", "Third")[0]) == remaining
+    assert _shown(_run("sess-b", "First")[0]) == everything
+
+    _write_item(synced, member[0], summary="Corrected summary")
+    revised = _shown(_run("sess-a", "Fourth")[0])
+    assert revised == {**remaining, "channel:backend": member}

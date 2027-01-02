@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from agentkit.memory import AgentKitMemoryError
-from agentkit.memory._delivery import DeliveryChunk
+from agentkit.memory._delivery import DeliveryChunk, undelivered_ids
+from agentkit.memory._selector_snapshot import SelectorSnapshot
 from agentkit.memory._session_state import (
     _SELECTOR_LOG_FILENAME,
     PendingPost,
@@ -64,6 +65,25 @@ def state_with_unsent(state_dir: Path, session: str) -> _SessionState:
     """Load the state of `session` as it will be after the delivery of all unsent posts."""
     _validate_session_id(session)
     return with_unsent(_load_session_state(_session_path(state_dir, session)))
+
+
+def session_undelivered(
+    item_ids: Sequence[str],
+    snapshot: SelectorSnapshot,
+    *,
+    state_dir: Path,
+    session_id: str,
+) -> tuple[str, ...]:
+    """Return the live items of `item_ids` that a delivery to the session would include now."""
+    state = state_with_unsent(state_dir, session_id)
+    return undelivered_ids(
+        item_ids,
+        snapshot,
+        session_round=state.round,
+        injected=state.injected,
+        read_map=state.read,
+        seen_conflicts=state.seen_conflicts,
+    )
 
 
 def log_delivery(

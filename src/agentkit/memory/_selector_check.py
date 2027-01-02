@@ -8,8 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from agentkit._markdown import render
-from agentkit.memory._delivery import undelivered_ids
-from agentkit.memory._delivery_state import state_with_unsent
+from agentkit.memory._delivery_state import session_undelivered
 from agentkit.memory._hook_policy import worktree_root
 from agentkit.memory._selector_format import (
     PageSpec,
@@ -65,15 +64,9 @@ def build_check_specs(
     prompt_budget: int | None = None,
 ) -> list[PageSpec]:
     """Build the paginated check requests for the candidates that the session does not have yet."""
-    state = state_with_unsent(state_dir, session_id)
     ids = sorted(
-        undelivered_ids(
-            candidates,
-            snapshot,
-            session_round=state.round,
-            injected=state.injected,
-            read_map=state.read,
-            seen_conflicts=state.seen_conflicts,
+        session_undelivered(
+            candidates, snapshot, state_dir=state_dir, session_id=session_id
         )
     )
     if not ids:

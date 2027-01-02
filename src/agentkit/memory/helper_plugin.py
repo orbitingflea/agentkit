@@ -1,7 +1,7 @@
 """Stateless background selector plugin for `agentkit memory` v3 pools.
 
 Wave 0 scans the buffer and the `always` channels, Wave 1 the channels that Wave 0 names, and
-the last wave grades all candidates in one call.
+the last wave grades all candidates in one call. No wave sees an item that the session already has.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from agentkit.memory._delivery import MIN_DELIVERY_GRADE
 from agentkit.memory._delivery_state import (
     confirm_posts,
     load_delivery,
+    session_undelivered,
     state_with_unsent,
 )
 from agentkit.memory._hook_policy import is_organizer_env, is_organizer_payload
@@ -57,6 +58,7 @@ from agentkit.memory._selector_runtime import (
     target_from_ctx,
 )
 from agentkit.memory._selector_snapshot import (
+    SelectorSnapshot,
     extend_selector_snapshot,
     load_selector_snapshot,
 )
@@ -277,6 +279,7 @@ def requests(ctx: Any) -> Sequence[Any]:
     specs = build_wave0_specs(
         snapshot,
         turn_ctx,
+        scan_ids=_scan_ids(snapshot, host_paths, session_id),
         max_input_tokens=max_in,
         prompt_budget=prompt_budget,
     )
@@ -317,10 +320,24 @@ def requests(ctx: Any) -> Sequence[Any]:
     return tuple(map(_batch_request, specs))
 
 
+def _scan_ids(
+    snapshot: SelectorSnapshot, host_paths: HostPaths, session_id: str
+) -> frozenset[str]:
+    return frozenset(
+        session_undelivered(
+            tuple(snapshot.items),
+            snapshot,
+            state_dir=host_paths.state_dir,
+            session_id=session_id,
+        )
+    )
+
+
 def _next_scan(
     run: SelectorRunState,
     nominations: Sequence[Sequence[str]],
     host_paths: HostPaths,
+    session_id: str,
     max_input_tokens: int | None,
     prompt_budget: int | None,
     max_channels: int,
@@ -347,6 +364,7 @@ def _next_scan(
         run.snapshot,
         nominated,
         run.turn_context,
+        scan_ids=_scan_ids(run.snapshot, host_paths, session_id),
         max_input_tokens=max_input_tokens,
         prompt_budget=prompt_budget,
     )
@@ -427,6 +445,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
                 run,
                 parsed.root_nominations,
                 host_paths,
+                session_id,
                 max_in,
                 prompt_budget,
                 _int_option(

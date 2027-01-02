@@ -201,7 +201,7 @@ def test_handle_delivers_replays_and_logs_telemetry(tmp_path: Path) -> None:
         [S999],
         [],
         None,
-        [],
+        [S1],
         [],
         None,
     ]
@@ -427,6 +427,7 @@ def test_replay_while_a_batch_is_planned_loses_no_card(
     for post in _handle_root(ctx, reply):
         post.on_delivered()
     _mark_read(state_dir, ids)
+    _write_item(tmp_path / "synced", S999)  # The only item that is left to scan.
     monkeypatch.setattr("agentkit.memory._replay._MAX_HOOK_REPLY_BYTES", 12_000)
     texts: list[str] = []
 

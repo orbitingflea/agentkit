@@ -42,6 +42,7 @@ from agentkit.agent._types import (
     AllowlistTools,
     ErrorKind,
     FullTools,
+    LaunchConfig,
     LaunchLane,
     OneShotRequest,
     RunnerResult,
@@ -233,6 +234,21 @@ def _find_sandbox_program() -> str:
     if found is None:
         raise ConfigError("bwrap not found")
     return os.path.abspath(found)
+
+
+def set_claude_cache_env(config: LaunchConfig, env: dict[str, str]) -> None:
+    """Select `config.prompt_caching` in the `env` of `claude`; `True` keeps the inherited choice."""
+    if config.prompt_caching is True:
+        return
+    names: dict[bool | str, str] = {
+        False: "DISABLE_PROMPT_CACHING",
+        "5m": "FORCE_PROMPT_CACHING_5M",
+        "1h": "ENABLE_PROMPT_CACHING_1H",
+    }
+    # DISABLE wins over FORCE, and FORCE over ENABLE, so an inherited one could hide the choice.
+    for name in names.values():
+        env.pop(name, None)
+    env[names[config.prompt_caching]] = "1"
 
 
 def resolve_binary(
