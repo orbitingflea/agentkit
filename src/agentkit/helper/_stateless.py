@@ -33,24 +33,29 @@ from agentkit.helper._reply import _LoadedItem, _turn_prompt
 from agentkit.helper._slots import SlotLease
 
 _PERMANENT_ERRORS: frozenset[str] = frozenset({"input_too_large"})
-_BUSY_ERROR_KINDS: frozenset[str] = frozenset({"model_busy", "quota_exhausted"})
+_POOL_BUSY_PREFIX = "launch hook: no_available_account"
 
 
 def _busy_launch_key(
     chosen: Mapping[str, Any],
-) -> tuple[str, str | None, str] | None:
+) -> tuple[str, str, str] | None:
     runner = chosen.get("runner")
-    if not isinstance(runner, str) or not runner:
+    model = chosen.get("model")
+    if (
+        not isinstance(runner, str)
+        or not runner
+        or not isinstance(model, str)
+        or not model
+    ):
         return None
     if chosen.get("extra_env") or chosen.get("secret_env") or chosen.get("binary_path"):
         return None
-    model = chosen.get("model")
     lane = chosen.get("lane")
-    return (
-        runner,
-        model if isinstance(model, str) else None,
-        lane if isinstance(lane, str) and lane else "call",
-    )
+    if lane is None:
+        return (runner, model, "call")
+    if not isinstance(lane, str) or not lane:
+        return None
+    return (runner, model, lane)
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,27 +168,28 @@ def _execute_wave(
     launches = [sample_launch(named_launches.get(r.launch, b.dist)) for r in reqs]
     launch_keys = [_busy_launch_key(chosen) for chosen in launches]
     slots_dir, cap = b.root.state_root / "slots", _config.max_concurrency(b.conf)
-    busy_launches: dict[tuple[str, str | None, str], tuple[str, str]] = {}
+    busy_launches: dict[tuple[str, str, str], str] = {}
 
-    def _run(i: int, lease: SlotLease) -> BatchResult:
+    def _run(i: int, lease: SlotLease, *, wait_ms: int = 0) -> BatchResult:
         return _run_one_request(
             b,
             tools,
             reqs[i],
             launches[i],
             lease,
-            wait_ms=b.lease.wait_ms if (first_wave and i == 0) else 0,
+            wait_ms=wait_ms,
         )
 
-    def _busy_for(i: int) -> tuple[str, str] | None:
+    def _busy_for(i: int) -> str | None:
         key = launch_keys[i]
         return None if key is None else busy_launches.get(key)
 
-    def _short_circuit_result(i: int, err: tuple[str, str]) -> BatchResult:
-        ek, em = err
+    def _short_circuit_result(i: int, msg: str) -> BatchResult:
         return BatchResult(
             key=reqs[i].key,
-            record=_ErrorRecord(status="error", error_kind=ek, error_message=em),
+            record=_ErrorRecord(
+                status="error", error_kind="model_busy", error_message=msg
+            ),
         )
 
     def _record_busy(i: int, result: BatchResult) -> None:
@@ -191,12 +197,14 @@ def _execute_wave(
         if key is None:
             return
         rec = result.record
-        if getattr(rec, "status", None) == "ok":
+        if (
+            getattr(rec, "status", None) == "ok"
+            or getattr(rec, "error_kind", None) != "model_busy"
+        ):
             return
-        ek = getattr(rec, "error_kind", None)
-        if isinstance(ek, str) and ek in _BUSY_ERROR_KINDS:
-            em = getattr(rec, "error_message", None)
-            busy_launches.setdefault(key, (ek, em if isinstance(em, str) else ""))
+        em = getattr(rec, "error_message", None)
+        if isinstance(em, str) and em.startswith(_POOL_BUSY_PREFIX):
+            busy_launches.setdefault(key, em)
 
     extras: list[SlotLease] = []
     try:
@@ -210,7 +218,8 @@ def _execute_wave(
                 if (busy := _busy_for(i)) is not None:
                     seq_out.append(_short_circuit_result(i, busy))
                     continue
-                res = _run(i, b.lease)
+                wait_ms = b.lease.wait_ms if (first_wave and i == 0) else 0
+                res = _run(i, b.lease, wait_ms=wait_ms)
                 _record_busy(i, res)
                 seq_out.append(res)
             return tuple(seq_out), time.time()
@@ -253,15 +262,18 @@ def _execute_wave(
                 if lease is not None:
                     lease.release()
 
+        main_wait = b.lease.wait_ms if first_wave else 0
         with ThreadPoolExecutor(max_workers=len(extras)) as pool:
             futs = [pool.submit(_worker, lease) for lease in extras]
             with lock:
                 if (busy0 := _busy_for(0)) is not None:
                     out[0] = _short_circuit_result(0, busy0)
             if busy0 is None:
-                _finish(0, _run(0, b.lease))
+                _finish(0, _run(0, b.lease, wait_ms=main_wait))
+                main_wait = 0
             while (i := _claim()) is not None:
-                _finish(i, _run(i, b.lease))
+                _finish(i, _run(i, b.lease, wait_ms=main_wait))
+                main_wait = 0
             for fut in futs:
                 fut.result()
     finally:

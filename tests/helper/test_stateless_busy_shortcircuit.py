@@ -1,4 +1,4 @@
-"""Tests for same-launch wave short-circuiting after model_busy / quota_exhausted."""
+"""Tests for same-launch wave short-circuiting after launch-hook pool exhaustion."""
 
 from __future__ import annotations
 
@@ -25,12 +25,10 @@ def _queue(root: Path, ev: dict[str, Any], name: str = "1.json") -> None:
     (root / "queue" / name).write_text(json.dumps(ev), encoding="utf-8")
 
 
-@pytest.mark.parametrize("error_kind", ["model_busy", "quota_exhausted"])
 def test_sequential_wave_short_circuits_same_launch_and_preserves_retry_after(
     tree: Any,
     monkeypatch: pytest.MonkeyPatch,
     plugin: Any,
-    error_kind: str,
 ) -> None:
     busy_msg = "launch hook: no_available_account (retry_after_s=45)"
     calls: list[dict[str, Any]] = []
@@ -45,11 +43,11 @@ def test_sequential_wave_short_circuits_same_launch_and_preserves_retry_after(
             return make_result(
                 status="error",
                 reply=None,
-                error_kind=error_kind,
+                error_kind="model_busy",
                 error_message=busy_msg,
                 call_id="c1",
             )
-        raise AssertionError(f"unexpected call after {error_kind}: {prompt}")
+        raise AssertionError(f"unexpected call after pool exhaustion: {prompt}")
 
     monkeypatch.setattr(_agent, "run_once", fake_run_once(_reply, calls=calls))
     mod = plugin.register(
@@ -61,10 +59,10 @@ def test_sequential_wave_short_circuits_same_launch_and_preserves_retry_after(
                 BatchRequest(f"k{i}", None, f"p{i}") for i in range(4)
             ),
         ),
-        name=f"sc_seq_{error_kind}",
+        name="sc_seq_pool_busy",
     )
-    root = tree.state_root / f"seq-{error_kind}" / "batch"
-    _queue(root, _ev(f"s-seq-{error_kind}"))
+    root = tree.state_root / "seq-pool-busy" / "batch"
+    _queue(root, _ev("s-seq-pool-busy"))
     conf = helper_conf(
         {"p": mod},
         helper="batch",
@@ -82,7 +80,7 @@ def test_sequential_wave_short_circuits_same_launch_and_preserves_retry_after(
     assert results[0].record.status == "ok"
     for r in results[1:]:
         assert r.record.status == "error"
-        assert r.record.error_kind == error_kind
+        assert r.record.error_kind == "model_busy"
         assert r.record.error_message == busy_msg
     for r in results[2:]:
         assert r.record.ok is False
@@ -322,20 +320,44 @@ def test_mixed_model_runner_and_lane_do_not_short_circuit_other_launches(
 
 
 @pytest.mark.parametrize(
-    ("launch", "first_error"),
+    ("launch", "first_error", "first_msg"),
     [
-        ({"model": "m"}, "model_busy"),
-        ({"runner": "", "model": "m"}, "model_busy"),
-        ({"runner": "claude", "model": "claude-haiku-5-5"}, "timed_out"),
-        ({"runner": "claude", "model": "claude-haiku-5-5"}, "input_too_large"),
+        ({"model": "m"}, "model_busy", "launch hook: no_available_account"),
+        (
+            {"runner": "", "model": "m"},
+            "model_busy",
+            "launch hook: no_available_account",
+        ),
+        (
+            {"runner": "claude", "model": "claude-haiku-5-5", "lane": ""},
+            "model_busy",
+            "launch hook: no_available_account",
+        ),
+        (
+            {"runner": "claude", "model": "claude-haiku-5-5"},
+            "model_busy",
+            "529 overloaded_error",
+        ),
+        (
+            {"runner": "claude", "model": "claude-haiku-5-5"},
+            "quota_exhausted",
+            "usage limit reached for account",
+        ),
+        ({"runner": "claude", "model": "claude-haiku-5-5"}, "timed_out", "timed_out"),
+        (
+            {"runner": "claude", "model": "claude-haiku-5-5"},
+            "input_too_large",
+            "input_too_large",
+        ),
     ],
 )
-def test_missing_runner_and_non_busy_errors_do_not_short_circuit(
+def test_non_pool_errors_and_invalid_launches_do_not_short_circuit(
     tree: Any,
     monkeypatch: pytest.MonkeyPatch,
     plugin: Any,
     launch: dict[str, Any],
     first_error: str,
+    first_msg: str,
 ) -> None:
     calls: list[dict[str, Any]] = []
     handled: list[tuple[BatchResult, ...]] = []
@@ -348,13 +370,13 @@ def test_missing_runner_and_non_busy_errors_do_not_short_circuit(
                 status="error",
                 reply=None,
                 error_kind=first_error,
-                error_message=first_error,
+                error_message=first_msg,
                 call_id="c0",
             )
         return make_result(call_id="c1", reply="ok-1")
 
     monkeypatch.setattr(_agent, "run_once", fake_run_once(_reply, calls=calls))
-    slug = f"{launch.get('runner', 'none')}_{first_error}"
+    slug = f"{launch.get('runner', 'none')}_{launch.get('lane', 'd')}_{first_error}_{len(first_msg)}"
     mod = plugin.register(
         Plugin(
             lambda _c: "",
