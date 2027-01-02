@@ -1214,3 +1214,26 @@ def test_push_gate_preserves_local_destination_in_sentinel_stage(
     assert git(out_bare, "rev-parse", "refs/heads/main") == head_sha
     assert second_bare.is_dir()
     assert git(second_bare, "rev-parse", "refs/heads/main") == head_sha
+
+    # 6. Named remote whose first pushurl equals its name still protects later pushurls.
+    mirror_first = init_bare(work / "mirror")
+    mirror_stage = _holder("agentkit-review-push-gate-mirror")
+    mirror_second = init_bare(mirror_stage / "second.git")
+    git(work, "remote", "add", "mirror", "mirror")
+    git(work, "remote", "set-url", "--add", "--push", "mirror", "mirror")
+    git(work, "remote", "set-url", "--add", "--push", "mirror", str(mirror_second))
+    stale3 = _holder("agentkit-review-push-gate-stale3")
+
+    err_mirror = io.StringIO()
+    rc_mirror = run_git_push_gate(
+        ["-C", str(work), "push", "mirror", "main"],
+        host_config=host_toml,
+        runner_override={"fake": leak_runner()},
+        stderr=err_mirror,
+        execute=True,
+    )
+    assert rc_mirror == 0, err_mirror.getvalue()
+    assert not stale3.exists()
+    assert git(mirror_first, "rev-parse", "refs/heads/main") == head_sha
+    assert mirror_second.is_dir()
+    assert git(mirror_second, "rev-parse", "refs/heads/main") == head_sha

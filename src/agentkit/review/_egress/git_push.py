@@ -231,7 +231,7 @@ def _push_remote_urls(
 ) -> list[str]:
     """Return remote_url plus configured push URLs for remote_name if it is a named remote."""
     urls: list[str] = [remote_url]
-    if remote_name and remote_name != remote_url:
+    if remote_name:
         proc = subprocess.run(
             [
                 real_git,
@@ -325,7 +325,7 @@ def _read_bounded(conn: socket.socket, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-def _serve_hook_socket_named(
+def _serve_hook_socket(
     sock: socket.socket,
     on_invocation: Callable[[str, str, bytes], bool],
     err_out: TextIO,
@@ -349,18 +349,6 @@ def _serve_hook_socket_named(
                 print(f"error: git push blocked: {exc}", file=err_out)
             with contextlib.suppress(OSError):
                 conn.sendall(b"OK" if allow else b"BLOCK")
-
-
-def _serve_hook_socket(
-    sock: socket.socket,
-    on_invocation: Callable[[str, bytes], bool],
-    err_out: TextIO,
-) -> None:
-    _serve_hook_socket_named(
-        sock,
-        lambda _name, url, body: on_invocation(url, body),
-        err_out,
-    )
 
 
 def _check_invocation(
@@ -650,7 +638,7 @@ def run_git_push_gate(
             return allow
 
         listener = threading.Thread(
-            target=_serve_hook_socket_named,
+            target=_serve_hook_socket,
             args=(srv, _on_invocation, err_out),
             daemon=True,
         )

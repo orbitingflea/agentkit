@@ -34,11 +34,11 @@ def test_serve_hook_socket_wakes_on_shutdown_after_request() -> None:
         srv.listen(4)
         assert srv.gettimeout() is None
 
-        seen: list[tuple[str, bytes]] = []
+        seen: list[tuple[str, str, bytes]] = []
         err = io.StringIO()
 
-        def _on_invocation(remote_url: str, body: bytes) -> bool:
-            seen.append((remote_url, body))
+        def _on_invocation(remote_name: str, remote_url: str, body: bytes) -> bool:
+            seen.append((remote_name, remote_url, body))
             return True
 
         listener = threading.Thread(
@@ -57,7 +57,7 @@ def test_serve_hook_socket_wakes_on_shutdown_after_request() -> None:
         srv.shutdown(socket.SHUT_RDWR)
         listener.join(timeout=2.0)
         assert not listener.is_alive()
-        assert seen == [("https://example.com/r.git", b"refs/heads/main\n")]
+        assert seen == [("origin", "https://example.com/r.git", b"refs/heads/main\n")]
         assert err.getvalue() == ""
 
 
@@ -70,7 +70,7 @@ def test_serve_hook_socket_exits_when_shutdown_precedes_accept() -> None:
 
         listener = threading.Thread(
             target=git_push._serve_hook_socket,
-            args=(srv, lambda _u, _b: True, io.StringIO()),
+            args=(srv, lambda _n, _u, _b: True, io.StringIO()),
             daemon=True,
         )
         listener.start()
