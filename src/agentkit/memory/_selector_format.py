@@ -27,12 +27,13 @@ def _est_tokens(text: str) -> int:
 
 @dataclass(frozen=True, slots=True)
 class PageSpec:
-    """One paginated selector request with the exact item IDs presented on it."""
+    """One paginated selector request with the exact item IDs and channel slugs on it."""
 
     key: str
     system_prompt: str
     user_prompt: str
     item_ids: frozenset[str] = frozenset()
+    channel_slugs: frozenset[str] = frozenset()
 
 
 def available_input_tokens(
@@ -164,9 +165,20 @@ def paginate_root_requests(
         return []
     from agentkit.memory._selector_parse import RANKED_CHANNELS
 
-    root_system_header = render("memory/selector#root", count=RANKED_CHANNELS)
+    has_channels = bool(matched_channels)
+    root_system_header = (
+        render(
+            "memory/selector#root",
+            count=min(RANKED_CHANNELS, len(matched_channels)),
+        )
+        if has_channels
+        else render("memory/selector#root_empty")
+    )
     budget = available_input_tokens(max_input_tokens, prompt_budget=prompt_budget)
-    reply_format = render("memory/selector#router_reply")
+    picks_reply_format = render("memory/selector#reply")
+    reply_format = (
+        render("memory/selector#router_reply") if has_channels else picks_reply_format
+    )
     buf_hdr = "\n\n" + render("memory/selector#buffer") + "\n"
     none_tok = _est_tokens("\n(none on this page)")
     static_tok = (
@@ -182,6 +194,9 @@ def paginate_root_requests(
     min_catalog = min(64, max(1, avail // 2))
     ctx_text = _truncate_to_tokens(turn_context, avail - min_catalog, keep_tail=True)
     user_base = _scan_prompt(ctx_text, reply_format)
+    user_picks_only = (
+        _scan_prompt(ctx_text, picks_reply_format) if has_channels else user_base
+    )
     remaining = (
         budget
         - _est_tokens(root_system_header)
@@ -194,38 +209,41 @@ def paginate_root_requests(
         return []
 
     label_entries: list[tuple[str | None, str]] = [
-        (None, render("memory/selector#label", slug=ch.slug, label=ch.label))
+        (ch.slug, render("memory/selector#label", slug=ch.slug, label=ch.label))
         for ch in sorted(matched_channels, key=lambda c: c.slug)
     ]
     buf_entries: list[tuple[str | None, str]] = [(iid, ln) for iid, ln in buffer_items]
     total_label_tok = sum(_est_tokens("\n" + ln) for _, ln in label_entries)
     total_buf_tok = sum(_est_tokens("\n" + ln) for _, ln in buf_entries)
 
-    page_pairs: list[tuple[tuple[str, ...], tuple[str, ...], frozenset[str]]] = []
+    page_pairs: list[
+        tuple[tuple[str, ...], frozenset[str], tuple[str, ...], frozenset[str]]
+    ] = []
     if total_label_tok + total_buf_tok <= remaining:
         page_pairs.append(
             (
                 tuple(ln for _, ln in label_entries),
+                frozenset(ch.slug for ch in matched_channels),
                 tuple(ln for _, ln in buf_entries),
                 frozenset(iid for iid, _ in buffer_items),
             )
         )
     elif label_entries and buf_entries and remaining < 64:
         for bufs, bids in _pack_entries(buf_entries, remaining):
-            page_pairs.append(((), bufs, bids))
-        for lbls, _ in _pack_entries(label_entries, remaining):
-            page_pairs.append((lbls, (), frozenset()))
+            page_pairs.append(((), frozenset(), bufs, bids))
+        for lbls, slugs in _pack_entries(label_entries, remaining):
+            page_pairs.append((lbls, slugs, (), frozenset()))
     else:
         label_budget = (
             (remaining // 2) if (label_entries and buf_entries) else remaining
         )
         label_pages = (
-            [p for p, _ in _pack_entries(label_entries, label_budget)]
+            _pack_entries(label_entries, label_budget)
             if label_entries
-            else [()]
+            else [((), frozenset())]
         )
         max_label_tok = max(
-            (sum(_est_tokens("\n" + ln) for ln in page) for page in label_pages),
+            (sum(_est_tokens("\n" + ln) for ln in page) for page, _ in label_pages),
             default=0,
         )
         buf_budget = max(1, remaining - max_label_tok)
@@ -236,23 +254,27 @@ def paginate_root_requests(
         )
         page_count = max(len(label_pages), len(buf_pages))
         for idx in range(page_count):
-            lbls = label_pages[idx] if idx < len(label_pages) else ()
+            lbls, slugs = (
+                label_pages[idx] if idx < len(label_pages) else ((), frozenset())
+            )
             bufs, bids = buf_pages[idx] if idx < len(buf_pages) else ((), frozenset())
-            page_pairs.append((lbls, bufs, bids))
+            page_pairs.append((lbls, slugs, bufs, bids))
 
     out: list[PageSpec] = []
     total_pages = len(page_pairs)
-    for idx, (lbls, bufs, bids) in enumerate(page_pairs):
+    for idx, (lbls, slugs, bufs, bids) in enumerate(page_pairs):
         if lbls:
             count = min(RANKED_CHANNELS, len(lbls))
             sys_lines = [render("memory/selector#root", count=count), *lbls]
+            user_prompt = user_base
         else:
             sys_lines = [render("memory/selector#root_empty"), "(none on this page)"]
+            user_prompt = user_picks_only
         sys_prompt = "\n".join(sys_lines)
         if bufs:
             sys_prompt += buf_hdr + "\n".join(bufs)
         key = "root" if total_pages == 1 else f"root#{idx + 1}"
-        out.append(PageSpec(key, sys_prompt, user_base, bids))
+        out.append(PageSpec(key, sys_prompt, user_prompt, bids, slugs))
     return out
 
 
