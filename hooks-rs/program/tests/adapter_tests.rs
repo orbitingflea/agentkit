@@ -78,11 +78,10 @@ fn codex_audio_eviction_fires_no_postcompact() {
         )
     };
     // The run is empty when no PostCompact hook fired.
-    let restores = |lines: &[Value]| {
-        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-        // Codex can still be writing a later record.
-        let text = text + r#"{"type":"response_i"#;
-        fs::write(&transcript, text).unwrap();
+    let restores_raw = |raw: &str, expect_error: bool| {
+        let error_log = home.join(".agentkit").join("state").join("errors.jsonl");
+        let _ = fs::remove_file(&error_log);
+        fs::write(&transcript, raw).unwrap();
         let mut start = recorded_payloads()["codex"]["sessionStartAfterCompaction"].clone();
         start["transcript_path"] = json!(transcript);
         start["cwd"] = json!(root);
@@ -93,7 +92,18 @@ fn codex_audio_eviction_fires_no_postcompact() {
             home.to_str(),
         );
         assert!(out.is_empty() || out.contains("restored"), "{out}");
+        let logged = fs::read_to_string(&error_log).unwrap_or_default();
+        if expect_error {
+            assert!(!logged.is_empty(), "expected rollout parse error");
+        } else {
+            assert!(logged.is_empty(), "unexpected hook errors: {logged}");
+        }
         !out.is_empty()
+    };
+    let restores = |lines: &[Value]| {
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        // Codex can still be writing a later record.
+        restores_raw(&(text + r#"{"type":"response_i"#), false)
     };
 
     // Longer than one read of the backward scan, as real base64 clips are.
@@ -135,8 +145,62 @@ fn codex_audio_eviction_fires_no_postcompact() {
         eviction_before_reply,
         after.clone()
     ]));
-    assert!(restores(&[eviction, new_window, after.clone()]));
-    assert!(restores(&[after]));
+    assert!(restores(&[eviction.clone(), new_window, after.clone()]));
+    assert!(restores(&[after.clone()]));
+
+    assert!(restores_raw(
+        &format!(
+            "{eviction}\n{after}\n{{\"timestamp\":\"2026-12-29T22:45:00Z\",\"type\":\"compacted\",\"payload\":{{\"message\":\"\""
+        ),
+        false,
+    ));
+    assert!(restores_raw(
+        &format!("{eviction}\n{after}\n{{\"timestamp\":\"2026-12-29T22:45:00Z\",\"type\":\"comp"),
+        false,
+    ));
+    assert!(restores_raw(
+        &format!("{eviction}\n{after}\n{{\"timestamp\":\"2026-12-29T22:45:00Z\""),
+        false,
+    ));
+    assert!(!restores_raw(
+        &format!(
+            "{eviction}\n{after}\n{{\"payload\":{{\"type\":\"compacted\"}},\"type\":\"response_item\",\"extra\":"
+        ),
+        false,
+    ));
+    let large_partial_other = format!(
+        "{eviction}\n{after}\n{{\"type\":\"response_item\",\"audio\":\"{}",
+        "A".repeat(200_000)
+    );
+    assert!(!restores_raw(&large_partial_other, false));
+    let large_partial_compacted = format!(
+        "{eviction}\n{after}\n{{\"type\":\"compacted\",\"payload\":\"{}",
+        "A".repeat(200_000)
+    );
+    assert!(restores_raw(&large_partial_compacted, false));
+    assert!(!restores_raw(
+        &format!("{eviction}\r\n\r\n{after}\n\n"),
+        false,
+    ));
+    assert!(!restores_raw(&format!("{eviction}\n{clip}\n{after}\n"), false));
+    assert!(restores_raw(
+        &format!("{eviction}\n{{\"payload\":{{\"compaction_response_id\":\"resp_1\"}}}}\n"),
+        true,
+    ));
+    assert!(restores_raw(
+        &format!("{eviction}\n{{\"type\":\"response_i\n"),
+        true,
+    ));
+    assert!(restores_raw(
+        &format!("{eviction}\n{{\"type\":\"response_item\",\"type\":\"compacted\"}}\n"),
+        true,
+    ));
+    assert!(restores_raw(
+        r#"{"timestamp":"2026-12-29T22:44:26.745Z","type":"compacted","payload":{"replacement_history":[{"type":"message","role":"assistant"},{"role":"user"}],"compaction_response_id":null}}
+"#,
+        true,
+    ));
+
     let _ = fs::remove_dir_all(&root);
 }
 
