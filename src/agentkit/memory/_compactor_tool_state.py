@@ -15,12 +15,14 @@ from agentkit.memory._compactor_context import (
     record_compactor_notes,
 )
 from agentkit.memory._ids import pool_for_item_id, validate_item_id
+from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._locks import atomic_write_json, iter_jsonl
 from agentkit.memory._pool_server import received_sources
+from agentkit.memory._routing import resolve_pool_redirect
 from agentkit.memory._runners import _scrub_secret_text
 from agentkit.memory._session import _ItemMissingError, show_source
 from agentkit.memory._source import ResolvedSource, load_receipts
-from agentkit.memory._store import item_rel_path
+from agentkit.memory._store import item_rel_path, verify_v3_store
 
 
 @dataclass(slots=True)
@@ -85,6 +87,20 @@ def item_to_dict(
     return out
 
 
+def _all_live_synced_redirect_targets(
+    synced: Path, state_dir: Path, item_id: str
+) -> tuple[str, ...]:
+    try:
+        with read_locked_pools(state_dir, synced=True):
+            verify_v3_store(synced, Pool.SYNCED)
+            targets, live_targets = resolve_pool_redirect(synced, Pool.SYNCED, item_id)
+    except (AgentKitMemoryError, OSError):
+        return ()
+    if targets and len(live_targets) == len(targets):
+        return live_targets
+    return ()
+
+
 def verify_requested_sources(
     targets: Sequence[str],
     *,
@@ -100,6 +116,7 @@ def verify_requested_sources(
     """Resolve requested item sources via `show_source()`, issuing receipts for verified hits."""
     lines: list[str] = []
     unverified_count = 0
+    resolved_synced_targets: set[str] = set()
 
     def _show(local_root: Path | None, item_id: str) -> tuple[ResolvedSource, ...]:
         return show_source(
@@ -112,7 +129,53 @@ def verify_requested_sources(
             state_dir=state_dir,
         )
 
+    def _record_results(
+        item_id: str,
+        results: tuple[ResolvedSource, ...],
+        *,
+        is_live_synced: bool,
+        is_blocked: bool = False,
+    ) -> None:
+        nonlocal unverified_count
+        if any(r.verified for r in results):
+            if is_live_synced and verified_synced_revs is not None:
+                for receipt in reversed(load_receipts(receipt_log)):
+                    if receipt.item_id == item_id:
+                        verified_synced_revs.setdefault(
+                            item_rel_path(item_id), receipt.item_rev
+                        )
+                        break
+            lines.extend(
+                (
+                    render(
+                        "memory/wake#verified",
+                        id=item_id,
+                        ref=r.ref,
+                        excerpt=_scrub_secret_text(r.excerpt),
+                    )
+                    if r.verified
+                    else render(
+                        "memory/wake#unchecked", id=item_id, ref=r.ref, reason=r.reason
+                    )
+                )
+                for r in results
+            )
+            return
+        unverified_count += 1
+        is_lost = {r.reason for r in results} == {"source_not_in_store"}
+        if is_blocked:
+            lines.append(render("memory/wake#blocked", id=item_id))
+        elif is_lost and {r.ref for r in results} <= received_sources(
+            state_dir, item_id
+        ):
+            lines.append(render("memory/wake#not_in_store", id=item_id))
+        else:
+            reasons = ", ".join(r.reason or "unverified" for r in results) or "none"
+            lines.append(render("memory/wake#unverified", id=item_id, error=reasons))
+
     for tid in dict.fromkeys(target.strip() for target in targets):
+        if tid in resolved_synced_targets:
+            continue
         is_live_synced = False
         try:
             item_pool = pool_for_item_id(validate_item_id(tid))
@@ -124,6 +187,37 @@ def verify_requested_sources(
                     results = _show(None, tid)
                     is_live_synced = True
                 except _ItemMissingError:
+                    live_targets = _all_live_synced_redirect_targets(
+                        synced, state_dir, tid
+                    )
+                    if live_targets:
+                        lines.append(
+                            render(
+                                "memory/wake#redirected",
+                                id=tid,
+                                targets=", ".join(live_targets),
+                            )
+                        )
+                        for target_id in live_targets:
+                            if target_id in resolved_synced_targets:
+                                continue
+                            resolved_synced_targets.add(target_id)
+                            try:
+                                target_results = _show(None, target_id)
+                            except AgentKitMemoryError as exc:
+                                lines.append(
+                                    render(
+                                        "memory/wake#unverified",
+                                        id=target_id,
+                                        error=exc,
+                                    )
+                                )
+                                unverified_count += 1
+                                continue
+                            _record_results(
+                                target_id, target_results, is_live_synced=True
+                            )
+                        continue
                     results = _show(local, tid)
             else:
                 results = _show(local if pool is Pool.LOCAL else None, tid)
@@ -131,39 +225,11 @@ def verify_requested_sources(
             lines.append(render("memory/wake#unverified", id=tid, error=exc))
             unverified_count += 1
             continue
-        if any(r.verified for r in results):
-            if is_live_synced and verified_synced_revs is not None:
-                for receipt in reversed(load_receipts(receipt_log)):
-                    if receipt.item_id == tid:
-                        verified_synced_revs.setdefault(
-                            item_rel_path(tid), receipt.item_rev
-                        )
-                        break
-            lines.extend(
-                (
-                    render(
-                        "memory/wake#verified",
-                        id=tid,
-                        ref=r.ref,
-                        excerpt=_scrub_secret_text(r.excerpt),
-                    )
-                    if r.verified
-                    else render(
-                        "memory/wake#unchecked", id=tid, ref=r.ref, reason=r.reason
-                    )
-                )
-                for r in results
-            )
-            continue
-        unverified_count += 1
-        is_lost = {r.reason for r in results} == {"source_not_in_store"}
-        if is_blocked:
-            lines.append(render("memory/wake#blocked", id=tid))
-        elif is_lost and {r.ref for r in results} <= received_sources(state_dir, tid):
-            lines.append(render("memory/wake#not_in_store", id=tid))
-        else:
-            reasons = ", ".join(r.reason or "unverified" for r in results) or "none"
-            lines.append(render("memory/wake#unverified", id=tid, error=reasons))
+        if is_live_synced:
+            resolved_synced_targets.add(tid)
+        _record_results(
+            tid, results, is_live_synced=is_live_synced, is_blocked=is_blocked
+        )
     return "\n".join(lines), unverified_count
 
 

@@ -249,25 +249,38 @@ class CompactorToolSession:
         if s_item is not None:
             self.seen_synced_revs[item_rel_path(iid)] = s_item.revision.sha256
             return _ok_json(item_to_dict(s_item, read_only=True))
+        try:
+            targets = resolve_redirect(iid, snap.synced_redirects)
+        except ValidationError:
+            targets = ()
+        live_targets = [t for t in targets if t in snap.synced_items]
         for rec in snap.routing.conflicts:
             if rec.id_b == iid and rec.partner_snapshot is not None:
                 self.seen_synced_revs.pop(item_rel_path(iid), None)
-                try:
-                    targets = resolve_redirect(iid, snap.synced_redirects)
-                except ValidationError:
-                    targets = ()
                 for target_id in targets:
                     if target_id not in snap.synced_items:
                         self.seen_synced_revs.pop(item_rel_path(target_id), None)
-                return _ok_json(
-                    {
-                        "id": iid,
-                        "pool": Pool.SYNCED.value,
-                        "state": rec.status,
-                        "read_only": True,
-                        "partner_snapshot": rec.partner_snapshot.to_dict(),
-                    }
-                )
+                payload: dict[str, Any] = {
+                    "id": iid,
+                    "pool": Pool.SYNCED.value,
+                    "state": rec.status,
+                    "read_only": True,
+                    "partner_snapshot": rec.partner_snapshot.to_dict(),
+                }
+                if live_targets:
+                    payload["redirected_to"] = live_targets
+                return _ok_json(payload)
+        if live_targets:
+            self.seen_synced_revs.pop(item_rel_path(iid), None)
+            return _ok_json(
+                {
+                    "id": iid,
+                    "pool": Pool.SYNCED.value,
+                    "state": "redirected",
+                    "read_only": True,
+                    "redirected_to": live_targets,
+                }
+            )
         raise ValidationError(f"synced item not found: {iid}")
 
     def verify_source(self, args: Mapping[str, Any]) -> McpToolReply:

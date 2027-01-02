@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import itertools
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +141,7 @@ class OpState:
             (c.id_a, c.id_b): c for c in routing.conflicts
         }
         self.redirects: list[RedirectEntry] = list(routing.redirects)
+        self._initial_redirect_count: int = len(self.redirects)
         self.existing_redir_olds: set[str] = {r.old_id for r in self.redirects}
         self.initial_buffer: set[str] = set(routing.buffer_ids)
         self.all_seen_ids: set[str] = set(self.live_items) | self.existing_redir_olds
@@ -281,16 +283,17 @@ class OpState:
             self.synced_read_deps[item_rel_path(id_b)] = s_item.revision.sha256
             rev_b = s_item.revision.sha256
             snap = partner_snapshot_from_item(s_item)
-        if (id_a, id_b) not in self.conflicts:
-            self.conflicts[(id_a, id_b)] = ConflictRecord(
-                id_a=id_a,
-                id_b=id_b,
-                rev_a=hashlib.sha256(self.item_bytes[id_a]).hexdigest(),
-                rev_b=rev_b,
-                noted_at=self.now_iso,
-                status="open",
-                partner_snapshot=snap,
-            )
+        existing = self.conflicts.get((id_a, id_b))
+        self.conflicts[(id_a, id_b)] = ConflictRecord(
+            id_a=id_a,
+            id_b=id_b,
+            rev_a=hashlib.sha256(self.item_bytes[id_a]).hexdigest(),
+            rev_b=rev_b,
+            noted_at=existing.noted_at if existing is not None else self.now_iso,
+            recheck_after=existing.recheck_after if existing is not None else None,
+            status="open",
+            partner_snapshot=snap,
+        )
 
     def apply_resolve_conflict(self, raw_op: Mapping[str, Any]) -> None:
         id_x = validate_item_id(req_str(raw_op, "id_a", "resolve_conflict"))
@@ -317,7 +320,101 @@ class OpState:
                 if loser in self.initial_buffer and loser not in self.discarded_buffer:
                     self.discarded_buffer.append(loser)
 
+    def _live_own_rev(self, iid: str, fallback: str) -> str:
+        raw = self.item_bytes.get(iid)
+        if raw is None or raw == self.before_files.get(item_rel_path(iid)):
+            return fallback
+        return hashlib.sha256(raw).hexdigest()
+
+    def _reconcile_conflicts(self) -> None:
+        batch_redirs = {
+            r.old_id: r for r in self.redirects[self._initial_redirect_count :]
+        }
+        rebuilt: dict[tuple[str, str], ConflictRecord] = {}
+        redirected: list[ConflictRecord] = []
+
+        for pair, rec in sorted(
+            self.conflicts.items(),
+            key=lambda kv: (item_sort_key(kv[0][0]), item_sort_key(kv[0][1])),
+        ):
+            if rec.id_a in batch_redirs or rec.id_b in batch_redirs:
+                redirected.append(rec)
+                continue
+            rev_a = self._live_own_rev(rec.id_a, rec.rev_a)
+            rev_b = (
+                self._live_own_rev(rec.id_b, rec.rev_b)
+                if pool_for_item_id(rec.id_b) is self.pool
+                else rec.rev_b
+            )
+            rebuilt[pair] = (
+                replace(rec, rev_a=rev_a, rev_b=rev_b)
+                if (rev_a, rev_b) != (rec.rev_a, rec.rev_b)
+                else rec
+            )
+
+        for rec in redirected:
+            targets_a = (
+                resolve_redirect(rec.id_a, batch_redirs)
+                if rec.id_a in batch_redirs
+                else (rec.id_a,)
+            )
+            targets_b = (
+                resolve_redirect(rec.id_b, batch_redirs)
+                if rec.id_b in batch_redirs
+                else (rec.id_b,)
+            )
+            live_a = tuple(t for t in targets_a if t in self.live_items)
+            is_cross_pool = pool_for_item_id(rec.id_b) is not self.pool
+            live_b = (
+                (rec.id_b,)
+                if is_cross_pool
+                else tuple(t for t in targets_b if t in self.live_items)
+            )
+            if not live_a or not live_b:
+                rebuilt[(rec.id_a, rec.id_b)] = rec
+                continue
+            if set(live_a) == set(live_b):
+                if item_rel_path(rec.id_a) in self.before_files and (
+                    is_cross_pool or item_rel_path(rec.id_b) in self.before_files
+                ):
+                    self.add_resolved(rec.id_a, rec.id_b)
+                self.conflicts_resolved += 1
+                continue
+            if rec.id_a not in batch_redirs:
+                self.track_read(item_rel_path(rec.id_a))
+            if rec.id_b not in batch_redirs:
+                if is_cross_pool:
+                    self._track_synced_partner(rec.id_b)
+                else:
+                    self.track_read(item_rel_path(rec.id_b))
+            for xa, xb in itertools.product(live_a, live_b):
+                if xa == xb:
+                    continue
+                new_pair = canonical_conflict_pair(xa, xb)
+                if new_pair in rebuilt:
+                    continue
+                rev_a = hashlib.sha256(self.item_bytes[new_pair[0]]).hexdigest()
+                if is_cross_pool:
+                    rev_b = rec.rev_b
+                    snap = rec.partner_snapshot
+                else:
+                    rev_b = hashlib.sha256(self.item_bytes[new_pair[1]]).hexdigest()
+                    snap = None
+                rebuilt[new_pair] = ConflictRecord(
+                    id_a=new_pair[0],
+                    id_b=new_pair[1],
+                    rev_a=rev_a,
+                    rev_b=rev_b,
+                    noted_at=rec.noted_at,
+                    recheck_after=rec.recheck_after,
+                    status=rec.status,
+                    partner_snapshot=snap,
+                )
+
+        self.conflicts = rebuilt
+
     def finalize(self, mark_checked_channel: str | None) -> CompiledCompactorPlan:
+        self._reconcile_conflicts()
         if mark_checked_channel is not None and mark_checked_channel in self.channels:
             self.channels[mark_checked_channel].checked = self.today
 
