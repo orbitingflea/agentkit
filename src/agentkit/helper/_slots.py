@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,11 +24,9 @@ def _warn_unusable(slots_dir: Path, exc: OSError) -> None:
     logging.getLogger(__name__).warning("slots unavailable %s: %s", slots_dir, exc)
 
 
-def try_acquire_slot(
-    slots_dir: Path, cap: int, *, order: Iterable[int] | None = None
-) -> SlotLease | None:
+def try_acquire_slot(slots_dir: Path, cap: int) -> SlotLease | None:
     try:
-        return _shared.try_acquire_slot(slots_dir, cap, order=order)
+        return _shared.try_acquire_slot(slots_dir, cap)
     except OSError as exc:
         _warn_unusable(slots_dir, exc)
         return None

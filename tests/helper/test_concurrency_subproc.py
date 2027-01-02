@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import concurrent.futures
+import errno
+import fcntl
 import json
 import os
 import shlex
@@ -375,7 +377,9 @@ def test_sigkill_of_worker_frees_its_slot_and_sweep_recovers_its_root(
     assert str(r_hold) in (tmp_path / "spawn.log").read_text("utf-8")
 
 
-def test_take_worker_prefers_claimed_slot_when_earlier_slot_frees(tree: Any) -> None:
+def test_take_worker_prefers_claimed_slot_when_earlier_slot_frees(
+    tree: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     state_root = tree.state_root
     held0 = _workers.take_worker(state_root, 2)
     assert held0 is not None and held0.slot == 0
@@ -401,6 +405,27 @@ def test_take_worker_prefers_claimed_slot_when_earlier_slot_frees(tree: Any) -> 
         if oldest is not None:
             oldest.release()
 
+    os.utime(workers_dir / "slot-0.lock", (now - 10.0, now - 10.0))
+    os.utime(workers_dir / "slot-1.lock", (now, now))
+    real_open = _workers.open_private_file
+    cleared_first = False
+
+    def race_clear_slot0(path: Path, *, create: bool = True) -> int:
+        nonlocal cleared_first
+        if not cleared_first and path.name == "slot-0.lock":
+            cleared_first = True
+            os.utime(path, (0, 0))
+        return real_open(path, create=create)
+
+    monkeypatch.setattr(_workers, "open_private_file", race_clear_slot0)
+    raced = _workers.take_worker(state_root, 2)
+    try:
+        assert raced is not None and raced.slot == 1
+    finally:
+        if raced is not None:
+            raced.release()
+    monkeypatch.setattr(_workers, "open_private_file", real_open)
+
     huge_cap_state = tree.tmp / "huge-cap" / "agentkit-helper"
     huge = _workers.take_worker(huge_cap_state, 10**9)
     try:
@@ -410,7 +435,9 @@ def test_take_worker_prefers_claimed_slot_when_earlier_slot_frees(tree: Any) -> 
             huge.release()
 
 
-def test_claim_workers_skips_corrupt_slot_and_rejects_symlink_dir(tree: Any) -> None:
+def test_claim_workers_skips_corrupt_slot_and_rejects_symlink_dir(
+    tree: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     state_root = tree.state_root
     workers_dir = state_root / "workers"
     workers_dir.mkdir(parents=True)
@@ -434,6 +461,29 @@ def test_claim_workers_skips_corrupt_slot_and_rejects_symlink_dir(tree: Any) -> 
     with pytest.raises(NotADirectoryError):
         _workers.claim_workers(linked_state, 2, 1)
     assert list(outside.iterdir()) == []
+
+    missing_state = tree.tmp / "missing-claim" / "agentkit-helper"
+    claimed = _workers.claim_slots(missing_state, 2, 1)
+    assert len(claimed) == 1
+    slot_num, mtime_ns = claimed[0]
+    vanished = missing_state / "workers" / f"slot-{slot_num}.lock"
+    vanished.unlink()
+    assert _workers.release_claim(missing_state, slot_num, mtime_ns) is False
+    assert not vanished.exists()
+
+    enospc_state = tree.tmp / "enospc-state" / "agentkit-helper"
+    attempts = 0
+
+    def fail_enospc(_path: Path) -> int | None:
+        nonlocal attempts
+        attempts += 1
+        raise OSError(errno.ENOSPC, "no space left on device")
+
+    monkeypatch.setattr(_workers, "_claim", fail_enospc)
+    with pytest.raises(OSError) as exc_info:
+        _workers.claim_slots(enospc_state, 10**9, 1)
+    assert exc_info.value.errno == errno.ENOSPC
+    assert attempts == 1
 
 
 def test_spawn_fallback_tries_next_root_log_and_releases_claim_on_total_failure(
@@ -474,14 +524,14 @@ def test_spawn_fallback_tries_next_root_log_and_releases_claim_on_total_failure(
     race_state = tree.tmp / "race-state" / "agentkit-helper"
     r1 = _queue_one(race_state, "race-1")
     r2 = _queue_one(race_state, "race-2")
-    held_leases: list[_slots.SlotLease] = []
+    held_fds: list[int] = []
 
     def spawn_race(*roots: Path, **_kw: Any) -> bool:
-        if len(held_leases) == 0:
-            lease = _slots.try_acquire_slot(race_state / "workers", 2, order=[1])
-            assert lease is not None
-            lease.clear_mtime()
-            held_leases.append(lease)
+        if len(held_fds) == 0:
+            fd = _slots.open_private_file(race_state / "workers" / "slot-1.lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.utime(fd, (0, 0))
+            held_fds.append(fd)
             return True
         return False
 
@@ -490,8 +540,8 @@ def test_spawn_fallback_tries_next_root_log_and_releases_claim_on_total_failure(
         assert _cli.sweep(race_state, cap=2) == [r1]
         assert _workers.claim_workers(race_state, 2, 1) == 1
     finally:
-        for lease in held_leases:
-            lease.release()
+        for fd in held_fds:
+            os.close(fd)
     assert r2.is_dir()
 
 
@@ -506,8 +556,17 @@ def test_sweep_caps_worker_command_line_size(
     shares: list[tuple[Path, ...]] = []
     monkeypatch.setattr(_cli, "spawn", lambda *r, **_kw: (shares.append(r), True)[1])
 
+    import random
+
+    offsets = iter([0, 3, 6, 8])
+    seen_args: list[int] = []
+    monkeypatch.setattr(
+        random,
+        "randrange",
+        lambda stop: (seen_args.append(stop), next(offsets))[1],
+    )
     seen_across_sweeps: set[Path] = set()
-    for _ in range(30):
+    for _ in range(4):
         shares.clear()
         for slot in (state_root / "workers").glob("slot-*.lock"):
             os.utime(slot, (0, 0))
@@ -518,8 +577,7 @@ def test_sweep_caps_worker_command_line_size(
         assert set(started) == {root for share in shares for root in share}
         assert started == [root for root in roots if root in set(started)]
         seen_across_sweeps.update(started)
-        if seen_across_sweeps == set(roots):
-            break
+    assert seen_args == [10, 10, 10, 10]
     assert seen_across_sweeps == set(roots)
 
     monkeypatch.setattr(_cli, "_MAX_WORKER_ARG_BYTES", 1)

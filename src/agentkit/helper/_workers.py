@@ -7,13 +7,13 @@ import fcntl
 import os
 import stat
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
 from agentkit._slots import SlotLease, ensure_slots_dir, open_private_file
 
 # How long a claimed worker slot waits for its worker. hooks-rs/helper/src/io.rs has the same value.
 CLAIM_S = 30.0
+_CORRUPT_SLOT_ERRNOS = frozenset({errno.EINVAL, errno.ELOOP, errno.EISDIR})
 
 
 def _is_claimed(st: os.stat_result) -> bool:
@@ -32,31 +32,44 @@ def _parse_slot_index(name: str, cap: int) -> int | None:
     return slot
 
 
-def _slot_order(slots: Path, cap: int) -> Iterator[int]:
+def _take_claimed(slots: Path, cap: int) -> SlotLease | None:
     claimed: list[tuple[int, int]] = []
     try:
-        if stat.S_ISDIR(os.lstat(slots).st_mode):
-            with os.scandir(slots) as entries:
-                for entry in entries:
-                    slot = _parse_slot_index(entry.name, cap)
-                    if slot is None:
-                        continue
-                    try:
-                        st = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        continue
-                    if stat.S_ISREG(st.st_mode) and _is_claimed(st):
-                        claimed.append((st.st_mtime_ns, slot))
+        if not stat.S_ISDIR(os.lstat(slots).st_mode):
+            return None
+        with os.scandir(slots) as entries:
+            for entry in entries:
+                slot = _parse_slot_index(entry.name, cap)
+                if slot is None:
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode) and _is_claimed(st):
+                    claimed.append((st.st_mtime_ns, slot))
     except OSError:
-        pass
+        return None
     claimed.sort()
-    seen: set[int] = set()
     for _, slot in claimed:
-        seen.add(slot)
-        yield slot
-    for slot in range(cap):
-        if slot not in seen:
-            yield slot
+        try:
+            fd = open_private_file(slots / f"slot-{slot}.lock", create=False)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not _is_claimed(os.fstat(fd)):
+                os.close(fd)
+                continue
+            os.utime(fd, (0, 0))
+        except BlockingIOError:
+            os.close(fd)
+            continue
+        except BaseException:
+            os.close(fd)
+            raise
+        return SlotLease(slot=slot, cap=cap, wait_ms=0, _fd=fd)
+    return None
 
 
 def take_worker(state_root: Path, cap: int) -> SlotLease | None:
@@ -64,8 +77,11 @@ def take_worker(state_root: Path, cap: int) -> SlotLease | None:
     from agentkit.helper._slots import try_acquire_slot
 
     slots = state_root / "workers"
-    order = _slot_order(slots, cap) if cap > 0 else None
-    lease = try_acquire_slot(slots, cap, order=order)
+    if cap > 0:
+        lease = _take_claimed(slots, cap)
+        if lease is not None:
+            return lease
+    lease = try_acquire_slot(slots, cap)
     if lease is not None:
         try:
             lease.clear_mtime()
@@ -124,6 +140,8 @@ def claim_slots(state_root: Path, cap: int, wanted: int) -> list[tuple[int, int]
             if mtime_ns is not None:
                 claimed.append((slot, mtime_ns))
         except OSError as exc:
+            if exc.errno not in _CORRUPT_SLOT_ERRNOS:
+                raise
             last_err = exc
     if not claimed and not any_usable and last_err is not None:
         raise last_err
@@ -146,7 +164,7 @@ def release_claim(state_root: Path, slot: int, claimed_mtime_ns: int) -> bool:
     try:
         if not stat.S_ISDIR(os.lstat(slots).st_mode):
             return False
-        fd = open_private_file(slots / f"slot-{slot}.lock")
+        fd = open_private_file(slots / f"slot-{slot}.lock", create=False)
     except OSError:
         return False
     try:

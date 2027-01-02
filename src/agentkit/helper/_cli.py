@@ -225,8 +225,9 @@ def _spawn_workers(
     workers = len(claimed)
     ordered = ready
     if any(
-        sum(_root_arg_bytes(root) for root in ready[i::workers]) > _MAX_WORKER_ARG_BYTES
-        for i in range(workers)
+        len(share) > 1
+        and sum(_root_arg_bytes(root) for root in share) > _MAX_WORKER_ARG_BYTES
+        for share in (ready[i::workers] for i in range(workers))
     ):
         import random
 

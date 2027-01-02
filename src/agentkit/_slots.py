@@ -10,7 +10,6 @@ import random
 import stat
 import tempfile
 import time
-from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,10 +42,11 @@ class SlotLease:
             os.utime(self._fd, (0, 0))
 
 
-def open_private_file(path: Path) -> int:
-    """Open a regular file for reading and writing with mode 0600, or create it."""
+def open_private_file(path: Path, *, create: bool = True) -> int:
+    """Open a regular file for reading and writing with mode 0600, optionally creating it."""
+    open_flags = (os.O_CREAT if create else 0) | os.O_RDWR | _SAFE_FLAGS
     try:
-        fd = os.open(path, os.O_CREAT | os.O_RDWR | _SAFE_FLAGS, 0o600)
+        fd = os.open(path, open_flags, 0o600)
     except PermissionError:
         ro_fd = os.open(path, os.O_RDONLY | _SAFE_FLAGS)
         try:
@@ -134,16 +134,14 @@ def ensure_slots_dir(slots_dir: Path) -> None:
     os.chmod(slots_dir, 0o700)
 
 
-def try_acquire_slot(
-    slots_dir: Path, cap: int, *, order: Iterable[int] | None = None
-) -> SlotLease | None:
+def try_acquire_slot(slots_dir: Path, cap: int) -> SlotLease | None:
     """Lock one free slot file. None means all slots are busy; no usable slot raises."""
     if cap <= 0:
         return SlotLease(slot=-1, cap=0, wait_ms=0)
     ensure_slots_dir(slots_dir)
     is_busy = False
     last_err: OSError | None = None
-    for slot in range(cap) if order is None else order:
+    for slot in range(cap):
         try:
             fd = open_private_file(slots_dir / f"slot-{slot}.lock")
         except OSError as exc:
