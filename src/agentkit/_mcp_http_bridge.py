@@ -144,7 +144,9 @@ class _StdioSession:
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._pending: dict[tuple[str, Any], queue.Queue[dict[str, Any] | None]] = {}
-        self._reply_queue: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=64)
+        self._reply_queue: queue.SimpleQueue[dict[str, Any] | None] = (
+            queue.SimpleQueue()
+        )
         self._reply_started = False
         self._stderr_chunks: list[bytes] = []
         self._stderr_bytes = 0
@@ -237,7 +239,7 @@ class _StdioSession:
     def _drain_server_replies(self) -> None:
         while True:
             reply = self._reply_queue.get()
-            if reply is None:
+            if reply is None or self._closed:
                 return
             self._write_message(reply)
 
@@ -260,8 +262,7 @@ class _StdioSession:
                     name=f"mcp-reply-{self.name}",
                     daemon=True,
                 ).start()
-        with contextlib.suppress(queue.Full):
-            self._reply_queue.put_nowait(reply)
+        self._reply_queue.put(reply)
 
     def _fail_pending(self) -> None:
         with self._pending_lock:
@@ -272,8 +273,7 @@ class _StdioSession:
         for waiter in waiters:
             waiter.put(None)
         if reply_started:
-            with contextlib.suppress(queue.Full):
-                self._reply_queue.put_nowait(None)
+            self._reply_queue.put(None)
 
     def _read_stdout(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
@@ -436,6 +436,7 @@ class _StdioMcpServer:
             session = self._session
             if requested_session_id is not None and (
                 session is None
+                or session.crashed_after_start
                 or not hmac.compare_digest(requested_session_id, session.session_id)
             ):
                 return False

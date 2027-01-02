@@ -489,6 +489,13 @@ def parse_output(
     try:
         text = stdout.decode("utf-8")
     except UnicodeDecodeError:
+        if runner == "claude":
+            recovered = _parse_claude(
+                stdout.decode("utf-8", "replace"),
+                required_mcp_servers=required_mcp_servers,
+            )
+            if recovered.error_kind == "setup_failed":
+                return recovered
         return ParsedOutput(
             error_kind="invalid_output", error_message=f"{runner}: invalid UTF-8 output"
         )
