@@ -51,7 +51,7 @@ class MeetingCall:
     def enqueue(self, clips: Iterable[AudioClip]) -> None:
         dropped = 0
         for clip in clips:
-            if len(self._pending_clips) >= _MAX_PENDING_CLIPS:
+            while len(self._pending_clips) >= _MAX_PENDING_CLIPS:
                 self._pending_clips.popleft()
                 dropped += 1
             self._pending_clips.append(clip)
@@ -62,9 +62,9 @@ class MeetingCall:
                 self.bot_id,
             )
 
-    def drain(self, store: StoreFn, *, max_clips: int | None = None) -> None:
+    def drain(self, store: StoreFn, *, max_clips: int | None = None) -> int:
         with self._store_lock:
-            self._drain_locked(store, max_clips=max_clips)
+            return self._drain_locked(store, max_clips=max_clips)
 
     def tick(self, store: StoreFn, now: float | None = None) -> None:
         segmenter: MultiSpeakerSegmenter | None = None
@@ -75,8 +75,9 @@ class MeetingCall:
                 should_drain = True
                 if call.segmenter.has_pending_turn_endpoints(now=now):
                     segmenter = call.segmenter
+        remaining = _MAX_TICK_CLIPS
         if should_drain:
-            self.drain(store, max_clips=_MAX_TICK_CLIPS)
+            remaining -= self.drain(store, max_clips=remaining)
         if segmenter is not None:
             segmenter.check_turn_endpoints(now=now)
             should_drain = False
@@ -84,8 +85,8 @@ class MeetingCall:
                 if call is not None:
                     call.enqueue(call.segmenter.tick(now=now))
                     should_drain = True
-            if should_drain:
-                self.drain(store, max_clips=_MAX_TICK_CLIPS)
+            if should_drain and remaining > 0:
+                self.drain(store, max_clips=remaining)
 
     def flush(self, store: StoreFn) -> None:
         with self._cond:
@@ -93,9 +94,11 @@ class MeetingCall:
             if self._closed:
                 return
             self.enqueue(self.segmenter.flush_all())
-        self.drain(store)
-        with self._cond:
-            self._wait_closing()
+        try:
+            self.drain(store)
+        finally:
+            with self._cond:
+                self._wait_closing()
 
     def close(
         self,
@@ -141,8 +144,9 @@ class MeetingCall:
         *,
         allow_closing: bool = False,
         max_clips: int | None = None,
-    ) -> None:
+    ) -> int:
         budget: int | None = None
+        drained = 0
         while True:
             with self._cond:
                 if (
@@ -150,12 +154,12 @@ class MeetingCall:
                     or (self._closing and not allow_closing)
                     or not self._pending_clips
                 ):
-                    return
+                    return drained
                 if max_clips is not None:
                     if budget is None:
                         budget = min(max_clips, len(self._pending_clips))
                     if budget <= 0:
-                        return
+                        return drained
                     budget -= 1
                 clip = self._pending_clips.popleft()
             try:
@@ -166,8 +170,16 @@ class MeetingCall:
                     ),
                     clip,
                 )
-            except Exception as exc:
-                if not isinstance(exc, (ValueError, TypeError)):
-                    with self._cond:
-                        self._pending_clips.appendleft(clip)
+            except (ValueError, TypeError):
+                logger.warning(
+                    "Dropped unrecoverable audio clip for meeting %s",
+                    self.bot_id,
+                    exc_info=True,
+                )
+            except Exception:
+                with self._cond:
+                    while len(self._pending_clips) >= _MAX_PENDING_CLIPS:
+                        self._pending_clips.popleft()
+                    self._pending_clips.appendleft(clip)
                 raise
+            drained += 1

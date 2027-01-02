@@ -79,12 +79,13 @@ class MeetingReceiverServer:
         self._zoom_oauth = zoom_oauth
         self._tick_interval = tick_interval
         self._stop = threading.Event()
-        self._webhook_cond = threading.Condition()
-        self._active_webhooks = 0
+        self._active_cond = threading.Condition()
+        self._active_callbacks = 0
         with contextlib.ExitStack() as stack:
             if zoom_oauth is not None:
                 stack.callback(zoom_oauth.close)
-            stack.callback(self._wait_active_webhooks)
+            stack.callback(self._wait_active_callbacks)
+            stack.callback(self._set_stop)
             webhook = HTTPServer(
                 (webhook_listen.host, webhook_listen.port), self._make_http_handler()
             )
@@ -126,29 +127,34 @@ class MeetingReceiverServer:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    def _set_stop(self) -> None:
+        with self._active_cond:
+            self._stop.set()
+
     def close(self) -> None:
         """Stop all listeners and wait for worker threads to exit."""
-        with self._webhook_cond:
-            self._stop.set()
+        self._set_stop()
         self._running.close()
 
-    def _wait_active_webhooks(self) -> None:
-        with self._webhook_cond:
-            while self._active_webhooks > 0:
-                self._webhook_cond.wait()
+    def _wait_active_callbacks(self) -> None:
+        with self._active_cond:
+            while self._active_callbacks > 0:
+                self._active_cond.wait()
 
-    def _dispatch_webhook(self, payload: Mapping[str, Any]) -> bool:
-        with self._webhook_cond:
+    def _run_callback(
+        self, fn: Callable[[Mapping[str, Any]], None], payload: Mapping[str, Any]
+    ) -> bool:
+        with self._active_cond:
             if self._stop.is_set():
                 return False
-            self._active_webhooks += 1
+            self._active_callbacks += 1
         try:
-            self._on_webhook(payload)
+            fn(payload)
         finally:
-            with self._webhook_cond:
-                self._active_webhooks -= 1
-                if self._active_webhooks == 0:
-                    self._webhook_cond.notify_all()
+            with self._active_cond:
+                self._active_callbacks -= 1
+                if self._active_callbacks == 0:
+                    self._active_cond.notify_all()
         return True
 
     def _tick_loop(self) -> None:
@@ -160,7 +166,8 @@ class MeetingReceiverServer:
 
     def _make_http_handler(self) -> type[http.server.BaseHTTPRequestHandler]:
         secret = self._secret
-        dispatch_webhook = self._dispatch_webhook
+        on_webhook = self._on_webhook
+        run_callback = self._run_callback
         zoom_oauth = self._zoom_oauth
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -224,7 +231,7 @@ class MeetingReceiverServer:
                     self._send(400, b'{"error":"invalid_payload"}', "application/json")
                     return
                 try:
-                    accepted = dispatch_webhook(payload)
+                    accepted = run_callback(on_webhook, payload)
                 except Exception:
                     logger.warning("Meeting webhook handler failed", exc_info=True)
                     self._send(500, b'{"error":"handler_failed"}', "application/json")
@@ -265,7 +272,8 @@ class MeetingReceiverServer:
                 except ConnectionClosed:
                     return
                 try:
-                    self._on_audio_frame(json.loads(frame))
+                    if not self._run_callback(self._on_audio_frame, json.loads(frame)):
+                        return
                 except Exception:
                     logger.warning("Meeting audio frame handler failed", exc_info=True)
 

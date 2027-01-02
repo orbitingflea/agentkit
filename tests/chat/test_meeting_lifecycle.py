@@ -251,18 +251,19 @@ def test_permanent_clip_error_does_not_starve_and_wake_retry_deduplicates(
         adapter.join_meeting(URL)
         adapter.join_meeting(URL)
         adapter.handle_audio_frame(speech("p_alice", "bot_1"))
+        adapter.handle_audio_frame(speech("p_carol", "bot_1"))
         adapter.handle_audio_frame(speech("p_bob", "bot_2"))
 
         real_ingest = router.ingest_message
         real_wake = router.wake
         fail_wake = True
 
-        def ingest_with_bad_bot1(
-            project: str, key: str, *args: Any, **kwargs: Any
+        def ingest_with_bad_alice(
+            project: str, key: str, text: str, *args: Any, **kwargs: Any
         ) -> Any:
-            if key == "bot_1":
+            if key == "bot_1" and "p_alice" in text:
                 raise ValueError("attachment too large")
-            return real_ingest(project, key, *args, **kwargs)
+            return real_ingest(project, key, text, *args, **kwargs)
 
         def flaky_wake(*args: Any, **kwargs: Any) -> None:
             nonlocal fail_wake
@@ -271,14 +272,15 @@ def test_permanent_clip_error_does_not_starve_and_wake_retry_deduplicates(
                 raise OSError("temporary wake failure")
             real_wake(*args, **kwargs)
 
-        monkeypatch.setattr(router, "ingest_message", ingest_with_bad_bot1)
+        monkeypatch.setattr(router, "ingest_message", ingest_with_bad_alice)
+        adapter.handle_webhook(ended("bot_1"))
         monkeypatch.setattr(router, "wake", flaky_wake)
         adapter.tick(now=time.monotonic() + 10.0)
         adapter.tick(now=time.monotonic() + 20.0)
-        adapter.handle_webhook(ended("bot_1"))
 
         bot1 = core.find_thread_by_key("meeting", "bot_1")
         assert bot1 is not None and bot1.status == "done"
+        assert sum("p_carol" in text for text in texts(core, "bot_1")) == 1
         assert sum("[voice]" in text for text in texts(core, "bot_2")) == 1
 
 
@@ -309,7 +311,7 @@ def test_receiver_close_waits_for_active_webhook(sock_dir: Path) -> None:
             target=lambda: (server.close(), closed.set()), daemon=True
         )
         closer.start()
-        assert not closed.wait(0.15)
+        assert not closed.wait(0.7)
         release.set()
         assert closed.wait(2)
         closer.join(2)
