@@ -134,9 +134,8 @@ def test_bad_requests_change_nothing(tracker: IssueTracker) -> None:
     state: Any = "done"
     with pytest.raises(ValidationError):
         tracker.update("i-1", state=state)
-    bad_labels: Any = "nit"
     with pytest.raises(ValidationError):
-        tracker.update("i-1", labels=bad_labels)
+        tracker.update("i-1", labels="nit")
     for bad in ("1", "i-01", "../i-1", ""):
         with pytest.raises(IssueError):
             tracker.get(bad)

@@ -177,8 +177,12 @@ class IssueFolder:
         state: IssueState | None = None,
     ) -> Issue:
         _check_id(issue_id)
-        if not self._root.exists() and not self._root.is_symlink():
-            raise IssueNotFoundError(f"no issue {issue_id}")
+        try:
+            os.lstat(self._root)
+        except FileNotFoundError:
+            raise IssueNotFoundError(f"no issue {issue_id}") from None
+        except OSError as exc:
+            raise IssueError(f"cannot use the issue folder {self._root}") from exc
         with self._locked():
             issue = self.get(issue_id)
             return self._write(
