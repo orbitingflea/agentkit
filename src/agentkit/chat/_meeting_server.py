@@ -11,6 +11,7 @@ import socket
 import threading
 import urllib.parse
 from collections.abc import Callable, Mapping
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
@@ -141,15 +142,13 @@ class MeetingReceiverServer:
             while self._active_callbacks > 0:
                 self._active_cond.wait()
 
-    def _run_callback(
-        self, fn: Callable[[Mapping[str, Any]], None], payload: Mapping[str, Any]
-    ) -> bool:
+    def _run_callback(self, fn: Callable[[], None]) -> bool:
         with self._active_cond:
             if self._stop.is_set():
                 return False
             self._active_callbacks += 1
         try:
-            fn(payload)
+            fn()
         finally:
             with self._active_cond:
                 self._active_callbacks -= 1
@@ -160,7 +159,8 @@ class MeetingReceiverServer:
     def _tick_loop(self) -> None:
         while not self._stop.wait(self._tick_interval):
             try:
-                self._on_tick()
+                if not self._run_callback(self._on_tick):
+                    return
             except Exception:
                 logger.warning("Meeting audio tick failed", exc_info=True)
 
@@ -231,7 +231,7 @@ class MeetingReceiverServer:
                     self._send(400, b'{"error":"invalid_payload"}', "application/json")
                     return
                 try:
-                    accepted = run_callback(on_webhook, payload)
+                    accepted = run_callback(partial(on_webhook, payload))
                 except Exception:
                     logger.warning("Meeting webhook handler failed", exc_info=True)
                     self._send(500, b'{"error":"handler_failed"}', "application/json")
@@ -272,7 +272,9 @@ class MeetingReceiverServer:
                 except ConnectionClosed:
                     return
                 try:
-                    if not self._run_callback(self._on_audio_frame, json.loads(frame)):
+                    if not self._run_callback(
+                        partial(self._on_audio_frame, json.loads(frame))
+                    ):
                         return
                 except Exception:
                     logger.warning("Meeting audio frame handler failed", exc_info=True)

@@ -62,9 +62,15 @@ class MeetingCall:
                 self.bot_id,
             )
 
-    def drain(self, store: StoreFn, *, max_clips: int | None = None) -> int:
-        with self._store_lock:
+    def drain(
+        self, store: StoreFn, *, max_clips: int | None = None, blocking: bool = True
+    ) -> int:
+        if not self._store_lock.acquire(blocking=blocking):
+            return 0
+        try:
             return self._drain_locked(store, max_clips=max_clips)
+        finally:
+            self._store_lock.release()
 
     def tick(self, store: StoreFn, now: float | None = None) -> None:
         segmenter: MultiSpeakerSegmenter | None = None
@@ -77,7 +83,7 @@ class MeetingCall:
                     segmenter = call.segmenter
         remaining = _MAX_TICK_CLIPS
         if should_drain:
-            remaining -= self.drain(store, max_clips=remaining)
+            remaining -= self.drain(store, max_clips=remaining, blocking=False)
         if segmenter is not None:
             segmenter.check_turn_endpoints(now=now)
             should_drain = False
@@ -86,7 +92,7 @@ class MeetingCall:
                     call.enqueue(call.segmenter.tick(now=now))
                     should_drain = True
             if should_drain and remaining > 0:
-                self.drain(store, max_clips=remaining)
+                self.drain(store, max_clips=remaining, blocking=False)
 
     def flush(self, store: StoreFn) -> None:
         with self._cond:

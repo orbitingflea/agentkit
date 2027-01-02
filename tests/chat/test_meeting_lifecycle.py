@@ -256,7 +256,7 @@ def test_permanent_clip_error_does_not_starve_and_wake_retry_deduplicates(
 
         real_ingest = router.ingest_message
         real_wake = router.wake
-        fail_wake = True
+        wake_calls = 0
 
         def ingest_with_bad_alice(
             project: str, key: str, text: str, *args: Any, **kwargs: Any
@@ -266,9 +266,9 @@ def test_permanent_clip_error_does_not_starve_and_wake_retry_deduplicates(
             return real_ingest(project, key, text, *args, **kwargs)
 
         def flaky_wake(*args: Any, **kwargs: Any) -> None:
-            nonlocal fail_wake
-            if fail_wake:
-                fail_wake = False
+            nonlocal wake_calls
+            wake_calls += 1
+            if wake_calls == 1:
                 raise OSError("temporary wake failure")
             real_wake(*args, **kwargs)
 
@@ -281,6 +281,7 @@ def test_permanent_clip_error_does_not_starve_and_wake_retry_deduplicates(
         bot1 = core.find_thread_by_key("meeting", "bot_1")
         assert bot1 is not None and bot1.status == "done"
         assert sum("p_carol" in text for text in texts(core, "bot_1")) == 1
+        assert wake_calls == 2
         assert sum("[voice]" in text for text in texts(core, "bot_2")) == 1
 
 
