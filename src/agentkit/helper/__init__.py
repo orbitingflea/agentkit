@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple, NotRequired, TypedDict
 
 if TYPE_CHECKING:
@@ -69,6 +70,11 @@ class Cursor(NamedTuple):
     requests: tuple[str, ...] = ()
 
 
+class LaunchBudget(NamedTuple):
+    with_system_prompt: int | None
+    without_system_prompt: int | None
+
+
 class Ctx(NamedTuple):
     events: tuple[HookEvent, ...]
     cursor: Cursor | None
@@ -76,6 +82,7 @@ class Ctx(NamedTuple):
     max_input_tokens: int | None = None
     delivered_receipts: tuple[str, ...] = ()
     final_round: bool = False
+    request_prompt_budgets: Mapping[str, LaunchBudget] = MappingProxyType({})
 
 
 class Post(NamedTuple):

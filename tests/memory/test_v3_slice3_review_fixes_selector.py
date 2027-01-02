@@ -302,3 +302,21 @@ def test_check_reply_rounds_scores_down_and_ignores_values_without_a_score() -> 
     assert parse_check_reply(reply) == {"a": 0, "b": 3, "c": 7}
     assert parse_check_reply("{}") is None
     assert parse_check_reply("no JSON") is None
+
+
+def test_check_reply_rejects_scores_outside_0_to_10() -> None:
+    reply = json.dumps(
+        {
+            "low": ["none", -1],
+            "neg_frac": ["none", -0.1],
+            "zero": ["none", 0],
+            "ten": ["edit", 10],
+            "ten_float": ["edit", 10.0],
+            "above_frac": ["edit", 10.5],
+            "high": ["edit", 100],
+            "flag": ["edit", True],
+        }
+    )
+    assert parse_check_reply(reply) == {"zero": 0, "ten": 10, "ten_float": 10}
+    assert parse_check_reply(json.dumps({"high": ["edit", 100]})) is None
+    assert parse_check_reply(json.dumps({"low": ["none", -1]})) is None

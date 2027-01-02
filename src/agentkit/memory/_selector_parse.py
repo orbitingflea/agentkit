@@ -88,6 +88,7 @@ def parse_check_reply(reply: str) -> dict[str, int] | None:
                 isinstance(score, (int, float))
                 and not isinstance(score, bool)
                 and math.isfinite(score)
+                and 0 <= score <= 10
             ):
                 scores[item_id] = math.floor(score)
         if scores:

@@ -4,11 +4,21 @@ import importlib
 import json
 import logging
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
+from types import MappingProxyType
 from typing import Any
 
 from agentkit._markdown import render
-from agentkit.helper import Config, Ctx, Cursor, HookEvent, Plugin, Post, State
+from agentkit.helper import (
+    Config,
+    Ctx,
+    Cursor,
+    HookEvent,
+    LaunchBudget,
+    Plugin,
+    Post,
+    State,
+)
 
 _LoadedItem = tuple[str, Config, Plugin, str]
 _ActiveItem = tuple[str, Config, Plugin, str, str, Ctx]
@@ -82,6 +92,8 @@ def make_ctx(
     row: Config,
     max_input_tokens: int | None,
     delivered_receipts: tuple[str, ...],
+    *,
+    request_prompt_budgets: Mapping[str, LaunchBudget] = MappingProxyType({}),
 ) -> Ctx:
     return Ctx(
         events,
@@ -89,6 +101,7 @@ def make_ctx(
         row.get("options", {}),
         max_input_tokens=max_input_tokens,
         delivered_receipts=delivered_receipts,
+        request_prompt_budgets=request_prompt_budgets,
     )
 
 
