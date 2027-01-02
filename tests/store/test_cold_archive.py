@@ -1065,6 +1065,29 @@ def test_restic_backup_does_not_unlock_on_non_lock_error(tmp_path: Path) -> None
     assert [cmd for cmd, _args, _opt in calls] == ["backup"]
 
 
+def test_restic_backup_does_not_unlock_when_non_lock_exit_mentions_lock_phrase(
+    tmp_path: Path,
+) -> None:
+    script, log_path = _write_fake_restic(
+        tmp_path,
+        "if cmd == 'backup':\n"
+        "    sys.stderr.write('open /tmp/repository is already locked/file: permission denied\\n')\n"
+        "    sys.exit(3)\n"
+        "sys.exit(1)\n",
+    )
+    archive = ResticArchive(
+        str(tmp_path / "repo"), tmp_path / "pw", restic_bin=str(script)
+    )
+    root = tmp_path / "snapshot"
+    root.mkdir()
+    (root / "catalog.sqlite3").write_bytes(b"db")
+
+    with pytest.raises(StoreError, match="exit code 3"):
+        archive.backup(root)
+    calls = _read_fake_restic_log(log_path)
+    assert [cmd for cmd, _args, _opt in calls] == ["backup"]
+
+
 def test_sync_capture_connects_with_configured_sqlite_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
