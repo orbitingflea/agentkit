@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import base64
+import importlib.util
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
-from collections import deque
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -432,24 +433,32 @@ def test_dns_worker_idle_exit_does_not_strand_lookup(
 
     def fake_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
         nonlocal first_worker
-        current = threading.current_thread()
-        worker_threads.add(current)
         if host == "first.invalid":
-            first_worker = current
+            first_worker = threading.current_thread()
+            worker_threads.add(first_worker)
             return resolved
         if host == "second.invalid":
+            worker_threads.add(threading.current_thread())
             return resolved
         return real_getaddrinfo(host, port, *args, **kwargs)
 
-    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
-    monkeypatch.setattr(_t3_transport, "_DNS_COND", _HookedCondition())
-    monkeypatch.setattr(_t3_transport, "_DNS_PENDING", deque())
-    monkeypatch.setattr(_t3_transport, "_DNS_IDLE", 0)
-    monkeypatch.setattr(_t3_transport, "_DNS_TOTAL", 0)
-    monkeypatch.setattr(_t3_transport, "_DNS_MAX_WORKERS", 1)
-    monkeypatch.setattr(_t3_transport, "_DNS_IDLE_TIMEOUT", 0.0)
+    spec = importlib.util.spec_from_file_location(
+        "_isolated_t3_transport", _t3_transport.__file__
+    )
+    assert spec is not None and spec.loader is not None
+    isolated: Any = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = isolated
+    try:
+        spec.loader.exec_module(isolated)
+    finally:
+        sys.modules.pop(spec.name, None)
 
-    tracker = CloseTracker()
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    isolated._DNS_COND = _HookedCondition()
+    isolated._DNS_MAX_WORKERS = 1
+    isolated._DNS_IDLE_TIMEOUT = 0.0
+
+    tracker = isolated.CloseTracker()
     try:
         assert (
             tracker._resolve_host("first.invalid", 80, time.monotonic() + 2.0)
@@ -466,7 +475,7 @@ def test_dns_worker_idle_exit_does_not_strand_lookup(
         for worker in list(worker_threads):
             worker.join(timeout=2.0)
         tracker.close()
-    assert _t3_transport._DNS_TOTAL == 0
+    assert isolated._DNS_TOTAL == 0
 
 
 def test_connect_ws_through_http_proxy_with_auth_and_close_abort() -> None:
