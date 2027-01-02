@@ -1,14 +1,14 @@
 <!-- root -->
-A coding agent is at work. Below are notes from past sessions.
-Pick every note that could change what the agent does in this task.
+You pick notes for a coding agent at work. Below are notes from past sessions.
+Pick every note that could change what the agent does in its task. Do not do the task yourself.
 
 Also name the 0 to ${limit} channels most likely to hold such notes.
 
 Channels:
 
 <!-- channel -->
-A coding agent is at work. Below are notes from past sessions.
-Pick every note that could change what the agent does in this task.
+You pick notes for a coding agent at work. Below are notes from past sessions.
+Pick every note that could change what the agent does in its task. Do not do the task yourself.
 
 Notes about `${slug}`:
 
@@ -70,6 +70,11 @@ ${text}
 <!-- activity -->
 Recent session activity:
 ${text}
+
+<!-- scan_session -->
+<agent_session>
+${text}
+</agent_session>
 
 <!-- reply -->
 Reply with JSON only: {"picks": ["<id>", ...]}
