@@ -119,16 +119,38 @@ class DeliveryEngine:
     def _save(self, fields: Sequence[str]) -> None:
         self._store.save(_rows(fields[1:]), int(fields[0]))
 
+    def _require_allowed(self) -> bool:
+        return bool(getattr(self._wake_hint, "require_allowed", False))
+
+    @contextlib.contextmanager
+    def _log_scope(
+        self,
+        *,
+        pair: tuple[str, str] | None = None,
+        require_allowed: bool = False,
+    ) -> Generator[None]:
+        prev_pair = getattr(self._wake_hint, "pair", None)
+        prev_allowed = self._require_allowed()
+        self._wake_hint.pair = pair
+        self._wake_hint.require_allowed = require_allowed or prev_allowed
+        try:
+            yield
+        finally:
+            self._wake_hint.pair = prev_pair
+            self._wake_hint.require_allowed = prev_allowed
+
     def _find_log(
         self, tid: str, project_hint: str | None = None
     ) -> tuple[str, T.ThreadLog] | None:
-        require_allowed = False
+        require_allowed = self._require_allowed()
         if project_hint is None:
             hint = getattr(self._wake_hint, "pair", None)
             if hint is not None and hint[0] == tid:
                 self._wake_hint.pair = None
-                project_hint, require_allowed = hint[1], True
-        if project_hint is not None:
+                project_hint = hint[1]
+        if project_hint is not None and (
+            not require_allowed or self._core.is_project_allowed(project_hint)
+        ):
             try:
                 return project_hint, self._core.thread_log(project_hint, tid)
             except (RuntimeError, FileNotFoundError):
@@ -195,11 +217,8 @@ class DeliveryEngine:
             except DISK_ERRS as exc:
                 logger.warning("Skipping unreadable thread %s: %s", tid, exc)
                 continue
-            self._wake_hint.pair = (tid, found[0])
-            try:
+            with self._log_scope(pair=(tid, found[0]), require_allowed=True):
                 self.wake(tid, strict=False)
-            finally:
-                self._wake_hint.pair = None
 
     def _is_idle(self) -> bool:
         try:
@@ -248,10 +267,13 @@ class DeliveryEngine:
     def _submit(
         self, owners: Sequence[Owner], *, notify: bool
     ) -> list[Future[Exception | None]]:
+        require_allowed = self._require_allowed()
         futs: list[Future[Exception | None]] = []
         try:
             for owner in owners:
-                fut = self._executor.submit(self._drain, owner, notify=notify)
+                fut = self._executor.submit(
+                    self._drain, owner, notify=notify, require_allowed=require_allowed
+                )
                 if notify:
                     fut.add_done_callback(_log_drain_err)
                 futs.append(fut)
@@ -304,75 +326,85 @@ class DeliveryEngine:
                 raise _PrepFailedError(step[1], exc, self.says("fail", *owner)) from exc
 
     def _drain(
-        self, owner: Owner, *, notify: bool, prompt: str | None = None
+        self,
+        owner: Owner,
+        *,
+        notify: bool,
+        prompt: str | None = None,
+        require_allowed: bool = False,
     ) -> Exception | None:
         """Do the work of `owner` step by step, and return the first error.
 
         With `prompt`, `owner` is a new thread and only its first turn runs here.
         """
         first_tid, error, is_new, is_done = owner[1], None, False, False
-        try:
-            while True:
-                with contextlib.ExitStack() as file_stack:
-                    try:
-                        step, prepared = self._pick_and_prepare(
-                            owner, first_tid, prompt, file_stack
-                        )
-                    except _PrepFailedError as exc:
-                        logger.warning("Work for %s failed", owner, exc_info=exc.cause)
-                        error = error or exc.cause
-                        if exc.should_notify and notify:
-                            self._notify_failure(exc.tid)
-                        if prompt is not None:
-                            is_done = True
-                            self._submit((owner,), notify=True)
-                            return error
-                        continue
-                    if step == ["stop"]:
-                        is_done = True
-                        self._settle()
-                        return error
-                    try:
-                        if step == ["none"]:
-                            raise _LostError(
-                                f"{first_tid!r} changed before its first turn"
-                            )
-                        if step[0] == "start":
-                            owner, is_new = self._start("claim", step[1]), True
-                            continue
-                        assert prepared is not None
+        with self._log_scope(require_allowed=require_allowed):
+            try:
+                while True:
+                    with contextlib.ExitStack() as file_stack:
                         try:
-                            try:
-                                self.runtime.turn(*prepared)
-                            finally:
-                                file_stack.close()
-                        except T.SessionInvalidError:
-                            if is_new or not self.runtime.can_start:
-                                raise
-                            owner, is_new = self._start("renew", owner[1]), True
+                            step, prepared = self._pick_and_prepare(
+                                owner, first_tid, prompt, file_stack
+                            )
+                        except _PrepFailedError as exc:
+                            logger.warning(
+                                "Work for %s failed", owner, exc_info=exc.cause
+                            )
+                            error = error or exc.cause
+                            if exc.should_notify and notify:
+                                self._notify_failure(exc.tid)
+                            if prompt is not None:
+                                is_done = True
+                                self._submit((owner,), notify=True)
+                                return error
                             continue
-                        self.ask("finish", *owner)
-                        is_new = False
-                    except AmbiguousSaveError as exc:
-                        logger.warning("Work for %s failed", owner, exc_info=True)
-                        is_done = True
-                        self._settle()
-                        return error or exc
-                    except Exception as exc:
-                        is_lost = isinstance(exc, _LostError)
-                        if not is_lost:
+                        if step == ["stop"]:
+                            is_done = True
+                            self._settle()
+                            return error
+                        try:
+                            if step == ["none"]:
+                                raise _LostError(
+                                    f"{first_tid!r} changed before its first turn"
+                                )
+                            if step[0] == "start":
+                                owner, is_new = self._start("claim", step[1]), True
+                                continue
+                            assert prepared is not None
+                            try:
+                                try:
+                                    self.runtime.turn(*prepared)
+                                finally:
+                                    file_stack.close()
+                            except T.SessionInvalidError:
+                                if is_new or not self.runtime.can_start:
+                                    raise
+                                owner, is_new = self._start("renew", owner[1]), True
+                                continue
+                            self.ask("finish", *owner)
+                            is_new = False
+                        except AmbiguousSaveError as exc:
                             logger.warning("Work for %s failed", owner, exc_info=True)
-                        if not is_lost or prompt is not None or self.life.closed:
-                            error = error or exc
-                        if self.says("fail", *owner) and notify and not is_lost:
-                            self._notify_failure(step[1])
-                if prompt is not None:
-                    is_done = True
-                    self._submit((owner,), notify=True)
-                    return error
-        finally:
-            if not is_done:
-                self.quit(owner)
+                            is_done = True
+                            self._settle()
+                            return error or exc
+                        except Exception as exc:
+                            is_lost = isinstance(exc, _LostError)
+                            if not is_lost:
+                                logger.warning(
+                                    "Work for %s failed", owner, exc_info=True
+                                )
+                            if not is_lost or prompt is not None or self.life.closed:
+                                error = error or exc
+                            if self.says("fail", *owner) and notify and not is_lost:
+                                self._notify_failure(step[1])
+                    if prompt is not None:
+                        is_done = True
+                        self._submit((owner,), notify=True)
+                        return error
+            finally:
+                if not is_done:
+                    self.quit(owner)
 
     def deliver_prompt(self, tid: str, prompt: str) -> None:
         if error := self._drain(("thread", tid), notify=False, prompt=prompt):
@@ -405,6 +437,10 @@ class DeliveryEngine:
     def _notify_failure(self, tid: str) -> None:
         try:
             if found := self._core.find_thread_by_id(tid, check_allowed=False):
+                if self._require_allowed() and not self._core.is_project_allowed(
+                    found[0]
+                ):
+                    return
                 self._core.notify_by_id(found[0], tid, _FAIL_NOTICE)
         except Exception:
             logger.warning("Posting notice in %s failed", tid, exc_info=True)
