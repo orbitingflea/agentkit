@@ -6,17 +6,19 @@ import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Literal
 
 import pytest
 from fakes import hook_prelude
 
 from agentkit.agent import (
+    FULL_TOOLS,
     AllowlistTools,
     HostWorkspace,
     LaunchConfig,
     McpServer,
     Session,
+    _host,
     run,
 )
 
@@ -77,24 +79,61 @@ _OVERLAY_AGY_CLI = """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 
-_ = sys.stdin.read()
+prompt = sys.stdin.read().strip()
 home = Path(os.environ["HOME"])
 cfg_dir = home / ".gemini"
+state_file = cfg_dir / "antigravity-cli" / "history.json"
+prior = json.loads(state_file.read_text("utf-8")) if state_file.exists() else []
+if "--resume" in sys.argv:
+    conv_id = sys.argv[sys.argv.index("--resume") + 1]
+else:
+    conv_id = f"agy-conv-{len(prior) + 1}"
+updated = [*prior, prompt]
+if (cfg_dir / "antigravity-cli").exists():
+    state_file.write_text(json.dumps(updated), encoding="utf-8")
 info = {
     "home": str(home),
-    "cred": (cfg_dir / "cred.txt").read_text("utf-8") if (cfg_dir / "cred.txt").exists() else None,
-    "gitconfig": (home / ".gitconfig").read_text("utf-8") if (home / ".gitconfig").exists() else None,
-    "keep_note": (home / "keepdir" / "note.txt").read_text("utf-8") if (home / "keepdir" / "note.txt").exists() else None,
+    "prior": prior,
+    "history": updated,
     "dbus": os.environ.get("DBUS_SESSION_BUS_ADDRESS"),
     "agy_file_tok": os.environ.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
+    "agy_cli_target": (
+        os.readlink(cfg_dir / "antigravity-cli")
+        if (cfg_dir / "antigravity-cli").is_symlink()
+        else None
+    ),
+    "fake_bwrap": os.environ.get("FAKE_BWRAP_USED"),
 }
-if (cfg_dir / "antigravity-cli").exists():
-    (cfg_dir / "antigravity-cli" / "written.txt").write_text("inside-container", encoding="utf-8")
-    info["agy_cli_link"] = os.readlink(cfg_dir / "antigravity-cli") if (cfg_dir / "antigravity-cli").is_symlink() else None
 mcp_path = cfg_dir / "config" / "mcp_config.json"
 if mcp_path.is_file():
     info["mcp_cfg"] = json.loads(mcp_path.read_text("utf-8"))
-print(json.dumps({"event": "result", "result": {"conversation_id": "agy-s1", "status": "SUCCESS", "response": json.dumps(info)}}))
+print(json.dumps({"event": "result", "result": {"conversation_id": conv_id, "status": "SUCCESS", "response": json.dumps(info)}}))
+"""
+
+_FAKE_USABLE_BWRAP = """#!/usr/bin/env python3
+import os, sys
+
+argv = sys.argv[1:]
+if "--dev-bind" in argv:
+    sys.exit(0)
+sep = argv.index("--")
+args_idx = argv.index("--args")
+fd = int(argv[args_idx + 1])
+raw = os.read(fd, 1024 * 1024).decode("utf-8", "surrogateescape").split("\\0")
+env = dict(os.environ)
+env["FAKE_BWRAP_USED"] = "1"
+i = 0
+while i < len(raw):
+    if raw[i] == "--setenv" and i + 2 < len(raw):
+        env[raw[i + 1]] = raw[i + 2]
+        i += 3
+    elif raw[i] == "--unsetenv" and i + 1 < len(raw):
+        env.pop(raw[i + 1], None)
+        i += 2
+    else:
+        i += 1
+cmd = argv[sep + 1 :]
+os.execvpe(cmd[0], cmd, env)
 """
 
 
@@ -103,7 +142,7 @@ def _configure_bwrap_mode(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     write_exe: Callable[..., Path],
-) -> None:
+) -> Path | None:
     if mode == "missing":
         orig_which = shutil.which
         monkeypatch.setattr(
@@ -113,19 +152,22 @@ def _configure_bwrap_mode(
                 None if cmd == "bwrap" else orig_which(cmd, *args, **kwargs)
             ),
         )
-        return
+        return None
     fake_bin = tmp_path / "blocked-bwrap-bin"
+    invocations = tmp_path / "bwrap-invocations.log"
     write_exe(
         fake_bin / "bwrap",
         "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{invocations}"\n'
         "echo 'bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces.' >&2\n"
         "exit 1\n",
     )
     monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    return invocations
 
 
 @pytest.mark.parametrize("bwrap_mode", ["missing", "userns_blocked"])
-def test_agy_allowlist_single_gemini_mount_runs_without_bwrap(
+def test_agy_allowlist_single_gemini_mount_runs_without_usable_bwrap(
     bwrap_mode: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -151,17 +193,16 @@ def test_agy_allowlist_single_gemini_mount_runs_without_bwrap(
     )
     cfg = LaunchConfig(runner="agy", model="m", binary_path=cli)
     sess = Session(cfg, HostWorkspace(work), tools=tools, ledger_path=None)
-    rec = sess.turn("check").record
+    rec = sess.turn("turn-one").record
     assert rec.ok, rec.error_message
     data = json.loads(rec.reply or "")
     assert data["home"] != str(fake_home)
     assert data["agy_file_tok"] == "1"
     assert data["dbus"] == ""
+    assert data["prior"] == []
+    assert data["history"] == ["turn-one"]
     assert data["mcp_cfg"]["mcpServers"]["demo"]["env"]["HOME"] == str(fake_home)
     assert not (fake_home / ".gemini" / "antigravity-cli").exists()
-    written = list((hook_root / "containers").rglob("antigravity-cli/written.txt"))
-    assert len(written) == 1
-    assert written[0].read_text("utf-8") == "inside-container"
 
     resumed = Session(
         cfg,
@@ -170,77 +211,70 @@ def test_agy_allowlist_single_gemini_mount_runs_without_bwrap(
         resume_id=sess.session_id,
         ledger_path=None,
     )
-    rec2 = resumed.turn("continue").record
+    rec2 = resumed.turn("turn-two").record
     assert rec2.ok, rec2.error_message
     data2 = json.loads(rec2.reply or "")
     assert data2["home"] == data["home"]
+    assert data2["agy_cli_target"] == data["agy_cli_target"]
+    assert data2["prior"] == ["turn-one"]
+    assert data2["history"] == ["turn-one", "turn-two"]
     assert not Path(data2["home"]).exists()
     assert not (fake_home / ".gemini" / "antigravity-cli").exists()
 
 
-@pytest.mark.parametrize("bwrap_mode", ["missing", "userns_blocked"])
-def test_agy_full_tools_single_gemini_mount_falls_back_without_usable_bwrap(
-    bwrap_mode: str,
+def test_agy_allowlist_single_gemini_mount_prefers_usable_bwrap(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     write_exe: Callable[..., Path],
-    fake_memrun: Callable[..., Path],
 ) -> None:
     fake_home = tmp_path / "home"
     (fake_home / ".gemini").mkdir(parents=True)
-    (fake_home / ".gemini" / "cred.txt").write_text("host-secret", encoding="utf-8")
-    (fake_home / ".gitconfig").write_text("[user]\nname=test\n", encoding="utf-8")
-    (fake_home / "keepdir").mkdir()
-    (fake_home / "keepdir" / "note.txt").write_text("keep-me", encoding="utf-8")
     work = tmp_path / "work"
     work.mkdir()
     hook_root = tmp_path / "hook-state"
     hook = write_exe(tmp_path / "hook.py", _SINGLE_GEMINI_HOOK)
     cli = write_exe(tmp_path / "bin" / "agy", _OVERLAY_AGY_CLI)
-    mem_bin = tmp_path / "membin"
-    fake_memrun(mem_bin / "memrun", default_peak_bytes=16 * 1024 * 1024)
-    mem_record = tmp_path / "memrun.json"
+    fake_bin = tmp_path / "usable-bwrap-bin"
+    write_exe(fake_bin / "bwrap", _FAKE_USABLE_BWRAP)
 
-    _configure_bwrap_mode(bwrap_mode, tmp_path, monkeypatch, write_exe)
     monkeypatch.setenv("HOME", str(fake_home))
-    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
-    monkeypatch.setenv("PATH", f"{mem_bin}{os.pathsep}{os.environ.get('PATH', '')}")
-    monkeypatch.setenv("FAKE_MEMRUN_LOG", str(mem_record))
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setenv("AGENTKIT_LAUNCH_HOOK", f"{sys.executable} {hook}")
     monkeypatch.setenv("MOCK_HOOK_ROOT", str(hook_root))
     monkeypatch.setenv("MOCK_HOST_HOME", str(fake_home))
 
+    tools = AllowlistTools(
+        mcp_servers={"demo": McpServer(["echo", "ok"])},
+        allowed_mcp_tools=["demo/ping"],
+    )
     cfg = LaunchConfig(runner="agy", model="m", binary_path=cli)
-    ws = HostWorkspace(work, memory_limit_mb=64)
-    rec = run("hello", config=cfg, workspace=ws, ledger_path=None).record
+    rec = run(
+        "check",
+        config=cfg,
+        workspace=HostWorkspace(work),
+        tools=tools,
+        ledger_path=None,
+    ).record
     assert rec.ok, rec.error_message
     data = json.loads(rec.reply or "")
-    assert data["home"] != str(fake_home)
-    assert data["cred"].startswith("token-for-")
-    assert data["gitconfig"] == "[user]\nname=test\n"
-    assert data["keep_note"] == "keep-me"
-    assert data["dbus"] == ""
-    assert data["agy_file_tok"] == "1"
-    assert not Path(data["home"]).exists()
-    assert (fake_home / ".gemini" / "cred.txt").read_text("utf-8") == "host-secret"
-    assert (fake_home / "keepdir" / "note.txt").read_text("utf-8") == "keep-me"
-    assert list((hook_root / "containers").iterdir()) == []
-    mem_info: dict[str, Any] = json.loads(mem_record.read_text("utf-8"))
-    assert mem_info["memrun_dbus"] == "unix:path=/run/user/1000/bus"
+    assert data["fake_bwrap"] == "1"
+    assert data["agy_cli_target"] == str(fake_home / ".gemini" / "antigravity-cli")
 
 
 @pytest.mark.parametrize("bwrap_mode", ["missing", "userns_blocked"])
 @pytest.mark.parametrize(
-    ("runner", "extra_mount", "rw"),
+    ("runner", "use_allowlist", "extra_mount", "rw"),
     [
-        ("claude", False, True),
-        ("agy", True, True),
-        ("agy", False, False),
+        ("claude", False, False, True),
+        ("agy", False, False, True),
+        ("agy", True, True, True),
+        ("agy", True, False, False),
     ],
 )
-def test_non_overlay_host_mounts_fail_loud_without_usable_bwrap(
+def test_non_fallback_host_mounts_preserve_bwrap_requirement_and_error_kind(
     bwrap_mode: str,
-    runner: Any,
+    runner: Literal["claude", "agy"],
+    use_allowlist: bool,
     extra_mount: bool,
     rw: bool,
     tmp_path: Path,
@@ -254,7 +288,7 @@ def test_non_overlay_host_mounts_fail_loud_without_usable_bwrap(
     hook_root = tmp_path / "hook-state"
     hook = write_exe(tmp_path / "hook.py", _SINGLE_GEMINI_HOOK)
     cli = write_exe(tmp_path / "bin" / runner, _OVERLAY_AGY_CLI)
-    _configure_bwrap_mode(bwrap_mode, tmp_path, monkeypatch, write_exe)
+    invocations = _configure_bwrap_mode(bwrap_mode, tmp_path, monkeypatch, write_exe)
 
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setenv("AGENTKIT_LAUNCH_HOOK", f"{sys.executable} {hook}")
@@ -264,9 +298,44 @@ def test_non_overlay_host_mounts_fail_loud_without_usable_bwrap(
     monkeypatch.setenv("MOCK_MOUNT_RW", "1" if rw else "0")
 
     cfg = LaunchConfig(runner=runner, model="m", binary_path=cli)
-    rec = run("hi", config=cfg, workspace=HostWorkspace(work), ledger_path=None).record
-    assert rec.error_kind == "setup_failed"
+    tools = AllowlistTools() if use_allowlist else FULL_TOOLS
+    rec = run(
+        "hi", config=cfg, workspace=HostWorkspace(work), tools=tools, ledger_path=None
+    ).record
     if bwrap_mode == "missing":
+        assert rec.error_kind == "setup_failed"
         assert "bwrap not found" in rec.error_message
     else:
+        assert rec.error_kind == "sandbox_failed"
         assert "namespace" in rec.error_message
+        assert invocations is not None
+        lines = invocations.read_text("utf-8").splitlines()
+        assert len(lines) == 1
+        assert "--args" in lines[0]
+
+
+def test_windows_rejects_host_mounts_before_creating_hook_cli_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_exe: Callable[..., Path],
+) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    hook_root = tmp_path / "hook-state"
+    hook = write_exe(tmp_path / "hook.py", _SINGLE_GEMINI_HOOK)
+    cli = write_exe(tmp_path / "bin" / "agy", _OVERLAY_AGY_CLI)
+
+    monkeypatch.setattr(_host, "IS_WINDOWS", True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("AGENTKIT_LAUNCH_HOOK", f"{sys.executable} {hook}")
+    monkeypatch.setenv("MOCK_HOOK_ROOT", str(hook_root))
+    monkeypatch.setenv("MOCK_HOST_HOME", str(fake_home))
+
+    cfg = LaunchConfig(runner="agy", model="m", binary_path=cli)
+    sess = Session(cfg, HostWorkspace(work), tools=AllowlistTools(), ledger_path=None)
+    rec = sess.turn("hi").record
+    assert rec.error_kind == "setup_failed"
+    assert "Windows" in rec.error_message
+    assert list((hook_root / "containers").rglob("antigravity-cli")) == []
