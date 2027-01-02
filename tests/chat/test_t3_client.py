@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 import traceback
@@ -343,14 +344,19 @@ def test_t3_client_close_aborts_in_flight_calls_and_rejects_new_ones(
     with fake.cond:
         reqs_before = len(fake.requests)
         http_before = len(fake.http_requests)
+        uploads_before = fake.upload_requests
 
     reached = threading.Event()
 
     def close_once_in_flight() -> None:
         with fake.cond:
-            if stage in ("rpc", "upload"):
+            if stage == "rpc":
                 ok = fake.cond.wait_for(
                     lambda: len(fake.requests) > reqs_before, timeout=5.0
+                )
+            elif stage == "upload":
+                ok = fake.cond.wait_for(
+                    lambda: fake.upload_requests > uploads_before, timeout=5.0
                 )
             else:
                 ok = fake.cond.wait_for(
@@ -358,7 +364,8 @@ def test_t3_client_close_aborts_in_flight_calls_and_rejects_new_ones(
                 )
         if ok:
             reached.set()
-            time.sleep(0.05)
+            if stage != "upload":
+                time.sleep(0.05)
             runtime.close()
 
     closer = threading.Thread(target=close_once_in_flight, daemon=True)
@@ -378,3 +385,83 @@ def test_t3_client_close_aborts_in_flight_calls_and_rejects_new_ones(
     assert runtime.client.closed
     with pytest.raises(RuntimeError, match="closed"):
         runtime.turn(thread_id, "after close", {})
+
+
+@pytest.mark.parametrize("kind", ["Defect", "ClientProtocolError"])
+def test_stream_omits_sensitive_defect_payload(kind: str) -> None:
+    class FakeWs:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        def send(self, data: str) -> None:
+            self.sent.append(data)
+
+        def recv(self, timeout: float | None = None) -> str:
+            return json.dumps({"_tag": kind, "defect": "SENSITIVE-DIAGNOSTIC-PAYLOAD"})
+
+    ws: Any = FakeWs()
+    with pytest.raises(RuntimeError, match=f"T3 sample.stream failed: {kind}") as info:
+        next(t3_client_mod.stream(ws, "sample.stream", {}, lambda: 1.0))
+    assert "SENSITIVE-DIAGNOSTIC-PAYLOAD" not in str(info.value)
+
+
+@pytest.mark.parametrize("mode", ["https_tls", "ws_upgrade", "wss_tls"])
+def test_close_aborts_stalled_tls_and_websocket_handshakes(mode: str) -> None:
+    import socket
+    import threading
+
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    accepted = threading.Event()
+    release = threading.Event()
+    held: list[socket.socket] = []
+
+    def accept_and_stall() -> None:
+        try:
+            conn, _ = listener.accept()
+            held.append(conn)
+            accepted.set()
+            release.wait(10.0)
+        except OSError:
+            pass
+
+    server_thread = threading.Thread(target=accept_and_stall, daemon=True)
+    server_thread.start()
+    scheme = "https" if mode == "https_tls" else "http"
+    client = t3_client_mod.T3Client(
+        base_url=f"{scheme}://127.0.0.1:{port}",
+        timeout=10.0,
+        retry_delays=(0.0,),
+    )
+
+    def close_when_accepted() -> None:
+        if accepted.wait(5.0):
+            time.sleep(0.05)
+            client.close()
+
+    closer = threading.Thread(target=close_when_accepted, daemon=True)
+    closer.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(RuntimeError, match="closed"):
+            if mode == "https_tls":
+                client.fetch_ws_ticket(time.monotonic() + 10.0)
+            else:
+                ws_scheme = "wss" if mode == "wss_tls" else "ws"
+                client._tracker.connect_ws(
+                    f"{ws_scheme}://127.0.0.1:{port}/ws",
+                    open_timeout=10.0,
+                    close_timeout=1.0,
+                    max_size=1024,
+                    proxy=None,
+                )
+    finally:
+        release.set()
+        closer.join(timeout=2.0)
+        for conn in held:
+            conn.close()
+        listener.close()
+        server_thread.join(timeout=2.0)
+        client.close()
+    assert accepted.is_set()
+    assert time.monotonic() - started < 2.0

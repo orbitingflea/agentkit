@@ -283,7 +283,6 @@ class T3Client:
         self._tracker.check_open()
         try:
             from websockets.exceptions import WebSocketException
-            from websockets.sync.client import connect
         except ImportError as exc:
             raise RuntimeError(
                 "T3Runtime needs the websockets package (agentkit[t3code])"
@@ -295,12 +294,11 @@ class T3Client:
             f"&wsTicket={urllib.parse.quote(ticket, safe='')}"
         )
         try:
-            return connect(
+            return self._tracker.connect_ws(
                 url,
                 open_timeout=_remaining(limit),
                 close_timeout=2.0,
                 max_size=_WS_MAX_BYTES,
-                create_connection=self._tracker.ws_connection_type(),
             )
         except (OSError, WebSocketException) as exc:
             self._tracker.check_open()
@@ -389,7 +387,7 @@ def stream(
                 yield raw, values if isinstance(values, list) else []
                 ws.send(ack)
             elif kind in ("Defect", "ClientProtocolError"):
-                raise RuntimeError(f"T3 {tag} failed: {_summarize(frame)}")
+                raise RuntimeError(f"T3 {tag} failed: {kind}")
             elif kind == "Exit" and frame.get("requestId") == request_id:
                 _exit_value(tag, frame.get("exit"))
                 return

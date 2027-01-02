@@ -44,13 +44,22 @@ class PartialDelivery(RuntimeError):
     `ext_id` names what remains visible on the platform ("" when nothing).
     """
 
-    def __init__(self, ext_id: str, cause: BaseException) -> None:
+    def __init__(
+        self,
+        ext_id: str,
+        cause: BaseException,
+        *,
+        delivered_text: str | None = None,
+    ) -> None:
         if not isinstance(ext_id, str):
             raise TypeError("ext_id must be a string")
         if not isinstance(cause, BaseException):
             raise TypeError("cause must be a BaseException")
+        if delivered_text is not None and not isinstance(delivered_text, str):
+            raise TypeError("delivered_text must be a string or None")
         self.ext_id: str = ext_id
         self.cause: BaseException = cause
+        self.delivered_text: str | None = delivered_text
         super().__init__(f"Partial delivery (ext_id={ext_id!r}): {cause}")
 
 

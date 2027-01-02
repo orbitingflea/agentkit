@@ -76,6 +76,7 @@ class FakeT3:
         self.ticket_statuses: list[int] = []
         self.upload_statuses: list[int] = []
         self.uploads: dict[str, bytes] = {}
+        self.upload_requests = 0
         self.upload_delay = 0.0
         self.turn_endpoint_prepares = 0
         self.turn_endpoint_audios: list[bytes] = []
@@ -211,7 +212,8 @@ class FakeT3:
                 f"HTTP/1.1 {reject} Rejected\r\n"
                 "Set-Cookie: session=COOKIE-SECRET\r\n"
                 f"Content-Length: {len(body)}\r\n"
-                "Connection: close\r\n\r\n".encode() + body
+                "Connection: close\r\n\r\n".encode()
+                + body
             )
         conn.close()
 
@@ -279,6 +281,9 @@ class FakeT3:
 
             def _store_upload(self) -> None:
                 data = self.rfile.read(int(self.headers["Content-Length"]))
+                with fake.cond:
+                    fake.upload_requests += 1
+                    fake.cond.notify_all()
                 time.sleep(fake.upload_delay)
                 with fake.lock:
                     status = (
@@ -400,9 +405,13 @@ class FakeT3:
                                 ),
                             }
                         )
-                    self.messages.setdefault(payload["threadId"], []).append(
-                        {"id": payload["messageId"], "text": payload["text"]}
-                    )
+                    stored_msg: dict[str, Any] = {
+                        "id": payload["messageId"],
+                        "text": payload["text"],
+                    }
+                    if "context" in payload:
+                        stored_msg["context"] = payload["context"]
+                    self.messages.setdefault(payload["threadId"], []).append(stored_msg)
                 self._sequence += 1
                 receipt = rpc_success({"sequence": self._sequence})
                 self.receipts[payload["commandId"]] = receipt

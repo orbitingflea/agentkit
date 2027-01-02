@@ -24,6 +24,26 @@ _JOIN_TIMEOUT = 10.0
 logger = logging.getLogger("agentkit.chat.t3code")
 
 
+def _count_delivered_sentences(sentences: Sequence[object], delivered_text: str) -> int:
+    delivered = " ".join(delivered_text.split())
+    pos = 0
+    count = 0
+    for item in sentences:
+        if not isinstance(item, str):
+            break
+        sentence = " ".join(item.split())
+        if not sentence:
+            count += 1
+            continue
+        while pos < len(delivered) and delivered[pos] == " ":
+            pos += 1
+        if not delivered.startswith(sentence, pos):
+            break
+        pos += len(sentence)
+        count += 1
+    return count
+
+
 class T3Voice:
     """Lets the agents of a T3 thread speak in its chat thread, one at a time.
 
@@ -341,7 +361,7 @@ class _Call:
                                 "text": str() as text,
                                 "sentences": list() as sentences,
                             }:
-                                outcome = self._type(text, len(sentences))
+                                outcome = self._type(text, sentences)
                                 self._report(
                                     {**who, "utteranceId": utterance_id, **outcome}
                                 )
@@ -355,8 +375,9 @@ class _Call:
                 if self._ws is ws:
                     self._ws = None
 
-    def _type(self, text: str, sentences: int) -> dict[str, Any]:
+    def _type(self, text: str, sentences: Sequence[object]) -> dict[str, Any]:
         """Post `text` to the chat thread, and return what T3 must know about it."""
+        total = len(sentences)
         nothing = {"outcome": "error", "spokenSentenceCount": 0}
         try:
             self._post(text)
@@ -373,14 +394,17 @@ class _Call:
             return {**nothing, "error": error}
         except PartialDelivery as exc:
             logger.warning("Speech for T3 thread %s: %s", self.session_id, exc)
-            seen = min(1, sentences) if exc.ext_id else 0
+            if exc.delivered_text is not None:
+                seen = _count_delivered_sentences(sentences, exc.delivered_text)
+            else:
+                seen = min(1, total) if exc.ext_id else 0
             return {"outcome": "error", "spokenSentenceCount": seen, "error": str(exc)}
         except Exception as exc:
             logger.warning(
                 "Speech for T3 thread %s failed", self.session_id, exc_info=True
             )
             return {**nothing, "error": str(exc)}
-        return {"outcome": "completed", "spokenSentenceCount": sentences}
+        return {"outcome": "completed", "spokenSentenceCount": total}
 
     def _post(self, text: str) -> None:
         with self._lock:

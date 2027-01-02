@@ -603,3 +603,83 @@ def test_open_t3_stack_recovers_unread_messages_through_voice(
         assert recovered["text"].startswith(f"{_ALOUD}\n\n")
         assert _say(fake, recovered["threadId"], "Heard you.")["outcome"] == "completed"
         assert _sent(adapter) == ["Heard you."]
+
+
+def test_partial_delivery_counts_complete_delivered_sentences(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    from agentkit.chat._voice_connector import CallChat
+
+    with _meeting(fake, tmp_path) as (_, router, adapter):
+        thread_id = _hear(fake, router, "hello")["threadId"]
+
+        def send_with_limit(limit: int) -> Any:
+            chat_sender = CallChat(max_chars=limit)
+            sent_count = 0
+
+            def send_part(_part: str) -> None:
+                nonlocal sent_count
+                sent_count += 1
+                if sent_count > 1:
+                    raise OSError("chat dropped")
+
+            def on_send(_project: str, _key: str, text: str) -> str:
+                return chat_sender.send(text, send_part)
+
+            return on_send
+
+        adapter.on_send = send_with_limit(10)
+        report_two = _say(fake, thread_id, "One.", "Two.", "Three.")
+        assert "chat dropped" in report_two.pop("error")
+        assert report_two == {"outcome": "error", "spokenSentenceCount": 2}
+
+        adapter.on_send = send_with_limit(6)
+        report_zero = _say(fake, thread_id, "Hello world.", "Second.")
+        assert "chat dropped" in report_zero.pop("error")
+        assert report_zero == {"outcome": "error", "spokenSentenceCount": 0}
+
+
+def test_preliminary_parts_survive_small_prompt_cache_and_bridge_restart(
+    fake: FakeT3, tmp_path: Path
+) -> None:
+    fake.has_calls = True
+    data_dir = tmp_path / "restart-data"
+    runtime1 = make_t3_runtime(
+        fake, system_prompt="WRITE", reply_hint="HINT", prompt_cache_cap=1
+    )
+    adapter1 = RecordingAdapter()
+    with (
+        chat(data_dir, adapter1, runtime1) as (_, router1),
+        T3Voice(router1, runtime1, prompt=_ALOUD, reconnect_delays=(0.0,)),
+    ):
+        first_a, _ = _hear_part(fake, router1, "u-a", "preliminary")
+        first_b, _ = _hear_part(fake, router1, "u-b", "preliminary")
+        _, voice_b = _hear_part(fake, router1, "u-b", "final")
+        assert voice_b["precedingMessageIds"] == [first_b]
+
+        fake.failures[DISPATCH_TAG] = [
+            {
+                "_tag": "OrchestrationV2DispatchCommandError",
+                "commandId": "c-fail",
+                "commandType": "message.dispatch",
+                "message": "Temporary disconnect",
+            }
+        ]
+        with pytest.raises(RuntimeError, match="Temporary disconnect"):
+            _hear_part(fake, router1, "u-a", "final")
+
+    runtime2 = make_t3_runtime(
+        fake, system_prompt="WRITE", reply_hint="HINT", prompt_cache_cap=1
+    )
+    adapter2 = RecordingAdapter()
+    with (
+        chat(data_dir, adapter2, runtime2) as (core2, router2),
+        T3Voice(router2, runtime2, prompt=_ALOUD, reconnect_delays=(0.0,)),
+    ):
+        thread = core2.find_thread_by_key("p1", "k1")
+        assert thread is not None
+        router2.wake(thread.id, sync=True)
+        _, recovered_voice = _last_voice(fake)
+        assert recovered_voice["utteranceId"] == "u-a"
+        assert recovered_voice["chunkRole"] == "final"
+        assert recovered_voice["precedingMessageIds"] == [first_a]
