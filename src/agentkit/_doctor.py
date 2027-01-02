@@ -169,6 +169,13 @@ def check_runtimes(
             )
         )
     else:
+        node_env = os.environ.copy()
+        if is_windows:
+            node_env["PATH"] = clean_windows_path(
+                node_env.get("PATH", "") if path is None else path,
+                prepend_dir=os.path.dirname(node_path),
+            )
+            node_env["NoDefaultCurrentDirectoryInExePath"] = "1"
         try:
             proc = subprocess.run(
                 [node_path, "--version"],
@@ -178,6 +185,7 @@ def check_runtimes(
                 encoding="utf-8",
                 errors="replace",
                 timeout=5.0,
+                env=node_env,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:

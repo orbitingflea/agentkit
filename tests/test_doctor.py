@@ -159,6 +159,27 @@ def test_windows_path_parity_skips_cwd_and_accepts_cmd_wrappers(
     assert by_name["git"].status == "ok"
     assert by_name["git"].summary == str(good_git_exe)
 
+    runtime_envs: list[dict[str, str]] = []
+    real_run = subprocess.run
+
+    def _capture_runtime_run(
+        cmd: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        runtime_envs.append(dict(env))
+        return real_run(cmd, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(subprocess, "run", _capture_runtime_run)
+    _, usable_node_hardened = doctor.check_runtimes(
+        is_windows=True, path=f".;relative-bin;{good_bin}"
+    )
+    assert usable_node_hardened == str(good_node_cmd)
+    assert len(runtime_envs) == 1
+    assert runtime_envs[0]["PATH"] == str(good_bin)
+    assert runtime_envs[0]["NoDefaultCurrentDirectoryInExePath"] == "1"
+    monkeypatch.setattr(subprocess, "run", real_run)
+
     monkeypatch.setattr(platform_mod, "IS_WINDOWS", True)
     monkeypatch.setenv("PATH", f".;relative-bin;{good_bin}")
     captured_cmds: list[list[str]] = []
