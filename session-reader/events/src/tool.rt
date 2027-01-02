@@ -44,6 +44,16 @@ pub fn is_speech(name: &str) -> bool {
     name.ends_with("voice_speak") || name.ends_with("voice_release_draft")
 }
 
+/// Whether the call posts text directly to the user in a T3 logical session.
+pub fn is_user_message_tool(name: &str) -> bool {
+    name.ends_with("send_to_user") || name.ends_with("message_user")
+}
+
+/// Whether the call delivers assistant dialogue directly to the user.
+pub fn is_dialogue_tool(name: &str) -> bool {
+    is_speech(name) || is_user_message_tool(name)
+}
+
 /// A tool call without the tools that only pass it on.
 pub struct Call {
     pub name: String,

@@ -68,10 +68,59 @@ def _view_attachments(args: argparse.Namespace) -> int:
     )
 
 
+def _view_runners(args: argparse.Namespace) -> int:
+    import json
+
+    if (
+        args.path is not None
+        or args.runner is not None
+        or args.native_session is not None
+        or args.merge_native
+        or args.source
+        or args.raw
+        or args.archive_only
+        or args.view is not None
+        or args.all
+        or args.limit
+        or args.start_line is not None
+        or args.end_line is not None
+        or args.max_chars is not None
+    ):
+        raise agentkit.agent.ConfigError({"runners": True})
+    if (args.target, args.thread).count(None) != 1:
+        raise agentkit.agent.ConfigError(
+            "provide exactly one thread target for --runners"
+        )
+    thread_id = args.thread if args.thread is not None else args.target
+    if not thread_id or (args.thread is None and _looks_like_path(thread_id)):
+        raise agentkit.agent.ConfigError("--runners requires a T3 thread ID")
+    info = agentkit.agent.list_session_runners(
+        thread_id,
+        base_dir=args.base_dir,
+        environment_id=args.environment,
+        archive_dir=args.archive_dir,
+        archive_index=args.archive_index,
+    )
+    if args.json:
+        print(json.dumps(info.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+    print(agentkit.agent.render_logical_session_info(info))
+    return 0
+
+
 def _view(args: argparse.Namespace) -> int:
     import json
 
     if args.attachments or args.attachment is not None:
+        if (
+            args.runners
+            or args.runner is not None
+            or args.native_session is not None
+            or args.merge_native
+        ):
+            raise agentkit.agent.ConfigError(
+                {"attachments": args.attachments, "attachment": args.attachment}
+            )
         try:
             return _view_attachments(args)
         except agentkit.agent.AgentKitAgentError as exc:
@@ -80,6 +129,8 @@ def _view(args: argparse.Namespace) -> int:
                 detail = {"uid": args.target, "error": str(exc)}
             print(json.dumps(detail), file=sys.stderr)
             return 1
+    if args.runners:
+        return _view_runners(args)
     args.view = args.view or "trace"
     args.start_line = args.start_line or 1
     if (args.target, args.path, args.thread).count(None) != 2:
@@ -96,6 +147,9 @@ def _view(args: argparse.Namespace) -> int:
             not uid
             or args.environment is not None
             or args.base_dir is not None
+            or args.runner is not None
+            or args.native_session is not None
+            or args.merge_native
             or args.start_line != 1
             or args.end_line is not None
             or (
@@ -143,6 +197,9 @@ def _view(args: argparse.Namespace) -> int:
             all_items=args.limit is None,
             archive_dir=args.archive_dir,
             archive_index=args.archive_index,
+            runner=args.runner,
+            native_session=args.native_session,
+            merge_native=args.merge_native,
         )
     if args.json:
         print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
@@ -172,6 +229,24 @@ def configure_view_parser(view: argparse.ArgumentParser) -> None:
     view.add_argument(
         "--environment",
         help="T3 linked environment identifier forwarded as --environment.",
+    )
+    view.add_argument(
+        "--runners",
+        action="store_true",
+        help="List logical-session runners and their physical native sessions.",
+    )
+    view.add_argument(
+        "--runner",
+        help="Drill down into one logical-session runner by name, runner ID, or physical thread ID.",
+    )
+    view.add_argument(
+        "--native-session",
+        help="Drill down into one physical native transcript by session ID or provider:session ID.",
+    )
+    view.add_argument(
+        "--merge-native",
+        action="store_true",
+        help="Merge multiple archived or stored physical native transcripts when no logical main log exists.",
     )
     view.add_argument(
         "--view",

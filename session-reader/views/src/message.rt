@@ -1,15 +1,18 @@
 use crate::incoming::{Templates, incoming};
 use crate::sent::sent;
-use crate::spoken::heard;
+use crate::spoken::{heard, sent_to_user};
+use events::text::strip;
 use events::{Event, Kind};
 use std::collections::HashMap;
+
+const SILENT_REPLY: &str = "[SILENT]";
 
 fn reply(call: &Event, answer: &Event, text: &str) -> Event {
     let ts = answer.ts.clone().or(call.ts.clone());
     Event { line: call.line, ts, run_id: call.run_id.clone(), ..Event::new(Kind::Assistant, text) }
 }
 
-/// Keeps direct dialogue with the spoken replies, and folds each edit of a chat message into its first delivery.
+/// Keeps direct dialogue with spoken and sent replies, folding each chat edit into its first delivery.
 pub fn project(events: Vec<Event>, templates: &Templates) -> Vec<Event> {
     let mut out: Vec<Event> = Vec::new();
     let mut places: HashMap<String, usize> = HashMap::new();
@@ -31,7 +34,13 @@ pub fn project(events: Vec<Event>, templates: &Templates) -> Vec<Event> {
                 }
                 continue;
             }
-            Kind::Assistant | Kind::AgentMessage => {
+            Kind::Assistant => {
+                if strip(&event.text) != SILENT_REPLY {
+                    out.push(event);
+                }
+                continue;
+            }
+            Kind::AgentMessage => {
                 out.push(event);
                 continue;
             }
@@ -50,7 +59,7 @@ pub fn project(events: Vec<Event>, templates: &Templates) -> Vec<Event> {
             }
             _ => continue,
         };
-        if let Some(text) = heard(&call, &event) {
+        if let Some(text) = heard(&call, &event).or_else(|| sent_to_user(&call, &event)) {
             out.push(reply(&call, &event, &text));
             continue;
         }
@@ -127,5 +136,38 @@ mod tests {
         let out = project(events, &Templates::default());
         let texts: Vec<&str> = out.iter().map(|event| event.text.as_str()).collect();
         assert_eq!(texts, vec!["好😀。 Next.", "好😀。", "好😀。 Next."]);
+    }
+
+    #[test]
+    fn shows_sent_to_user_and_hides_silent_sentinel() {
+        let sent = |tool: &str, output: &str, is_error: bool| Event {
+            tool_name: Some(tool.to_string()),
+            is_error: Some(is_error),
+            output: Some(output.to_string()),
+            ..Event::new(Kind::ToolCall, "")
+        };
+        let events = vec![
+            Event::new(Kind::User, "status?"),
+            sent("mcp__t3-code__send_to_user", r#"{"sentMessage":"Worker done."}"#, false),
+            sent("mcp__t3-code__send_to_user", r#"{"isError":true,"sentMessage":"Rejected."}"#, false),
+            sent("mcp__t3-code__send_to_user", r#"{"sentMessage":"Failed."}"#, true),
+            sent("message_user", r#"{"structuredContent":{"sentMessage":"Captain update."}}"#, false),
+            Event::new(Kind::Assistant, "[SILENT]"),
+            Event::new(Kind::Assistant, "Visible reply."),
+        ];
+        let out = project(events, &Templates::default());
+        let pairs: Vec<(&str, &str)> = out
+            .iter()
+            .map(|event| (event.kind.name(), event.text.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("user", "status?"),
+                ("assistant", "Worker done."),
+                ("assistant", "Captain update."),
+                ("assistant", "Visible reply."),
+            ]
+        );
     }
 }

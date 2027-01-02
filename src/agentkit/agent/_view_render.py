@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentkit.agent._errors import ConfigError
+
+if TYPE_CHECKING:
+    from agentkit.agent._view_logical import LogicalSessionInfo
 from agentkit.agent._view_decode import filter_session_events
 from agentkit.agent._view_types import (
     SessionEvent,
@@ -282,6 +285,7 @@ def render_session_view(
         and source.source == "archive"
         and source.provider == "t3"
         and source.thread
+        and "gaps" in source.thread
     ):
         prefix = json.dumps(
             {
@@ -338,3 +342,27 @@ def render_session_view(
                 f"{lines[last_user]}\n{after}" if after else lines[last_user]
             )
     return prefix + tail
+
+
+def render_logical_session_info(info: LogicalSessionInfo) -> str:
+    """Render logical session runners and physical native sessions as compact plain text."""
+    lines = [f"Thread: {info.thread_id} (source: {info.source})"]
+    for runner in info.runners:
+        sessions = (
+            ", ".join(
+                f"{ref.provider}:{ref.session_id}" for ref in runner.native_sessions
+            )
+            or "-"
+        )
+        parts = [
+            f"Runner: {runner.name}",
+            f"role={runner.role}",
+            f"status={runner.status}",
+            f"id={runner.runner_id}",
+            f"thread={runner.physical_thread_id}",
+            f"native={sessions}",
+        ]
+        if runner.task:
+            parts.append(f"task={compact_text(runner.task, 120)}")
+        lines.append("  " + "  ".join(parts))
+    return "\n".join(lines)

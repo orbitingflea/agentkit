@@ -4,17 +4,24 @@ use crate::request::Request;
 use crate::t3::{self, Pages};
 use crate::transcript::trace;
 use crate::window::Window;
-use events::{Event, item};
+use events::{Event, is_dialogue_tool, item};
 use json::{Value, object, text};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use views::{View, project, work};
 
 fn parse(item: &Value) -> Result<Event, Fault> {
     item::decode(item).map_err(Fault::View)
 }
 
-fn is_child(item: &Value) -> bool {
-    item.get("parentItemId").and_then(Value::as_text).is_some_and(|parent| !parent.is_empty())
+fn is_hidden_child(item: &Value, is_dialogue: bool, dialogue_calls: &HashSet<String>) -> bool {
+    let has_parent = item.get("parentItemId").and_then(Value::as_text).is_some_and(|p| !p.is_empty());
+    if !has_parent || is_dialogue {
+        return false;
+    }
+    !item
+        .get("callId")
+        .and_then(Value::as_text)
+        .is_some_and(|id| dialogue_calls.contains(id))
 }
 
 fn metadata(page: &Value) -> Result<Value, Fault> {
@@ -35,20 +42,37 @@ fn show<'a>(
     request: &Request,
 ) -> Result<Vec<Event>, Fault> {
     let mut events = Vec::new();
+    let mut dialogue_calls = HashSet::new();
     for item in items {
-        if view != View::Messages || !is_child(item) {
+        let is_dialogue =
+            item.get("toolName").and_then(Value::as_text).is_some_and(is_dialogue_tool);
+        if is_dialogue {
+            if let Some(call_id) =
+                item.get("callId").and_then(Value::as_text).filter(|id| !id.is_empty())
+            {
+                dialogue_calls.insert(call_id.to_string());
+            }
+        }
+        if view != View::Messages || !is_hidden_child(item, is_dialogue, &dialogue_calls) {
             events.push(parse(item)?);
         }
     }
     Ok(request.latest(project(events, view, &request.templates())))
 }
 
-fn answer(page: &Value, events: &[Event], metadata: Value, is_empty: bool, view: View) -> Value {
+fn answer(
+    page: &Value,
+    events: &[Event],
+    metadata: Value,
+    is_empty: bool,
+    view: View,
+    is_remote: bool,
+) -> Value {
     let mut thread = page.get("thread").and_then(Value::as_fields).cloned();
     let provider = page.get("thread").and_then(|thread| thread.get("providerInstanceId")?.as_text());
     let provider = provider.filter(|name| !name.is_empty()).map_or(Value::Null, text);
     let tree = metadata.get("designTreeMarkdown").and_then(Value::as_text).unwrap_or("");
-    if view == View::Messages && !tree.is_empty() {
+    if view == View::Messages && !is_remote && !tree.is_empty() {
         thread.get_or_insert_default().push(("design_tree_markdown".to_string(), text(tree)));
     }
     let error = page.get("error").filter(|error| matches!(error, Value::Text(_)));
@@ -72,7 +96,7 @@ pub fn snapshot(request: &Request) -> Result<Value, Fault> {
     let details = metadata(&page)?;
     let items = page.get("items").and_then(Value::as_list).cloned().unwrap_or_default();
     let events = show(items.iter(), view, request)?;
-    Ok(answer(&page, &events, details, items.is_empty(), view))
+    Ok(answer(&page, &events, details, items.is_empty(), view, false))
 }
 
 /// Reads one view of a T3 thread.
@@ -96,13 +120,13 @@ pub fn read(request: &Request) -> Result<Value, Fault> {
         }
         last = page;
     }
-    let details = if is_remote { object(Vec::new()) } else { metadata(&last)? };
+    let details = metadata(&last)?;
     let events = if is_chat && is_remote {
         items.iter().map(parse).collect::<Result<Vec<Event>, Fault>>()?
     } else {
         show(items.iter(), view, request)?
     };
-    Ok(answer(&last, &events, details, items.is_empty(), view))
+    Ok(answer(&last, &events, details, items.is_empty(), view, is_remote))
 }
 
 fn collect_page(page: &Value, window: &mut Window) -> Result<(Value, bool, bool), Fault> {
@@ -197,5 +221,21 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].line, Some(1));
         assert_eq!(events[1].line, Some(3));
+    }
+
+    #[test]
+    fn keeps_split_child_dialogue_tool_result() {
+        let items = vec![
+            json::parse(r#"{"kind":"user","text":"hi"}"#).unwrap(),
+            json::parse(r#"{"kind":"tool_call","parentItemId":"p1","callId":"c1","toolName":"send_to_user","text":""}"#).unwrap(),
+            json::parse(r#"{"kind":"tool_result","parentItemId":"p1","callId":"c1","output":"{\"sentMessage\":\"hello from worker\"}"}"#).unwrap(),
+            json::parse(r#"{"kind":"tool_call","parentItemId":"p1","callId":"c2","toolName":"Bash","text":""}"#).unwrap(),
+            json::parse(r#"{"kind":"tool_result","parentItemId":"p1","callId":"c2","output":"noise"}"#).unwrap(),
+        ];
+        let req = Request::new(json::parse(r#"{"op":"thread","view":"messages"}"#).unwrap());
+        let events = show(items.iter(), View::Messages, &req).ok().unwrap();
+        let pairs: Vec<(&str, &str)> =
+            events.iter().map(|ev| (ev.kind.name(), ev.text.as_str())).collect();
+        assert_eq!(pairs, vec![("user", "hi"), ("assistant", "hello from worker")]);
     }
 }

@@ -1,30 +1,38 @@
-use events::{Event, is_speech};
+use events::text::is_blank;
+use events::{Event, is_speech, is_user_message_tool};
 use json::Value;
 
-fn result(output: &Value) -> Option<Value> {
+fn find_field(output: &Value, field: &str) -> Option<Value> {
     match output {
-        Value::Text(text) => result(&json::parse(text)?),
-        Value::List(parts) => parts.iter().find_map(result),
-        Value::Object(_) => output.get("spokenMessage").cloned().or_else(|| {
-            ["structuredContent", "content", "text"]
-                .iter()
-                .find_map(|name| result(output.get(name)?))
-        }),
+        Value::Text(text) => find_field(&json::parse(text)?, field),
+        Value::List(parts) => parts.iter().find_map(|part| find_field(part, field)),
+        Value::Object(_) => {
+            if output.get("isError") == Some(&Value::Bool(true)) {
+                return None;
+            }
+            output.get(field).cloned().or_else(|| {
+                ["structuredContent", "content", "text"]
+                    .iter()
+                    .find_map(|name| find_field(output.get(name)?, field))
+            })
+        }
         _ => None,
     }
 }
 
 /// Gives the part of a spoken reply that the user heard.
 pub fn heard(call: &Event, answer: &Event) -> Option<String> {
-    if !is_speech(call.tool_name.as_deref()?) || call.is_error == Some(true) || answer.is_error == Some(true) {
+    if !is_speech(call.tool_name.as_deref()?)
+        || call.is_error == Some(true)
+        || answer.is_error == Some(true)
+    {
         return None;
     }
-    let spoken = result(&json::parse(answer.output.as_deref()?)?)?;
+    let spoken = find_field(&json::parse(answer.output.as_deref()?)?, "spokenMessage")?;
     let is_speaking = spoken.get("status").and_then(Value::as_text) == Some("speaking");
     if is_speaking || spoken.get("heardCount")?.as_integer()? == 0 {
         return None;
     }
-    // T3 counts the heard text in UTF-16 units.
     let end = spoken.get("cutoffCharIndex")?.as_integer()? as usize;
     let mut units = 0usize;
     let mut text = String::new();
@@ -36,4 +44,17 @@ pub fn heard(call: &Event, answer: &Event) -> Option<String> {
         text.push(c);
     }
     Some(text)
+}
+
+/// Gives the text a `send_to_user` or `message_user` call showed the user.
+pub fn sent_to_user(call: &Event, answer: &Event) -> Option<String> {
+    if !is_user_message_tool(call.tool_name.as_deref()?)
+        || call.is_error == Some(true)
+        || answer.is_error == Some(true)
+    {
+        return None;
+    }
+    let raw = find_field(&json::parse(answer.output.as_deref()?)?, "sentMessage")?;
+    let text = raw.as_text()?;
+    if is_blank(text) { None } else { Some(text.to_string()) }
 }
