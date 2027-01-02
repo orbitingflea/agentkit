@@ -27,6 +27,7 @@ WORKER_S = 30.0
 # a slot meanwhile, and shorter than the minute between sweeps.
 SWEEP_WAIT_S = 45.0
 _SWEEP_POLL_S = 0.05
+_MAX_WORKER_ARG_BYTES = 64 * 1024
 _UNIT = [
     "--user",
     "--no-block",
@@ -47,10 +48,22 @@ _ENV = (
 )
 
 
-def spawn(root: Path, *more: Path, extra_env: Iterable[str] = ()) -> None:
+def _open_worker_log(roots: tuple[Path, ...]) -> int | None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    for root in roots:
+        try:
+            fd, _ = open_regular(root / "worker.log", flags)
+            return fd
+        except OSError:
+            continue
+    return None
+
+
+def spawn(root: Path, *more: Path, extra_env: Iterable[str] = ()) -> bool:
     """Start one detached worker for all these roots."""
+    roots = (root, *more)
     cmd = [sys.executable, "-P", "-m", "agentkit", "helper", "run"]
-    cmd += map(str, (root, *more))
+    cmd += map(str, roots)
     keys = dict.fromkeys((*_ENV, *extra_env))
     env = {k: os.environ[k] for k in keys if k in os.environ}
     args = [cmd[0], *(a.replace("$", "$$") for a in cmd[1:])]
@@ -58,19 +71,18 @@ def spawn(root: Path, *more: Path, extra_env: Iterable[str] = ()) -> None:
     io: Any = {"env": env, "stdin": (n := subprocess.DEVNULL), "stdout": n, "stderr": n}
     try:
         subprocess.run(unit, check=True, timeout=5, **io)
+        return True
     except (OSError, subprocess.SubprocessError):
-        try:
-            fd, _ = open_regular(
-                root / "worker.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND
-            )
-        except OSError:
+        fd = _open_worker_log(roots)
+        if fd is None:
             logging.getLogger(__name__).warning(
                 "cannot open regular worker.log for %s", root
             )
-            return
+            return False
         try:
             io |= {"cwd": "/", "stdout": fd, "stderr": fd}
             subprocess.Popen(cmd, start_new_session=True, **io)
+            return True
         finally:
             os.close(fd)
 
@@ -124,24 +136,70 @@ def run(root: Path, conf: Config, until: float = math.inf) -> None:
 
 
 def work(roots: list[Path], conf: Config) -> bool:
-    """Run each root in turn in one worker slot. Without a free slot, leave all to the next sweep."""
+    """Run each root in turn in one worker slot per state folder."""
     from agentkit.helper._workers import take_worker
 
-    lease = take_worker(Root(roots[0]).state_root, max_concurrency(conf))
-    if lease is None:
-        return True
-    until = time.monotonic() + WORKER_S
+    groups: dict[Path, list[Path]] = {}
     ok = True
-    try:
-        for root in roots:
-            try:
-                run(root, conf, until)
-            except Exception:
-                logging.getLogger(__name__).exception("worker failed for %s", root)
-                ok = False
-    finally:
-        lease.release()
+    for root in roots:
+        try:
+            state_root = Root(root).state_root
+        except IndexError:
+            logging.getLogger(__name__).exception("worker failed for %s", root)
+            ok = False
+            continue
+        groups.setdefault(state_root, []).append(root)
+    cap = max_concurrency(conf)
+    until = time.monotonic() + WORKER_S
+    for state_root, group in groups.items():
+        lease = take_worker(state_root, cap)
+        if lease is None:
+            continue
+        try:
+            for root in group:
+                try:
+                    run(root, conf, until)
+                except Exception:
+                    logging.getLogger(__name__).exception("worker failed for %s", root)
+                    ok = False
+        finally:
+            lease.release()
     return ok
+
+
+def _root_arg_bytes(root: Path) -> int:
+    encoded = os.fsencode(root)
+    return len(encoded) + encoded.count(b"$") + 1
+
+
+def _cap_share(roots: list[Path]) -> list[Path]:
+    kept: list[Path] = []
+    used = 0
+    for root in roots:
+        size = _root_arg_bytes(root)
+        if kept and used + size > _MAX_WORKER_ARG_BYTES:
+            break
+        kept.append(root)
+        used += size
+    return kept
+
+
+def _release_one_claim(
+    state_root: Path,
+    preferred: tuple[int, int],
+    pool: list[tuple[int, int]],
+) -> None:
+    if preferred[0] < 0:
+        return
+    from agentkit.helper._workers import release_claim
+
+    candidates = [preferred, *(c for c in pool if c != preferred)]
+    for candidate in candidates:
+        if candidate not in pool:
+            continue
+        if release_claim(state_root, *candidate):
+            pool.remove(candidate)
+            return
 
 
 def _spawn_workers(
@@ -152,29 +210,45 @@ def _spawn_workers(
     wait_s: float,
 ) -> list[Path]:
     """Split the ready roots between the free worker slots."""
-    from agentkit.helper._workers import claim_workers
+    from agentkit.helper._workers import claim_slots
 
     if not ready:
         return []
     log = logging.getLogger(__name__)
     deadline = time.monotonic() + wait_s
     try:
-        while not (workers := claim_workers(state_root, cap, len(ready))):
+        while not (claimed := claim_slots(state_root, cap, len(ready))):
             if time.monotonic() >= deadline:
                 return []
             time.sleep(_SWEEP_POLL_S)
     except OSError:
         log.exception("worker slots unavailable in %s", state_root)
         return []
-    failed: set[Path] = set()
-    for i in range(workers):
-        share = ready[i::workers]
+    workers = len(claimed)
+    ordered = ready
+    if any(
+        len(share) > 1
+        and sum(_root_arg_bytes(root) for root in share) > _MAX_WORKER_ARG_BYTES
+        for share in (ready[i::workers] for i in range(workers))
+    ):
+        import random
+
+        start = random.randrange(len(ready))
+        ordered = ready[start:] + ready[:start]
+    unreleased = list(claimed)
+    started: set[Path] = set()
+    for i, claim in enumerate(claimed):
+        share = _cap_share(ordered[i::workers])
+        ok = False
         try:
-            spawn(*share, extra_env=extra_env)
+            ok = spawn(*share, extra_env=extra_env) is not False
         except Exception:
             log.exception("sweep spawn failed for %s", share)
-            failed.update(share)
-    return [root for root in ready if root not in failed]
+        if ok:
+            started.update(share)
+        else:
+            _release_one_claim(state_root, claim, unreleased)
+    return [root for root in ready if root in started]
 
 
 def sweep(
