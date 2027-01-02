@@ -214,23 +214,27 @@ def test_default_ssl_context_invalidates_on_capath_in_place_and_symlink_changes(
         ),
     )
 
+    def dir_meta() -> tuple[int, int, int, int, int]:
+        st = os.stat(sys_dir)
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
     ctx1 = client_mod._default_ssl_context()
     assert client_mod._default_ssl_context() is ctx1
-    dir_stat_before = os.stat(sys_dir)
+    dir_meta_before = dir_meta()
 
     direct_cert.write_bytes(b"cert-v2-longer")
-    assert os.stat(sys_dir) == dir_stat_before
+    assert dir_meta() == dir_meta_before
     ctx2 = client_mod._default_ssl_context()
     assert ctx2 is not ctx1 and client_mod._default_ssl_context() is ctx2
 
     mid_link.unlink()
     mid_link.symlink_to(target_b)
-    assert os.stat(sys_dir) == dir_stat_before
+    assert dir_meta() == dir_meta_before
     ctx3 = client_mod._default_ssl_context()
     assert ctx3 is not ctx2 and client_mod._default_ssl_context() is ctx3
 
     target_b.write_bytes(b"target-b-v2-even-longer")
-    assert os.stat(sys_dir) == dir_stat_before
+    assert dir_meta() == dir_meta_before
     ctx4 = client_mod._default_ssl_context()
     assert ctx4 is not ctx3 and client_mod._default_ssl_context() is ctx4
 
