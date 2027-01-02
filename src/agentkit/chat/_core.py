@@ -393,6 +393,11 @@ class Core:
         return self._find_by_id(thread_id, check_allowed)
 
     @gated
+    def is_project_allowed(self, project: str) -> bool:
+        check_str(project, "project")
+        return self._allowed(project)
+
+    @gated
     def list_threads(self, project: str) -> list[T.ThreadSummary]:
         with self._store.locked():
             return [t.to_summary() for t in self._store.list_all(project)]
