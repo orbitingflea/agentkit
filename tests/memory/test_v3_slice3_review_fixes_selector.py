@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from agentkit.agent._limits import check_input_limit
 from agentkit.agent._types import AllowlistTools
 from agentkit.helper._stateless import _prepare_stateless_prompts
@@ -23,6 +25,7 @@ from agentkit.memory._selector_format import (
     paginate_root_requests,
 )
 from agentkit.memory._selector_parse import (
+    merge_channel_nominations,
     parse_channel_reply,
     parse_check_reply,
     parse_root_reply,
@@ -173,6 +176,44 @@ def test_i05_pagination_strictly_respects_token_budget_with_huge_delta_and_long_
         == []
     )
     assert available_input_tokens(50) <= 50
+
+
+@pytest.mark.parametrize(
+    ("channel_count", "asked"), [(20, "16"), (16, "16"), (3, "3"), (0, None)]
+)
+def test_root_prompt_asks_to_rank_no_more_channels_than_it_lists(
+    tmp_path: Path, channel_count: int, asked: str | None
+) -> None:
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    for n in range(channel_count):
+        write_item(synced, synced_id(n + 1))
+        write_channel(synced, f"ch-{n}", "Label", [synced_id(n + 1)], scan="matched")
+    write_item(synced, synced_id(99))
+    snap = load_selector_snapshot(StoreLayout(synced=synced), state_dir=state)
+    channels = [ch for ch in snap.routing.channels.values() if ch.scan == "matched"]
+    assert len(channels) == channel_count
+    (page,) = paginate_root_requests(channels, [("s-new", "- s-new: note")], "ctx")
+    assert "\nChannels:\n" in page.system_prompt
+    if asked is None:
+        assert "Always name" not in page.system_prompt
+        assert "(none on this page)" in page.system_prompt
+    else:
+        assert f"rank the {asked} channels" in page.system_prompt
+        assert f"Always name {asked}." in page.system_prompt
+
+
+def test_channel_nominations_merge_known_names_by_their_best_rank() -> None:
+    known = {f"c{n}" for n in range(20)}
+    first = ["c0", "unknown", *(f"c{n}" for n in range(2, 18))]
+    merged = merge_channel_nominations([first, ["c1", "c0"]], known)
+    assert merged == ("c0", "c1", *(f"c{n}" for n in range(2, 12)))
+    assert merge_channel_nominations([first], known, limit=4) == (
+        "c0",
+        "c2",
+        "c3",
+        "c4",
+    )
+    assert merge_channel_nominations([first], known, limit=0) == ()
 
 
 def test_i13_reply_validation_rejects_items_not_presented_on_page(

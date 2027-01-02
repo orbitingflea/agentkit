@@ -275,7 +275,7 @@ def test_r3_cross_pool_conflict_preserves_snapshot_on_redirect_change_and_orphan
 def test_low_grades_are_dropped_while_conflicts_deliver_untruncated(
     tmp_path: Path,
 ) -> None:
-    assert MIN_DELIVERY_GRADE == 4
+    assert MIN_DELIVERY_GRADE == 3
     synced, state = tmp_path / "synced", tmp_path / "state"
     s1, s2, s3, s4 = synced_id(1), synced_id(2), synced_id(3), synced_id(4)
     _, r1 = _write_item(
@@ -297,8 +297,8 @@ def test_low_grades_are_dropped_while_conflicts_deliver_untruncated(
 
     plan_only_g1 = plan_delivery(
         [
-            CandidatePick(id=s1, grade=3),
-            CandidatePick(id=s3, grade=3),
+            CandidatePick(id=s1, grade=2),
+            CandidatePick(id=s3, grade=2),
         ],
         snap,
         session_id="sess-g1",
@@ -311,9 +311,9 @@ def test_low_grades_are_dropped_while_conflicts_deliver_untruncated(
     plan_mixed = plan_delivery(
         [
             CandidatePick(id=s1, grade=8),
-            CandidatePick(id=s3, grade=3),
+            CandidatePick(id=s3, grade=2),
+            CandidatePick(id=s4, grade=2),
             CandidatePick(id=s4, grade=3),
-            CandidatePick(id=s4, grade=5),
         ],
         snap,
         session_id="sess-g2",

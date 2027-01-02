@@ -162,9 +162,9 @@ def paginate_root_requests(
     """Build token-budget-paginated Wave 0 `root` `PageSpec` requests."""
     if not matched_channels and not buffer_items:
         return []
-    from agentkit.memory._selector_parse import MAX_MATCHED_CHANNELS
+    from agentkit.memory._selector_parse import RANKED_CHANNELS
 
-    root_system_header = render("memory/selector#root", limit=MAX_MATCHED_CHANNELS)
+    root_system_header = render("memory/selector#root", count=RANKED_CHANNELS)
     budget = available_input_tokens(max_input_tokens, prompt_budget=prompt_budget)
     reply_format = render("memory/selector#router_reply")
     buf_hdr = "\n\n" + render("memory/selector#buffer") + "\n"
@@ -243,11 +243,11 @@ def paginate_root_requests(
     out: list[PageSpec] = []
     total_pages = len(page_pairs)
     for idx, (lbls, bufs, bids) in enumerate(page_pairs):
-        sys_lines = [root_system_header]
         if lbls:
-            sys_lines.extend(lbls)
+            count = min(RANKED_CHANNELS, len(lbls))
+            sys_lines = [render("memory/selector#root", count=count), *lbls]
         else:
-            sys_lines.append("(none on this page)")
+            sys_lines = [render("memory/selector#root_empty"), "(none on this page)"]
         sys_prompt = "\n".join(sys_lines)
         if bufs:
             sys_prompt += buf_hdr + "\n".join(bufs)

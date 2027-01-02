@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from agentkit.memory import (
     Pool,
     load_session_context,
 )
-from agentkit.memory.helper_plugin import requests
+from agentkit.memory.helper_plugin import handle, requests
 from tests.memory._support import (
     BatchResult,
     SelectorCtx,
@@ -127,7 +129,7 @@ def test_handle_orders_the_cards_of_all_pools_by_grade(
         BatchResult("global", _ok_record(json.dumps({"picks": [s1, s2]}))),
         BatchResult("root", _ok_record(json.dumps({"picks": [l1]}))),
     )
-    posts = handle_checked(ctx, batch, {l1: 9, s1: 4, s2: 3})
+    posts = handle_checked(ctx, batch, {l1: 9, s1: 3, s2: 2})
     assert len(posts) == 1
     assert posts[0].text.index(l1) < posts[0].text.index(s1)
     assert s2 not in posts[0].text
@@ -136,3 +138,51 @@ def test_handle_orders_the_cards_of_all_pools_by_grade(
         l1,
         s1,
     )
+
+
+@pytest.mark.parametrize(
+    ("options", "opened", "warns"),
+    [
+        ({}, 12, False),
+        ({"max_channels": 16}, 16, False),
+        ({"max_channels": 4}, 4, False),
+        ({"max_channels": 0}, 0, False),
+        ({"max_channels": 17}, 12, True),
+        ({"max_channels": "4"}, 12, True),
+    ],
+)
+def test_handle_opens_the_best_ranked_channels_up_to_max_channels(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    options: dict[str, object],
+    opened: int,
+    warns: bool,
+) -> None:
+    cfg, synced, _, _ = write_paths_config(tmp_path)
+    buffered = synced_id(1)
+    _write_item(synced, buffered)
+    slugs = [f"chan-{n:02}" for n in range(18)]
+    for n, slug in enumerate(slugs):
+        member = synced_id(100 + n)
+        _write_item(synced, member)
+        _write_channel(synced, slug, f"Channel {n}", [member])
+    ctx = SelectorCtx(
+        events=(
+            {
+                "event": "PromptSubmit",
+                "session_id": "sess-rank",
+                "cwd": str(tmp_path),
+                "prompt": "Rank",
+            },
+        ),
+        cursor=None,
+        options={"host_config": str(cfg), **options},
+    )
+    (root,) = requests(ctx)
+    assert "rank the 16 channels" in (root.system_prompt or "")
+    ranked = slugs[::-1][:16]
+    reply = json.dumps({"channels": ranked, "picks": [buffered]})
+    more = handle(ctx, (BatchResult("root", _ok_record(reply)),))
+    expected = [f"channel:{slug}" for slug in ranked[:opened]] or ["check"]
+    assert [r.key for r in more.requests] == expected
+    assert ("max_channels must be an integer" in caplog.text) == warns

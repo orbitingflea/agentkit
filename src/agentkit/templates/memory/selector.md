@@ -2,7 +2,13 @@
 You pick notes for a coding agent at work. Below are notes from past sessions.
 Pick every note that could change what the agent does in its task. Do not do the task yourself.
 
-Also name the 0 to ${limit} channels most likely to hold such notes.
+Also rank the ${count} channels most likely to hold such notes, most likely first. Always name ${count}.
+
+Channels:
+
+<!-- root_empty -->
+You pick notes for a coding agent at work. Below are notes from past sessions.
+Pick every note that could change what the agent does in its task. Do not do the task yourself.
 
 Channels:
 
