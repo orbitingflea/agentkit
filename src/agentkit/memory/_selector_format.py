@@ -124,6 +124,14 @@ def _pack_entries(
     return pages
 
 
+def _scan_prompt(turn_context: str, reply_format: str) -> str:
+    """Mark the session as quoted material, so that the model does not answer its requests."""
+    if not turn_context:
+        return reply_format
+    session = render("memory/selector#scan_session", text=turn_context)
+    return f"{session}\n\n{reply_format}"
+
+
 def paginate_root_requests(
     matched_channels: Sequence[MergedChannel],
     buffer_items: Sequence[tuple[str, str]],
@@ -135,12 +143,12 @@ def paginate_root_requests(
     if not matched_channels and not buffer_items:
         return []
     budget = available_input_tokens(max_input_tokens)
-    footer = "\n\n" + render("memory/selector#router_reply")
+    reply_format = render("memory/selector#router_reply")
     buf_hdr = "\n\n" + render("memory/selector#buffer") + "\n"
     none_tok = _est_tokens("\n(none on this page)")
     static_tok = (
         _est_tokens(_ROOT_SYSTEM_HEADER)
-        + _est_tokens(footer)
+        + _est_tokens(_scan_prompt("\n", reply_format))
         + _est_tokens(buf_hdr)
         + none_tok
         + 4
@@ -150,7 +158,7 @@ def paginate_root_requests(
     avail = budget - static_tok
     min_catalog = min(64, max(1, avail // 2))
     ctx_text = _truncate_to_tokens(turn_context, avail - min_catalog, keep_tail=True)
-    user_base = (ctx_text + footer) if ctx_text else footer.lstrip("\n")
+    user_base = _scan_prompt(ctx_text, reply_format)
     remaining = (
         budget
         - _est_tokens(_ROOT_SYSTEM_HEADER)
@@ -238,14 +246,14 @@ def paginate_channel_requests(
         return []
     budget = available_input_tokens(max_input_tokens)
     header = render("memory/selector#channel", slug=slug)
-    footer = "\n\n" + render("memory/selector#reply")
-    static_tok = _est_tokens(header) + _est_tokens(footer) + 4
+    reply_format = render("memory/selector#reply")
+    static_tok = _est_tokens(header) + _est_tokens(_scan_prompt("\n", reply_format)) + 4
     if static_tok >= budget:
         return []
     avail = budget - static_tok
     min_catalog = min(64, max(1, avail // 2))
     ctx_text = _truncate_to_tokens(turn_context, avail - min_catalog, keep_tail=True)
-    user_prompt = (ctx_text + footer) if ctx_text else footer.lstrip("\n")
+    user_prompt = _scan_prompt(ctx_text, reply_format)
     remaining = budget - _est_tokens(header) - _est_tokens(user_prompt) - 2
     if remaining <= 0:
         return []
