@@ -13,6 +13,7 @@ from support.chat import RecordingAdapter, chat
 
 from agentkit.chat import Core, MockRuntime, Router
 from agentkit.chat._attachments import Attachment
+from agentkit.chat._router_store import RouterStore
 from agentkit.chat._types import ENV_SOCKET, ThreadLog
 
 Act = Callable[[int, str], None]
@@ -217,3 +218,38 @@ def test_a_log_that_breaks_after_the_wake_gives_an_error(
         assert runtime.calls == []
         router.wake(seen.thread.id, sync=True)
     assert len(runtime.calls) == 1
+
+
+def test_wake_retries_failed_finish_save_on_existing_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    runtime = MockRuntime()
+    fail_save = {"on": False}
+    real_save = RouterStore.save
+
+    def flaky_save(self: RouterStore, rows: Any, next_sub_gen: int) -> None:
+        if fail_save["on"]:
+            raise OSError("disk full")
+        real_save(self, rows, next_sub_gen)
+
+    monkeypatch.setattr(RouterStore, "save", flaky_save)
+    with chat(data_dir, RecordingAdapter(), runtime) as (_, router):
+        router.on_message("p1", "k1", "first")
+        seen = router.ingest_message("p1", "k1", "second")
+        assert [row.cur for row in RouterStore(data_dir).load_v2()[0]] == [0]
+
+        fail_save["on"] = True
+        with pytest.raises(OSError, match="disk full"):
+            router.wake(seen.thread.id, sync=True)
+        assert len(runtime.calls) == 2
+        assert [row.cur for row in RouterStore(data_dir).load_v2()[0]] == [0]
+
+        with pytest.raises(OSError, match="disk full"):
+            router.wake(seen.thread.id, sync=True)
+        assert [row.cur for row in RouterStore(data_dir).load_v2()[0]] == [0]
+
+        fail_save["on"] = False
+        router.wake(seen.thread.id, sync=True)
+        assert [row.cur for row in RouterStore(data_dir).load_v2()[0]] == [1]
+        assert len(runtime.calls) == 2
