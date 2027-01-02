@@ -372,3 +372,79 @@ def test_resolve_conflict_rejects_redirected_loser_but_allows_self_collapse(
     assert not (synced / item_rel_path(id_a)).exists()
     assert (synced / item_rel_path(id_b)).exists()
     assert (synced / item_rel_path(id_c)).exists()
+
+
+def test_chained_merge_intermediate_dismiss_and_deleted_loser_keep_a(
+    tmp_path: Path,
+) -> None:
+    synced, _, code, cfg = _setup_pools(tmp_path)
+    state = cfg.paths.state_dir
+    id_a = _add_card(synced, Pool.SYNCED, state, code, "a")
+    id_x = _add_card(synced, Pool.SYNCED, state, code, "x", revises=(id_a,))
+    id_b = _add_card(synced, Pool.SYNCED, state, code, "b")
+    id_c = _add_card(synced, Pool.SYNCED, state, code, "c")
+    id_d = _add_card(synced, Pool.SYNCED, state, code, "d")
+    id_e = _add_card(synced, Pool.SYNCED, state, code, "e", revises=(id_d,))
+    id_f = _add_card(synced, Pool.SYNCED, state, code, "f")
+    replies: list[dict[str, Any]] = []
+
+    def runner(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            _verify(mcp, [id_a, id_x, id_b, id_c, id_d, id_e, id_f])
+            res = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {
+                            "op": "merge",
+                            "source_ids": [id_a],
+                            "target_id": id_b,
+                            "summary": "Merged A into B",
+                            "body": "Merged A into B body.",
+                        },
+                        {
+                            "op": "merge",
+                            "source_ids": [id_b],
+                            "target_id": id_c,
+                            "summary": "Merged B into C",
+                            "body": "Merged B into C body.",
+                        },
+                        {
+                            "op": "resolve_conflict",
+                            "id_a": id_b,
+                            "id_b": id_x,
+                            "action": "dismiss",
+                        },
+                        {
+                            "op": "merge",
+                            "source_ids": [id_d],
+                            "target_id": id_f,
+                            "summary": "Merged D into F",
+                            "body": "Merged D into F body.",
+                        },
+                        {"op": "delete_item", "id": id_e, "reason": "obsolete"},
+                        {
+                            "op": "resolve_conflict",
+                            "id_a": id_d,
+                            "id_b": id_e,
+                            "action": "keep_a",
+                        },
+                        {"op": "file", "id": id_c, "channels": ["global"]},
+                        {"op": "file", "id": id_x, "channels": ["global"]},
+                        {"op": "file", "id": id_f, "channels": ["global"]},
+                    ]
+                },
+            )
+            assert not res.is_error, res.text
+            replies.append(json.loads(res.text))
+        return OrganizerResult(
+            reply="Dismissed chained merge conflict and kept merged winner over deleted loser."
+        )
+
+    _flush(synced, None, code, cfg, runner)
+    assert _raw_conflicts(synced, Pool.SYNCED) == ()
+    assert replies[0]["conflicts_resolved"] == 2
+    assert (synced / item_rel_path(id_c)).exists()
+    assert (synced / item_rel_path(id_x)).exists()
+    assert (synced / item_rel_path(id_f)).exists()
+    assert not (synced / item_rel_path(id_e)).exists()

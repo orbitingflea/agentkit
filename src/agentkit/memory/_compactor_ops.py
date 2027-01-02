@@ -11,10 +11,21 @@ from agentkit.memory._compactor_plan import (
     CompiledCompactorPlan,
     MutableChannel,
     OpState,
-    req_str,
+    sha256_raw,
 )
-from agentkit.memory._conflicts import RedirectEntry
-from agentkit.memory._ids import item_sort_key, mint_item_id, validate_channel_slug
+from agentkit.memory._conflicts import (
+    ConflictRecord,
+    RedirectEntry,
+    canonical_conflict_pair,
+    partner_snapshot_from_item,
+)
+from agentkit.memory._ids import (
+    item_sort_key,
+    mint_item_id,
+    pool_for_item_id,
+    validate_channel_slug,
+    validate_item_id,
+)
 from agentkit.memory._routing import ChannelScan, PoolRouting
 from agentkit.memory._source import parse_source_ref
 from agentkit.memory._store import item_rel_path
@@ -38,6 +49,13 @@ def _validate_no_new_legacy_sources(
             raise ValidationError(
                 f"{op_name}: H1 cannot introduce new legacy source {src!r}"
             )
+
+
+def req_str(obj: Mapping[str, Any], key: str, op: str) -> str:
+    val = obj.get(key)
+    if not isinstance(val, str) or not val.strip():
+        raise ValidationError(f"{op}: {key!r} must be a non-empty string")
+    return val.strip()
 
 
 def opt_str_list(obj: Mapping[str, Any], key: str, op: str) -> list[str]:
@@ -158,6 +176,49 @@ def _apply_split(st: OpState, raw_op: Mapping[str, Any]) -> None:
     st.redirect_item(source_id, tuple(minted))
 
 
+def _apply_record_conflict(st: OpState, raw_op: Mapping[str, Any]) -> None:
+    id_a, id_b = canonical_conflict_pair(
+        validate_item_id(req_str(raw_op, "id_a", "record_conflict")),
+        validate_item_id(req_str(raw_op, "id_b", "record_conflict")),
+    )
+    pool_a, pool_b = pool_for_item_id(id_a), pool_for_item_id(id_b)
+    if st.pool is Pool.SYNCED and (
+        pool_a is not Pool.SYNCED or pool_b is not Pool.SYNCED
+    ):
+        raise ValidationError(
+            f"H5 synced conflict cannot include local item ({id_a}, {id_b})"
+        )
+    if st.pool is Pool.LOCAL and pool_a is not Pool.LOCAL:
+        raise ValidationError(
+            f"local conflict must include a local item ({id_a}, {id_b})"
+        )
+    st.owned(id_a)
+    if pool_b is st.pool:
+        st.owned(id_b)
+        rev_b, snap = sha256_raw(st.item_bytes[id_b]), None
+    else:
+        s_item = st.synced_items.get(id_b)
+        if s_item is None:
+            raise ValidationError(f"record_conflict: synced partner {id_b} not found")
+        st.synced_read_deps[item_rel_path(id_b)] = s_item.revision.sha256
+        rev_b = s_item.revision.sha256
+        snap = partner_snapshot_from_item(s_item)
+    existing = st.conflicts.get((id_a, id_b))
+    st.set_conflict(
+        (id_a, id_b),
+        ConflictRecord(
+            id_a=id_a,
+            id_b=id_b,
+            rev_a=sha256_raw(st.item_bytes[id_a]),
+            rev_b=rev_b,
+            noted_at=existing.noted_at if existing is not None else st.now_iso,
+            recheck_after=existing.recheck_after if existing is not None else None,
+            status="open",
+            partner_snapshot=snap,
+        ),
+    )
+
+
 def _apply_op(st: OpState, raw_op: Mapping[str, Any]) -> None:
     op = req_str(raw_op, "op", "operation")
     if op == "file":
@@ -251,9 +312,13 @@ def _apply_op(st: OpState, raw_op: Mapping[str, Any]) -> None:
                     tch.members.add(mid)
         st.channels_deleted.append(slug)
     elif op == "record_conflict":
-        st.apply_record_conflict(raw_op)
+        _apply_record_conflict(st, raw_op)
     elif op == "resolve_conflict":
-        st.apply_resolve_conflict(raw_op)
+        st.resolve_conflict(
+            req_str(raw_op, "id_a", op),
+            req_str(raw_op, "id_b", op),
+            req_str(raw_op, "action", op),
+        )
     else:
         raise ValidationError(f"unsupported compactor operation: {op!r}")
 

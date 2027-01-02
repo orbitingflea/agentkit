@@ -13,72 +13,26 @@ from agentkit.memory import (
     OrganizerRequest,
     OrganizerResult,
     Pool,
-    SourcesConfig,
-    init_v3_pool,
     load_routing,
 )
 from agentkit.memory._store import item_rel_path
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import (
-    SMALL_DRAWERS,
-    append_nocommit,
-    compact,
-    host_config,
-    make_src,
-    put,
+from tests.memory._support import put
+from tests.memory.test_v3_compactor_conflict_lifecycle import (
+    _add_card,
+    _apply,
+    _flush,
+    _verify,
+)
+from tests.memory.test_v3_compactor_conflict_lifecycle import (
+    _setup_pools as _setup_base_pools,
 )
 
 
 def _setup_pools(tmp_path: Path) -> tuple[Path, Path, Path, HostConfig]:
-    synced = tmp_path / "synced"
-    local = tmp_path / "local"
-    code = tmp_path / "code"
-    init_v3_pool(synced, Pool.SYNCED, checked_date="2026-12-01")
-    init_v3_pool(local, Pool.LOCAL, checked_date="2026-12-01")
-    cfg = host_config(
-        tmp_path / "state",
-        synced=synced,
-        local=local,
-        sources=SourcesConfig(repo_root=code),
-        compactor={**SMALL_DRAWERS, "buffer_high": 1, "min_gap_minutes": 0.0},
-    )
+    synced, local, code, cfg = _setup_base_pools(tmp_path, with_local=True)
+    assert local is not None
     return synced, local, code, cfg
-
-
-def _add_card(
-    pool_root: Path,
-    pool: Pool,
-    state: Path,
-    code: Path,
-    name: str,
-    *,
-    revises: tuple[str, ...] = (),
-    synced_root: Path | None = None,
-) -> str:
-    src = make_src(code, f"{name}.txt", f"Source for {name}\n")
-    item_id, _ = append_nocommit(
-        pool_root,
-        pool,
-        state_dir=state,
-        keywords="k",
-        summary=f"Card {name}",
-        sources=(src,),
-        body=f"Body for {name}.",
-        revises=revises,
-        synced_root=synced_root,
-    )
-    return item_id
-
-
-def _verify(mcp: CompactorMcpClient, ids: list[str]) -> str:
-    res = mcp.call("verify_source", {"ids": ids})
-    assert not res.is_error, res.text
-    return res.text
-
-
-def _apply(mcp: CompactorMcpClient, ops: list[dict[str, Any]]) -> None:
-    res = mcp.call("apply_operations", {"operations": ops})
-    assert not res.is_error, res.text
 
 
 def _flush_local(
@@ -88,17 +42,7 @@ def _flush_local(
     cfg: HostConfig,
     runner: Callable[[OrganizerRequest], OrganizerResult],
 ) -> None:
-    out = compact(
-        synced,
-        local,
-        pool=Pool.LOCAL,
-        config=cfg,
-        mode="flush",
-        runner_override={"fake": runner},
-        enforce_min_gap=False,
-        repo_root=code,
-    )
-    assert out.status == "applied", f"{out.error_kind}: {out.error_message}"
+    _flush(synced, local, code, cfg, runner, pool=Pool.LOCAL)
 
 
 def test_local_read_item_and_verify_source_follow_redirected_synced_partner(
