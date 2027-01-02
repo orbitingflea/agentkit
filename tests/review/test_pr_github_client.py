@@ -797,3 +797,151 @@ def test_gh_cli_ensure_pr_repo_fetches_shallow_and_deepens_without_local_repo(
         ).returncode
         != 0
     )
+
+
+def test_gh_cli_ensure_pr_repo_distinguishes_genuine_roots_from_shallow_cutoffs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, git_repo: Any
+) -> None:
+    from agentkit.review._git import merge_base, run_git
+    from agentkit.review._pr import github as gh_mod
+
+    origin = type(git_repo).init(tmp_path / "origin")
+    origin.git("config", "uploadpack.allowAnySHA1InWant", "true")
+    ancient_sha = origin.commit("ancient", files={"ancient.txt": "ancient\n"})
+    main_shas = [
+        origin.commit(f"main {idx}", files={"app.py": f"val = {idx}\n"})
+        for idx in range(60)
+    ]
+
+    origin.git("checkout", "-q", "--orphan", "subtree")
+    origin.git("rm", "-rfq", ".")
+    origin.commit("subtree root", files={"sub.txt": "s0\n"})
+    subtree_tip = origin.commit("subtree tip", files={"sub.txt": "s1\n"})
+
+    origin.git("checkout", "-q", "main")
+    origin.git(
+        "merge",
+        "-q",
+        "--allow-unrelated-histories",
+        "--no-ff",
+        "-m",
+        "merge subtree",
+        subtree_tip,
+    )
+    base_with_subtree = origin.head_sha()
+
+    origin.git("checkout", "-q", "-b", "pre-subtree-pr", main_shas[-3])
+    pre_subtree_head = origin.commit("pre subtree pr", files={"feat.py": "f = 1\n"})
+
+    origin.git("checkout", "-q", "--orphan", "orphan-pr-history")
+    origin.git("rm", "-rfq", ".")
+    origin.commit("orphan root", files={"orphan.txt": "o0\n"})
+    orphan_tip = origin.commit("orphan tip", files={"orphan.txt": "o1\n"})
+
+    origin.git("checkout", "-q", "-b", "orphan-merge-pr", base_with_subtree)
+    origin.git(
+        "merge",
+        "-q",
+        "--allow-unrelated-histories",
+        "--no-ff",
+        "-m",
+        "merge orphan",
+        orphan_tip,
+    )
+    orphan_merge_head = origin.head_sha()
+
+    origin.git("checkout", "-q", "-b", "root-side", main_shas[1])
+    root_side_tip = origin.commit("root side", files={"root_side.py": "r = 1\n"})
+    origin.git("checkout", "-q", "-b", "root-merge-pr", base_with_subtree)
+    origin.git("merge", "-q", "--no-ff", "-m", "merge root side", root_side_tip)
+    root_merge_head = origin.head_sha()
+
+    origin.git("checkout", "-q", "--orphan", "unrelated-shallow")
+    origin.git("rm", "-rfq", ".")
+    for idx in range(10):
+        origin.commit(f"other {idx}", files={"other.txt": f"{idx}\n"})
+    unrelated_tip = origin.head_sha()
+    origin.git("checkout", "-q", "main")
+
+    local_shallow_elsewhere = type(git_repo).init(tmp_path / "local_shallow_elsewhere")
+    local_shallow_elsewhere.git(
+        "remote", "add", "origin", "https://github.com/alice/demo.git"
+    )
+    local_shallow_elsewhere.git(
+        "fetch", "--no-tags", origin.path.as_uri(), base_with_subtree, orphan_merge_head
+    )
+    local_shallow_elsewhere.git(
+        "fetch", "--no-tags", "--depth=2", origin.path.as_uri(), unrelated_tip
+    )
+    assert (local_shallow_elsewhere.path / ".git" / "shallow").is_file()
+
+    def _forbid_remote(*_a: Any, **_kw: Any) -> subprocess.CompletedProcess[bytes]:
+        raise AssertionError("unexpected remote fetch for complete local history")
+
+    monkeypatch.setattr(gh_mod, "_run_remote_git", _forbid_remote)
+    client = GhCliGitHubClient()
+    orphan_pr = _make_pr(base_with_subtree, orphan_merge_head, number=31)
+    dest_local = tmp_path / "dest_local"
+    dest_local.mkdir()
+    assert (
+        client.ensure_pr_repo(
+            orphan_pr,
+            dest_dir=dest_local,
+            local_repo=local_shallow_elsewhere.path,
+            extra_revs=(main_shas[-2],),
+        )
+        == local_shallow_elsewhere.path
+    )
+    assert not (dest_local / "pr-repo.git").exists()
+
+    local_shallow_base = type(git_repo).init(tmp_path / "local_shallow_base")
+    local_shallow_base.git(
+        "remote", "add", "origin", "https://github.com/alice/demo.git"
+    )
+    local_shallow_base.git(
+        "fetch",
+        "--no-tags",
+        "--depth=10",
+        origin.path.as_uri(),
+        base_with_subtree,
+        root_merge_head,
+    )
+    shallow_oids = set(
+        (local_shallow_base.path / ".git" / "shallow")
+        .read_text(encoding="ascii")
+        .split()
+    )
+    assert ancient_sha not in shallow_oids
+    assert not gh_mod._has_pr_history(
+        local_shallow_base.path / ".git",
+        _make_pr(base_with_subtree, root_merge_head, number=32),
+        (),
+        shallow_file=local_shallow_base.path / ".git" / "shallow",
+    )
+
+    origin_uri = origin.path.as_uri()
+    monkeypatch.undo()
+    real_run_remote = gh_mod._run_remote_git
+
+    def _redirect_remote(where: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+        rewritten = tuple(
+            origin_uri if arg == "https://github.com/alice/demo.git" else arg
+            for arg in args
+        )
+        return real_run_remote(where, *rewritten)
+
+    monkeypatch.setattr(gh_mod, "_run_remote_git", _redirect_remote)
+    dest_subtree = tmp_path / "dest_subtree"
+    dest_subtree.mkdir()
+    pre_subtree_pr = _make_pr(base_with_subtree, pre_subtree_head, number=33)
+    bare_subtree = client.ensure_pr_repo(pre_subtree_pr, dest_dir=dest_subtree)
+    assert (
+        merge_base(bare_subtree, base_with_subtree, pre_subtree_head) == main_shas[-3]
+    )
+    assert (bare_subtree / "shallow").is_file()
+    assert (
+        run_git(
+            bare_subtree, "cat-file", "-e", f"{ancient_sha}^{{commit}}", check=False
+        ).returncode
+        != 0
+    )
