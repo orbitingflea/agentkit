@@ -24,7 +24,7 @@ from agentkit.memory._selector_snapshot import (
 )
 
 DEFAULT_RESURFACE_AFTER_ROUNDS: int = 12
-MIN_DELIVERY_GRADE: int = 4
+MIN_DELIVERY_GRADE: int = 3
 _MAX_POST_UTF16: int = 8_500
 _MAX_POST_UTF8_BYTES: int = 60_000
 

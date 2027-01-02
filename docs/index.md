@@ -41,6 +41,7 @@ okf_version: "0.2"
 
 ## Records
 
+* [Memory selector recall](experiments/2027-01-02-memory-selector-recall.md) - Why the memory selector ranks 16 channels, opens 12 and delivers from grade 3, with precision, recall, speed and cost results.
 * [Memory selector precision](experiments/2026-12-31-memory-selector-precision.md) - Why the memory selector checks its picks against the session goal and the standing rules, with precision, recall, speed and cost results.
 * [Memory selector prompt and model matrix](experiments/2026-12-21-memory-selector-matrix.md) - Why claude-haiku-5-5 at medium effort with the two-grade prompt was chosen for the memory selector, with quality, latency and cost results.
 

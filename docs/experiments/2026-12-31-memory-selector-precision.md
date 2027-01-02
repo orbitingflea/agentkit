@@ -43,6 +43,8 @@ The selector in the package was then run end to end on the same windows with new
 
 ## Decision
 
+[A later experiment](2027-01-02-memory-selector-recall.md) replaced the limit of four channels and the lowest grade.
+
 Haiku 5.5 at medium effort scans with a short and wide prompt and opens up to four channels. Opus 5.6 at low effort then reads the bodies of all picked items in one call and grades them. Items of grade 4 or higher are delivered.[^template][^check]
 
 - **Why a second stage:** a scan sees only one line per item and only its own channel, so it cannot tell a useful item from one that shares the topic. No scan prompt alone reached the goal.

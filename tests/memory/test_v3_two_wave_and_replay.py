@@ -107,7 +107,7 @@ def test_three_wave_traversal_is_one_round_with_receipt_reconciliation(
         BatchResult("channel:frontend", _ok(json.dumps({"picks": [s_fe]}))),
         BatchResult("channel:ops", _ok(json.dumps({"picks": []}))),
     )
-    posts = handle_checked(ctx_w0, wave1_res, {s_fe: 3})
+    posts = handle_checked(ctx_w0, wave1_res, {s_fe: 2})
     assert len(posts) == 1
     post = posts[0]
     for item_id in (s_glob, s_be, s_buf):

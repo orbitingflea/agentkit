@@ -33,7 +33,11 @@ from agentkit.memory._selector_format import (
     format_turn_context,
     merge_session_requests,
 )
-from agentkit.memory._selector_parse import merge_channel_nominations
+from agentkit.memory._selector_parse import (
+    MAX_MATCHED_CHANNELS,
+    RANKED_CHANNELS,
+    merge_channel_nominations,
+)
 from agentkit.memory._selector_runtime import (
     SelectorRunState,
     batch_fingerprint,
@@ -102,6 +106,22 @@ class _Plugin(NamedTuple):
 def _options_from_ctx(ctx: Any) -> Mapping[str, Any]:
     options = getattr(ctx, "options", None)
     return options if isinstance(options, Mapping) else {}
+
+
+def _int_option(ctx: Any, name: str, default: int, allowed: range) -> int:
+    """Return the option `name`, or `default` if it is not an integer in `allowed`."""
+    value = _options_from_ctx(ctx).get(name, default)
+    if is_int(value) and value in allowed:
+        return value
+    logging.getLogger(__name__).warning(
+        "%s must be an integer from %d to %d, not %r; using %d",
+        name,
+        allowed[0],
+        allowed[-1],
+        value,
+        default,
+    )
+    return default
 
 
 def _batch_request(spec: PageSpec) -> _BatchRequest:
@@ -301,7 +321,8 @@ def _next_scan(
     nominations: Sequence[Sequence[str]],
     host_paths: HostPaths,
     max_input_tokens: int | None,
-    prompt_budget: int | None = None,
+    prompt_budget: int | None,
+    max_channels: int,
 ) -> list[PageSpec]:
     """Load the channels that Wave 0 named into `run` and build their Wave 1 requests."""
     valid_matched = {
@@ -309,7 +330,9 @@ def _next_scan(
         for slug, ch in run.snapshot.routing.channels.items()
         if ch.scan == "matched" and ch.all_members
     }
-    nominated = merge_channel_nominations(nominations, valid_matched)
+    nominated = merge_channel_nominations(
+        nominations, valid_matched, limit=max_channels
+    )
     if not nominated:
         return []
     run.snapshot = extend_selector_snapshot(
@@ -400,6 +423,12 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
                 host_paths,
                 max_in,
                 prompt_budget,
+                _int_option(
+                    ctx,
+                    "max_channels",
+                    MAX_MATCHED_CHANNELS,
+                    range(1, RANKED_CHANNELS + 1),
+                ),
             )
             if not specs:
                 specs = _check_specs(run, ctx, host_paths, session_id)
@@ -427,7 +456,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
             host_paths=host_paths,
             session_id=session_id,
             batch_token=batch_token,
-            min_grade=_options_from_ctx(ctx).get("min_grade", MIN_DELIVERY_GRADE),
+            min_grade=_int_option(ctx, "min_grade", MIN_DELIVERY_GRADE, range(11)),
             common_log=common_log,
             host_config=_host_config_from_ctx(ctx),
             target=target_from_ctx(events, cursor),

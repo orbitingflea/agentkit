@@ -120,7 +120,7 @@ def test_the_newest_of_several_prompts_is_the_latest_request(tmp_path: Path) -> 
     assert "Latest request:\nNow ship it" in check.prompt
 
 
-@pytest.mark.parametrize(("min_grade", "expected"), [({}, 1), ({"min_grade": 3}, 2)])
+@pytest.mark.parametrize(("min_grade", "expected"), [({}, 2), ({"min_grade": 4}, 1)])
 def test_only_notes_from_the_minimum_grade_up_are_delivered(
     tmp_path: Path, min_grade: dict[str, int], expected: int
 ) -> None:
@@ -137,6 +137,20 @@ def test_only_notes_from_the_minimum_grade_up_are_delivered(
     post.on_delivered()
     delivered = load_session_context(SESSION, state_dir=state).injected
     assert sorted(delivered) == ids[:expected]
+
+
+@pytest.mark.parametrize("value", ["4", 4.0, True, -1, 11])
+def test_an_invalid_minimum_grade_logs_a_warning_and_uses_the_default(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, value: object
+) -> None:
+    cfg, synced, _, _ = write_paths_config(tmp_path)
+    ids = [synced_id(1), synced_id(2)]
+    for item_id in ids:
+        write_item(synced, item_id)
+    ctx = _ctx(tmp_path, cfg, prompt="Fix it", min_grade=value)
+    (post,) = handle_checked(ctx, _scan(ctx, ids), {ids[0]: 3, ids[1]: 2})
+    assert ids[0] in post.text and ids[1] not in post.text
+    assert "min_grade must be an integer from 0 to 10" in caplog.text
 
 
 def test_a_delivered_note_needs_no_second_check(tmp_path: Path) -> None:
