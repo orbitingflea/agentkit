@@ -238,7 +238,11 @@ class _Call:
         delays, delay = self._voice.reconnect_delays, 0.0
         first_attempt = True
         try:
-            while not self._stop.wait(delay) and not self._end_if_idle():
+            while (
+                not self._stop.wait(delay)
+                and not self._voice.client.closed
+                and not self._end_if_idle()
+            ):
                 try:
                     self._listen(first_attempt)
                     return
@@ -246,7 +250,7 @@ class _Call:
                     first_attempt = False
                     delay = delays[min(self._failures, len(delays) - 1)]
                     self._failures += 1
-                    if not self._stop.is_set():
+                    if not self._stop.is_set() and not self._voice.client.closed:
                         logger.warning(
                             "Voice call of T3 thread %s lost; joining again in %.1fs: %s",
                             self.session_id,
@@ -261,8 +265,8 @@ class _Call:
                         else:
                             self._settled.set()
         except RuntimeError as exc:
-            # A T3 server without voice calls refuses here, and agents then use `post`.
-            logger.info("No voice call for T3 thread %s: %s", self.session_id, exc)
+            if not self._voice.client.closed:
+                logger.info("No voice call for T3 thread %s: %s", self.session_id, exc)
         except Exception:
             logger.exception("Voice call of T3 thread %s failed", self.session_id)
         finally:
@@ -289,7 +293,7 @@ class _Call:
         ws = self._voice.client.connect(connect_deadline)
         with self._lock:
             self._ws = ws
-            stopped = self._stop.is_set()
+            stopped = self._stop.is_set() or self._voice.client.closed
         if stopped:
             ws.close()
             return
@@ -407,6 +411,7 @@ class _Call:
         try:
             client.with_retries(attempt)
         except (OSError, RuntimeError) as exc:
-            logger.warning(
-                "T3 thread %s did not learn what was said: %s", self.session_id, exc
-            )
+            if not self._voice.client.closed:
+                logger.warning(
+                    "T3 thread %s did not learn what was said: %s", self.session_id, exc
+                )

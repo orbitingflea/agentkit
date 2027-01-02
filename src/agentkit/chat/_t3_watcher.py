@@ -82,7 +82,7 @@ class T3FailureWatcher:
 
         attempt = 0
         try:
-            while not self._stop.is_set():
+            while not self._stop.is_set() and not self._runtime.client.closed:
                 self._tracker.synced = self._healthy = False
                 resub = oversize = False
                 try:
@@ -91,7 +91,7 @@ class T3FailureWatcher:
                     oversize = isinstance(
                         exc, tc._OversizeT3Error
                     ) or 1009 in tc._ws_close_codes(exc)
-                    if not self._stop.is_set():
+                    if not self._stop.is_set() and not self._runtime.client.closed:
                         err = (
                             str(exc)
                             if isinstance(exc, RuntimeError)
@@ -108,7 +108,7 @@ class T3FailureWatcher:
                     attempt = 0
                 if resub:
                     continue
-                if self._stop.is_set():
+                if self._stop.is_set() or self._runtime.client.closed:
                     break
                 self._runtime.detach_watcher(self)
                 for sid in self._tracker.on_disconnect():
@@ -129,7 +129,7 @@ class T3FailureWatcher:
     def _subscribe(self) -> bool:
         ws = self._runtime.client.connect()
         with self._ws_lock:
-            if self._stop.is_set():
+            if self._stop.is_set() or self._runtime.client.closed:
                 ws.close()
                 return False
             self._ws = ws

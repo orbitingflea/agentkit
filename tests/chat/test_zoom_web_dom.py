@@ -197,16 +197,26 @@ def test_a_message_and_its_cleanup_stay_in_one_tab(
 
 
 def test_an_ended_meeting_in_another_tab_is_not_the_end_of_this_one() -> None:
-    live, over = {"inMeeting": True}, {"inMeeting": True, "hasEnded": True}
+    live: dict[str, Any] = {"inMeeting": True}
+    over: dict[str, Any] = {
+        "inMeeting": True,
+        "hasEnded": True,
+        "activeSpeaker": "Old Speaker is talking",
+        "selfName": "Old Self (me)",
+        "chatInputReady": True,
+        "chatMessages": [
+            {"id": "old-1", "sender": "Old Alice", "text": "stale chat"},
+        ],
+    }
 
     class TwoTabs:
         tab = "old"
-        pages: ClassVar[dict[str, dict[str, bool]]] = {"old": over, "new": live}
+        pages: ClassVar[dict[str, dict[str, Any]]] = {"old": over, "new": live}
 
         def connect(self) -> str:
             return self.tab
 
-        def evaluate(self, _expression: str) -> dict[str, bool]:
+        def evaluate(self, _expression: str) -> dict[str, Any]:
             return self.pages[self.tab]
 
         def refresh_target(self) -> bool:
@@ -217,7 +227,12 @@ def test_an_ended_meeting_in_another_tab_is_not_the_end_of_this_one() -> None:
     dom = ZoomWebDom(cast("CdpClient", tabs))
     assert dom.poll_state().in_meeting and tabs.tab == "new"
     for tabs.pages["new"] in ({}, {}, {}, live):  # The page reloads.
-        assert not dom.poll_state().has_ended
+        state = dom.poll_state()
+        assert not state.has_ended
+        assert state.chat_messages == ()
+        assert state.active_speaker == ""
+        assert state.self_name == ""
+        assert not state.chat_input_ready
     assert dom.poll_state().in_meeting and tabs.tab == "new"
     tabs.pages["new"] = over
     assert dom.poll_state().has_ended

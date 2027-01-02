@@ -317,3 +317,64 @@ def test_t3_client_rejects_control_chars_in_token_without_leaking(
     with pytest.raises(ValueError, match="control characters") as excinfo:
         t3_client_mod.T3Client(base_url="http://127.0.0.1:8787", token=bad_token)
     assert "secret-val" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("stage", ["rpc", "upload", "retry"])
+def test_t3_client_close_aborts_in_flight_calls_and_rejects_new_ones(
+    fake: FakeT3, tmp_path: Any, stage: str
+) -> None:
+    import threading
+
+    runtime = make_t3_runtime(
+        fake,
+        timeout=10.0,
+        retry_delays=(5.0,) if stage == "retry" else (0.0,),
+    )
+    thread_id = runtime.start("")
+    if stage == "rpc":
+        fake.hang = True
+    elif stage == "upload":
+        fake.upload_delay = 5.0
+    else:
+        fake.ticket_statuses.append(503)
+
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFFdata")
+    with fake.cond:
+        reqs_before = len(fake.requests)
+        http_before = len(fake.http_requests)
+
+    reached = threading.Event()
+
+    def close_once_in_flight() -> None:
+        with fake.cond:
+            if stage in ("rpc", "upload"):
+                ok = fake.cond.wait_for(
+                    lambda: len(fake.requests) > reqs_before, timeout=5.0
+                )
+            else:
+                ok = fake.cond.wait_for(
+                    lambda: len(fake.http_requests) > http_before, timeout=5.0
+                )
+        if ok:
+            reached.set()
+            time.sleep(0.05)
+            runtime.close()
+
+    closer = threading.Thread(target=close_once_in_flight, daemon=True)
+    closer.start()
+    started = time.monotonic()
+    try:
+        with clip.open("rb") as fp, pytest.raises(RuntimeError, match="closed"):
+            if stage == "upload":
+                runtime.client.upload(("clip.wav", fp))
+            else:
+                runtime.turn(thread_id, "hi", {})
+    finally:
+        closer.join(timeout=2.0)
+        runtime.close()
+    assert reached.is_set()
+    assert time.monotonic() - started < 2.0
+    assert runtime.client.closed
+    with pytest.raises(RuntimeError, match="closed"):
+        runtime.turn(thread_id, "after close", {})
