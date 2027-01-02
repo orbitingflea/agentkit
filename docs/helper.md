@@ -10,6 +10,9 @@ sources:
   - id: config
     resource: "../src/agentkit/helper/_config.py"
     title: "Helper configuration"
+  - id: batch
+    resource: "../src/agentkit/helper/_batch.py"
+    title: "Batch lifecycle"
   - id: stateless
     resource: "../src/agentkit/helper/_stateless.py"
     title: "Stateless helper runner"
@@ -30,7 +33,7 @@ sources:
     title: "Example helper configuration"
 generated:
   by: claude-code/claude-opus-5-6
-  at: 2027-01-02T00:08:15+00:00
+  at: 2027-01-02T01:24:57+00:00
 status: stable
 ---
 
@@ -56,7 +59,7 @@ A worker handles its folders in turn. It repeats a folder that keeps getting eve
 
 `work_tokens` needs a positive `idle_s`. With both, optional `min_work_tokens` (`0 < min_work_tokens <= work_tokens`) keeps short sessions silent even after `idle_s`; once reached, normal `work_tokens` and `idle_s` tail checks apply.[^config]
 
-Workers use `systemd-run --user` for an independent service; the `setsid` fallback stays in the caller's cgroup. Progress is saved before removing queued events once every plugin finishes or its skip is logged, decided by `agentkit-session-reader` (unreadable reader retries the batch). Sweep retries pending work and prunes stale files. A failed batch is retried for 55 minutes, or for two minutes when its transcript file does not exist, and its events then become `.dead` files in the queue folder.[^config]
+Workers use `systemd-run --user` for an independent service; the `setsid` fallback stays in the caller's cgroup. Progress is saved before removing queued events once every plugin finishes or its skip is logged, decided by `agentkit-session-reader` (unreadable reader retries the batch). Sweep retries pending work and prunes stale files. When a batch fails, each event is timed separately from its first failure of any kind. An event becomes a `.dead` file in the queue folder once that time reaches 55 minutes, or two minutes when the failure is a missing transcript file, while newer events in the same batch remain queued.[^config][^batch]
 
 `active/` in the state folder holds one empty file for each active session folder, with the name of that folder. A session is active when one of its helpers has queued events or state saved in the last six hours, or cannot be read. Sweep visits only these sessions. Once an hour, or when it cannot list `active/`, it visits every session instead, to prune stale files and to add sessions that `active/` lacks.[^sweep] To rebuild the index, remove only `active/.all-sessions`; the next sweep then visits every folder.
 
@@ -84,6 +87,7 @@ Stateful helpers reuse an `agentkit.agent.Session` and rotate at `max_context` o
 
 [^hook]: Helper hook
 [^config]: Helper configuration
+[^batch]: Batch lifecycle
 [^stateless]: Stateless helper runner
 [^reply]: Plugin reply handling
 [^sweep]: Sweep
