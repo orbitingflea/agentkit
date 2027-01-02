@@ -38,16 +38,18 @@ _BUSY_ERROR_KINDS: frozenset[str] = frozenset({"model_busy", "quota_exhausted"})
 
 def _busy_launch_key(
     chosen: Mapping[str, Any],
-) -> tuple[str, str | None, str | None] | None:
+) -> tuple[str, str | None, str] | None:
     runner = chosen.get("runner")
     if not isinstance(runner, str) or not runner:
+        return None
+    if chosen.get("extra_env") or chosen.get("secret_env") or chosen.get("binary_path"):
         return None
     model = chosen.get("model")
     lane = chosen.get("lane")
     return (
         runner,
         model if isinstance(model, str) else None,
-        lane if isinstance(lane, str) else None,
+        lane if isinstance(lane, str) and lane else "call",
     )
 
 
@@ -161,7 +163,7 @@ def _execute_wave(
     launches = [sample_launch(named_launches.get(r.launch, b.dist)) for r in reqs]
     launch_keys = [_busy_launch_key(chosen) for chosen in launches]
     slots_dir, cap = b.root.state_root / "slots", _config.max_concurrency(b.conf)
-    busy_launches: dict[tuple[str, str | None, str | None], tuple[str, str]] = {}
+    busy_launches: dict[tuple[str, str | None, str], tuple[str, str]] = {}
 
     def _run(i: int, lease: SlotLease) -> BatchResult:
         return _run_one_request(
@@ -172,6 +174,10 @@ def _execute_wave(
             lease,
             wait_ms=b.lease.wait_ms if (first_wave and i == 0) else 0,
         )
+
+    def _busy_for(i: int) -> tuple[str, str] | None:
+        key = launch_keys[i]
+        return None if key is None else busy_launches.get(key)
 
     def _short_circuit_result(i: int, err: tuple[str, str]) -> BatchResult:
         ek, em = err
@@ -201,8 +207,7 @@ def _execute_wave(
         if not extras:
             seq_out: list[BatchResult] = []
             for i in range(len(reqs)):
-                key = launch_keys[i]
-                if key is not None and (busy := busy_launches.get(key)) is not None:
+                if (busy := _busy_for(i)) is not None:
                     seq_out.append(_short_circuit_result(i, busy))
                     continue
                 res = _run(i, b.lease)
@@ -216,8 +221,7 @@ def _execute_wave(
         def _has_pending_locked() -> bool:
             while pending:
                 idx = pending[0]
-                key = launch_keys[idx]
-                if key is not None and (busy := busy_launches.get(key)) is not None:
+                if (busy := _busy_for(idx)) is not None:
                     pending.popleft()
                     out[idx] = _short_circuit_result(idx, busy)
                     continue
@@ -251,7 +255,11 @@ def _execute_wave(
 
         with ThreadPoolExecutor(max_workers=len(extras)) as pool:
             futs = [pool.submit(_worker, lease) for lease in extras]
-            _finish(0, _run(0, b.lease))
+            with lock:
+                if (busy0 := _busy_for(0)) is not None:
+                    out[0] = _short_circuit_result(0, busy0)
+            if busy0 is None:
+                _finish(0, _run(0, b.lease))
             while (i := _claim()) is not None:
                 _finish(i, _run(i, b.lease))
             for fut in futs:

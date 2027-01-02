@@ -381,3 +381,83 @@ def test_missing_runner_and_non_busy_errors_do_not_short_circuit(
     assert _cli.batch(root, conf) is True
     assert [c["prompt"] for c in calls] == ["p0", "p1"]
     assert handled[0][1].record.status == "ok"
+
+
+def test_default_lane_matches_explicit_call_lane_and_env_overrides_opt_out(
+    tree: Any, monkeypatch: pytest.MonkeyPatch, plugin: Any
+) -> None:
+    busy_msg = "launch hook: no_available_account (retry_after_s=45)"
+    calls: list[str] = []
+    handled: list[tuple[BatchResult, ...]] = []
+
+    def _reply(
+        _h: Any, _m: Any, _c: Any, _t: Any, prompt: str, _s: Any
+    ) -> SimpleNamespace:
+        calls.append(prompt)
+        if prompt == "default_busy":
+            return make_result(
+                status="error",
+                reply=None,
+                error_kind="model_busy",
+                error_message=busy_msg,
+                call_id="c0",
+            )
+        return make_result(call_id=f"c-{prompt}", reply=f"ok:{prompt}")
+
+    monkeypatch.setattr(_agent, "run_once", fake_run_once(_reply))
+    mod = plugin.register(
+        Plugin(
+            lambda _c: "",
+            lambda _c: None,
+            lambda _c, res: (handled.append(res), ())[1],
+            requests=lambda _c: (
+                BatchRequest("k0", None, "default_busy"),
+                BatchRequest("k1", None, "explicit_call", launch="explicit_call"),
+                BatchRequest("k2", None, "custom_env", launch="custom_env"),
+                BatchRequest("k3", None, "custom_secret", launch="custom_secret"),
+                BatchRequest("k4", None, "custom_bin", launch="custom_bin"),
+            ),
+        ),
+        name="sc_lane_and_env_opt_out",
+    )
+    root = tree.state_root / "lane-env" / "batch"
+    _queue(root, _ev("s-lane-env"))
+    conf = helper_conf(
+        {"p": mod},
+        helper="batch",
+        stateless=True,
+        request_parallelism=1,
+        max_concurrency=1,
+        launch={"runner": "claude", "model": "claude-haiku-5-5"},
+        request_launches={
+            "explicit_call": {
+                "runner": "claude",
+                "model": "claude-haiku-5-5",
+                "lane": "call",
+            },
+            "custom_env": {
+                "runner": "claude",
+                "model": "claude-haiku-5-5",
+                "extra_env": {"AGENT_LAUNCH_HOOK": "/alt/hook"},
+            },
+            "custom_secret": {
+                "runner": "claude",
+                "model": "claude-haiku-5-5",
+                "secret_env": ["ALT_API_KEY"],
+            },
+            "custom_bin": {
+                "runner": "claude",
+                "model": "claude-haiku-5-5",
+                "binary_path": "/opt/alt/claude",
+            },
+        },
+    )
+
+    assert _cli.batch(root, conf) is True
+    assert calls == ["default_busy", "custom_env", "custom_secret", "custom_bin"]
+    by_key = {r.key: r.record for r in handled[0]}
+    assert by_key["k1"].status == "error"
+    assert by_key["k1"].error_kind == "model_busy"
+    assert by_key["k1"].error_message == busy_msg
+    for key in ("k2", "k3", "k4"):
+        assert by_key[key].status == "ok"
