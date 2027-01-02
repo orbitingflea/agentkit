@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -204,6 +205,25 @@ def classify_error(text: str, *, resuming: bool = False) -> ErrorKind | None:
     if _BUSY_RE.search(lower):
         return "model_busy"
     return None
+
+
+_BWRAP_PROBE_TIMEOUT_S = 5.0
+
+
+def bwrap_usable(bwrap_path: str, env: Mapping[str, str]) -> bool:
+    """Return whether ``bwrap_path`` can run a trivial command under ``env``."""
+    true_bin = shutil.which("true", path=env.get("PATH")) or shutil.which("true")
+    probe_cmd = [true_bin] if true_bin is not None else [sys.executable, "-c", ""]
+    try:
+        outcome = run_process(
+            [bwrap_path, "--dev-bind", "/", "/", "--", *probe_cmd],
+            stdin=b"",
+            env=env,
+            timeout_seconds=_BWRAP_PROBE_TIMEOUT_S,
+        )
+    except (OSError, ProcError):
+        return False
+    return not outcome.timed_out and outcome.returncode == 0
 
 
 def _find_sandbox_program() -> str:

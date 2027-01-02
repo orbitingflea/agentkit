@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from fakes import hook_prelude
+from fakes import hook_prelude, kill_pid, wait_dead
 
 from agentkit.agent import (
     FULL_TOOLS,
@@ -18,7 +18,9 @@ from agentkit.agent import (
     LaunchConfig,
     McpServer,
     Session,
+    _builtin,
     _host,
+    _proc,
     run,
 )
 
@@ -339,3 +341,47 @@ def test_windows_rejects_host_mounts_before_creating_hook_cli_state(
     assert rec.error_kind == "setup_failed"
     assert "Windows" in rec.error_message
     assert list((hook_root / "containers").rglob("antigravity-cli")) == []
+
+
+def test_bwrap_usable_timeout_and_exec_error_fall_back_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    write_exe: Callable[..., Path],
+) -> None:
+    monkeypatch.setattr(_builtin, "_BWRAP_PROBE_TIMEOUT_S", 0.8)
+    monkeypatch.setattr(_proc, "KILL_GRACE_SECONDS", 0.2)
+
+    pid_file = tmp_path / "probe-gc.pid"
+    hanging_bwrap = write_exe(
+        tmp_path / "hanging-bwrap",
+        "#!/usr/bin/env python3\n"
+        "import os, signal, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"pid_file = Path({str(pid_file)!r})\n"
+        "child_code = (\n"
+        "    'import os, signal, time; '\n"
+        "    'signal.signal(signal.SIGTERM, signal.SIG_IGN); '\n"
+        '    f\'open({str(pid_file)!r}, "w", encoding="utf-8").write(str(os.getpid())); \'\n'
+        "    'time.sleep(30)'\n"
+        ")\n"
+        "subprocess.Popen([sys.executable, '-c', child_code])\n"
+        "deadline = time.monotonic() + 2.0\n"
+        "while not pid_file.exists() and time.monotonic() < deadline:\n"
+        "    time.sleep(0.01)\n"
+        "time.sleep(30)\n",
+    )
+    gc_pid: int | None = None
+    try:
+        assert not _builtin.bwrap_usable(str(hanging_bwrap), dict(os.environ))
+        assert pid_file.exists()
+        gc_pid = int(pid_file.read_text("utf-8").strip())
+        assert wait_dead(gc_pid), f"bwrap probe grandchild {gc_pid} survived timeout"
+    finally:
+        kill_pid(gc_pid)
+
+    broken_bwrap = write_exe(
+        tmp_path / "broken-bwrap",
+        "#!/nonexistent-agentkit-interpreter\n",
+    )
+    assert not _builtin.bwrap_usable(str(broken_bwrap), dict(os.environ))
