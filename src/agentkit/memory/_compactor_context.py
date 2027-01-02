@@ -25,7 +25,7 @@ from agentkit.memory._compactor_slice import (
     format_conflict_line,
 )
 from agentkit.memory._conflicts import RedirectEntry, reconcile_cross_pool_conflict
-from agentkit.memory._ids import item_id_created_epoch
+from agentkit.memory._ids import item_created_epoch
 from agentkit.memory._journal import read_locked_pools
 from agentkit.memory._lint import snapshot_pool_v3_files
 from agentkit.memory._publish import PublishResult
@@ -44,7 +44,7 @@ from agentkit.memory._store import (
     parse_item_bytes,
     verify_v3_store,
 )
-from agentkit.memory._yaml import parse_iso_epoch, utc_now_rfc3339
+from agentkit.memory._yaml import utc_now_rfc3339
 
 _ITEMS_PREFIX = f"{V3_DIRNAME}/{ITEMS_DIRNAME}/"
 
@@ -167,12 +167,6 @@ def load_pool_snapshot(
             synced_items=synced_items,
             synced_redirects=synced_redirects,
         )
-
-
-def item_created_epoch(item_id: str, item: Item | None) -> float:
-    """Return creation epoch for `item_id` from `item.recorded_at` or ID timestamp."""
-    ts = parse_iso_epoch(item.recorded_at) if item is not None else None
-    return ts if ts is not None else item_id_created_epoch(item_id)
 
 
 def buffer_created_map(snap: PoolSnapshot) -> dict[str, float]:

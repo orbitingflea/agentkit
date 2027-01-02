@@ -371,3 +371,62 @@ print(json.dumps(sorted(sys.modules)))
             mod for mod in (*_FORBIDDEN_FAST_MODULES, *extra_forbidden) if mod in loaded
         )
         assert not unexpected, f"{label}: {unexpected}"
+
+
+def test_memory_stats_lint_and_idle_drain_skip_heavy_imports(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    _, state, _ = _make_host_and_item(tmp_path)
+    synced = tmp_path / "synced"
+    empty_state = tmp_path / "empty_state"
+
+    common_forbidden = (
+        "agentkit._store_access._client",
+        "agentkit._store_access._sessions",
+        "agentkit._store_access._transcript",
+        "agentkit.agent._view",
+        "agentkit.agent._view_logical",
+        "agentkit.memory._compactor",
+        "agentkit.memory._compactor_context",
+        "agentkit.memory._compactor_plan",
+        "agentkit.memory._compactor_wake",
+        "http.client",
+        "sqlite3",
+    )
+    cases = (
+        (
+            "stats",
+            ["memory", "stats", "--synced", str(synced), "--state-dir", str(state)],
+            common_forbidden,
+        ),
+        (
+            "lint",
+            ["memory", "lint", "--synced", str(synced), "--state-dir", str(state)],
+            common_forbidden,
+        ),
+        (
+            "drain-idle",
+            ["memory", "drain", "--all", "--state-dir", str(empty_state)],
+            (
+                *common_forbidden,
+                "agentkit.memory._extract",
+                "agentkit.memory._extract_io",
+                "agentkit.memory._pool_sync",
+                "agentkit.memory._sync_git",
+            ),
+        ),
+    )
+    for label, cli_args, forbidden in cases:
+        probe = f"""
+import contextlib, io, json, sys
+from agentkit.cli import main
+
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = main({cli_args!r})
+assert rc == 0
+print(json.dumps(sorted(sys.modules)))
+"""
+        loaded = set(_run_probe(probe, home=home))
+        unexpected = sorted(mod for mod in forbidden if mod in loaded)
+        assert not unexpected, f"{label}: {unexpected}"

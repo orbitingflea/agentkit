@@ -7,16 +7,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from agentkit._store_access import (
-    StoreClient,
-    StoreError,
-    StoreHttpError,
-    StoreValidationError,
-    resolve_client_config,
-)
-from agentkit._store_access._sessions import upload_session
 from agentkit.agent import AgentKitAgentError, SessionTarget, parse_session_target
 from agentkit.memory import AgentKitMemoryError, HostPaths, Pool, ValidationError
 from agentkit.memory._bookmarks import append_review_needed
@@ -41,6 +33,15 @@ from agentkit.memory._store import format_item
 from agentkit.memory._yaml import utc_now_rfc3339
 
 _OUTBOX_DIRNAME = "outbox"
+
+if TYPE_CHECKING:
+    from agentkit._store_access import StoreClient
+
+
+def upload_session(target: SessionTarget) -> None:
+    from agentkit._store_access._sessions import upload_session as _upload
+
+    _upload(target)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +114,8 @@ def queue_card(
 def _send_card(
     client: StoreClient, entry: Mapping[str, Any], uploaded: set[str]
 ) -> None:
+    from agentkit._store_access import StoreValidationError
+
     target = parse_session_target(entry["target"])
     if target is None:
         raise StoreValidationError("the session of this card is not readable")
@@ -123,6 +126,8 @@ def _send_card(
 
 
 def _is_refused(exc: Exception) -> bool:
+    from agentkit._store_access import StoreHttpError, StoreValidationError
+
     if isinstance(exc, StoreHttpError):
         return exc.status in {400, 413, 422}
     return isinstance(exc, StoreValidationError)
@@ -143,6 +148,8 @@ def _load_outbox_entry(path: Path) -> Mapping[str, Any]:
 
 
 def _send_waiting_cards(client: StoreClient, state_dir: Path, result: PoolSync) -> bool:
+    from agentkit._store_access import StoreError
+
     has_sent = False
     uploaded: set[str] = set()
     for path in sorted((state_dir / _OUTBOX_DIRNAME).glob("*.json")):
@@ -223,6 +230,8 @@ def sync_shared_pool(paths: HostPaths, state_dir: Path) -> PoolSync:
         return PoolSync()
     real_state = ensure_real_state_dir(state_dir)
     result = PoolSync()
+    from agentkit._store_access import StoreClient, StoreError, resolve_client_config
+
     try:
         with file_lock(real_state / "locks" / "shared-pool.lock"):
             client = StoreClient(paths.synced_url, resolve_client_config().token)

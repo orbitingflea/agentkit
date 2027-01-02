@@ -19,6 +19,7 @@ from agentkit.memory._locks import _parse_jsonl_line
 from agentkit.memory._ops import append_item
 from agentkit.memory._stats_signals import (
     _may_have_newly_injected,
+    _may_match_session,
     _selector_deliveries,
     compute_channel_signals,
     find_delivered_session_items,
@@ -238,3 +239,237 @@ def test_compute_channel_signals_single_channel_matches_unfiltered_parity(
         )
         == {}
     )
+
+
+def test_session_prefilter_skips_unrelated_and_handles_json_edge_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O(1) session prefilter skips unrelated non-empty lines while parsing every edge case."""
+    state = tmp_path / "state"
+    state.mkdir()
+    now = datetime.datetime(2026, 12, 26, tzinfo=datetime.UTC).timestamp()
+    ts_old = _iso(now, 25 * 86400)
+    ts_mid = _iso(now, 5 * 86400)
+
+    id_uni_key = "s-3fkab1b0001"
+    id_uni_val = "s-3fkab1b0002"
+    id_esc = "s-3fkab1b0003"
+    id_non_ascii = "s-3fkab1b0004"
+    id_dup = "s-3fkab1b0005"
+    id_nested = "s-3fkab1b0006"
+    id_kind = "s-3fkab1b0007"
+    id_ws = "s-3fkab1b0008"
+    id_early = "s-3fkab1b0009"
+
+    raw_lines = [
+        json.dumps(
+            {
+                "ts": ts_old,
+                "session": "s-early",
+                "status": "ok",
+                "newly_injected": ["s-3fkab1b0099"],
+            }
+        ),
+        *(
+            json.dumps(
+                {
+                    "ts": ts_old,
+                    "session": f"s-unrelated-{i}",
+                    "status": "ok",
+                    "newly_injected": [id_uni_key],
+                }
+            )
+            for i in range(20)
+        ),
+        f'{{"ts": "{ts_old}", "\\u0073ession": "s-uni-key", "status": "ok", "newly_injected": ["{id_uni_key}"]}}',
+        f'{{"ts": "{ts_old}", "session": "\\u0073-uni-val", "status": "ok", "newly_injected": ["{id_uni_val}"]}}',
+        f'{{"ts": "{ts_old}", "session": "s-\\"q\\"", "status": "ok", "newly_injected": ["{id_esc}"]}}',
+        json.dumps(
+            {
+                "ts": ts_old,
+                "session": "s-café",
+                "status": "ok",
+                "newly_injected": [id_non_ascii],
+            },
+            ensure_ascii=False,
+        ),
+        f'{{"ts": "{ts_old}", "session": "s-other", "session": "s-dup", "status": "ok", "newly_injected": ["{id_dup}"]}}',
+        f'{{"ts": "{ts_old}", "meta": {{"session": "s-other"}}, "session": "s-nested", "status": "ok", "newly_injected": ["{id_nested}"]}}',
+        f'{{"ts": "{ts_old}", "kind": "session", "session": "s-kind", "status": "ok", "newly_injected": ["{id_kind}"]}}',
+        f'{{"ts": "{ts_old}", "session" : "s-ws", "status": "ok", "newly_injected": ["{id_ws}"]}}',
+        json.dumps(
+            {
+                "ts": ts_mid,
+                "session": "s-early",
+                "status": "ok",
+                "newly_injected": [id_early],
+            }
+        ),
+    ]
+    (state / "selector.jsonl").write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+
+    wanted = {b"s-target"}
+    assert not _may_match_session(
+        b'{"ts":"2026-12-01T00:00:00Z","session":"s-other","newly_injected":["s-1"]}',
+        wanted,
+    )
+    assert _may_match_session(
+        b'{"ts":"2026-12-01T00:00:00Z","session":"s-target","newly_injected":["s-1"]}',
+        wanted,
+    )
+    assert not _may_match_session(
+        b'{"ts":"2026-12-01T00:00:00Z","newly_injected":["s-1"]}',
+        wanted,
+    )
+
+    import agentkit.memory._locks as locks_mod
+
+    parsed_count = 0
+
+    def _counting_parse(raw: bytes) -> dict[str, object] | None:
+        nonlocal parsed_count
+        parsed_count += 1
+        return _parse_jsonl_line(raw)
+
+    monkeypatch.setattr(locks_mod, "_parse_jsonl_line", _counting_parse)
+
+    expected_pairs = {
+        ("s-uni-key", id_uni_key),
+        ("s-uni-val", id_uni_val),
+        ('s-"q"', id_esc),
+        ("s-café", id_non_ascii),
+        ("s-dup", id_dup),
+        ("s-nested", id_nested),
+        ("s-kind", id_kind),
+        ("s-ws", id_ws),
+        ("s-early", id_early),
+    }
+    read_rows = [
+        *((sid, iid, now) for sid, iid in expected_pairs),
+        ("s-never-delivered", id_uni_key, now),
+    ]
+    delivered_ts = _selector_deliveries(state, read_rows)
+    assert set(delivered_ts) == expected_pairs
+    assert parsed_count == 9
+
+    parsed_count = 0
+    found = find_delivered_session_items(
+        state, [*expected_pairs, ("s-never-delivered", id_uni_key)]
+    )
+    assert found == expected_pairs
+    assert parsed_count == 9
+
+
+def test_compute_channel_signals_single_pass_preserves_window_used_and_old_session_deliveries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Single-pass scan captures all 14d deliveries in `used` and skips unrelated pre-window lines."""
+    synced, state = tmp_path / "synced", tmp_path / "state"
+    init_v3_pool(synced, Pool.SYNCED)
+    state.mkdir()
+    now = datetime.datetime(2026, 12, 26, tzinfo=datetime.UTC).timestamp()
+
+    def _add(kw: str) -> str:
+        iid, res = append_item(
+            synced,
+            Pool.SYNCED,
+            state_dir=state,
+            host_tag="cd",
+            keywords=kw,
+            summary=f"Summary {kw}.",
+            sources=(SRC,),
+            body=f"Body {kw}.",
+            recorded_at=_iso(now, 40 * 86400),
+            auto_commit=False,
+        )
+        assert res.status == "applied"
+        return iid
+
+    id_long_lived = _add("long-lived")
+    id_used_by_other = _add("used-by-other")
+    id_missed = _add("missed")
+    id_zero = _add("zero")
+
+    (synced / "v3" / "channels" / "global.md").write_text(
+        format_channel(
+            "global",
+            "Global",
+            "always",
+            "2026-12-01",
+            (id_long_lived, id_used_by_other, id_missed, id_zero),
+        ),
+        encoding="utf-8",
+    )
+
+    tel_rows = [
+        {"ts": _iso(now, 30 * 86400), "id": id_long_lived, "session": "s-seed"},
+        {"ts": _iso(now, 2 * 86400), "id": id_long_lived, "session": "s-long"},
+        {"ts": _iso(now, 1 * 86400), "id": id_missed, "session": "s-miss"},
+    ]
+    sel_rows = [
+        {
+            "ts": _iso(now, 25 * 86400),
+            "session": "s-long",
+            "status": "ok",
+            "newly_injected": [id_long_lived],
+        },
+        *(
+            {
+                "ts": _iso(now, 20 * 86400),
+                "session": f"s-old-other-{i}",
+                "status": "ok",
+                "newly_injected": [id_zero],
+            }
+            for i in range(30)
+        ),
+        {
+            "ts": _iso(now, 14 * 86400 + 120),
+            "session": "s-boundary",
+            "status": "ok",
+            "newly_injected": [id_zero],
+        },
+        {
+            "ts": _iso(now, 3 * 86400),
+            "session": "s-recent-other",
+            "status": "ok",
+            "newly_injected": [id_used_by_other],
+        },
+    ]
+    (state / "telemetry.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in tel_rows), encoding="utf-8"
+    )
+    (state / "selector.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in sel_rows), encoding="utf-8"
+    )
+
+    import agentkit.memory._locks as locks_mod
+
+    selector_path = state / "selector.jsonl"
+    real_iter_jsonl = locks_mod.iter_jsonl
+    reverse_selector_scans = 0
+    selector_parsed = 0
+
+    def _counting_iter_jsonl(path: Path, *, reverse: bool = False, raw_filter=None):
+        nonlocal reverse_selector_scans, selector_parsed
+        if path == selector_path and reverse:
+            reverse_selector_scans += 1
+            for row in real_iter_jsonl(path, reverse=reverse, raw_filter=raw_filter):
+                selector_parsed += 1
+                yield row
+            return
+        yield from real_iter_jsonl(path, reverse=reverse, raw_filter=raw_filter)
+
+    monkeypatch.setattr(
+        "agentkit.memory._stats_signals.iter_jsonl", _counting_iter_jsonl
+    )
+
+    snap = load_pool_snapshot(synced, Pool.SYNCED, synced_root=None, state_dir=state)
+    all_epochs = {iid: item_created_epoch(iid, it) for iid, it in snap.items.items()}
+    sig = compute_channel_signals(
+        state, snap.routing, now=now, item_created_epochs=all_epochs
+    )["global"]
+
+    assert sig.miss_count_14d == 1
+    assert sig.zero_read_ids == (id_zero,)
+    assert reverse_selector_scans == 1
+    assert selector_parsed == 3

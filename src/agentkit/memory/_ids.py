@@ -21,9 +21,11 @@ from agentkit.memory._types import (
     HOST_TAG_RE,
     LOCAL_ITEM_ID_RE,
     SYNCED_ITEM_ID_RE,
+    Item,
     Pool,
     ValidationError,
 )
+from agentkit.memory._yaml import parse_iso_epoch
 
 CROCKFORD_ALPHABET: str = "0123456789abcdefghjkmnpqrstvwxyz"
 _CHAR_TO_VAL: dict[str, int] = {ch: idx for idx, ch in enumerate(CROCKFORD_ALPHABET)}
@@ -189,6 +191,12 @@ def item_id_created_epoch(item_id: str) -> float:
     except (IndexError, ValidationError):
         return 0.0
     return float(_EPOCH_2020_UTC + minutes * 60)
+
+
+def item_created_epoch(item_id: str, item: Item | None) -> float:
+    """Return creation epoch for `item_id` from `item.recorded_at` or ID timestamp."""
+    ts = parse_iso_epoch(item.recorded_at) if item is not None else None
+    return ts if ts is not None else item_id_created_epoch(item_id)
 
 
 def extract_local_item_id_refs(text: str) -> set[str]:

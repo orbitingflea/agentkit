@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from agentkit._slots import acquire_slot_blocking
 from agentkit.agent import AgentKitAgentError
@@ -32,14 +32,11 @@ from agentkit.memory._config import (
     load_host_config,
     load_host_paths,
 )
-from agentkit.memory._extract import ExtractOutcome, extract_batches
-from agentkit.memory._extract_io import commit_validated_pool_snapshot
 from agentkit.memory._locks import (
     _trylock_run,
     _unlock_and_unlink,
     ensure_real_state_dir,
 )
-from agentkit.memory._pool_sync import sync_shared_pool
 from agentkit.memory._quota import (
     clear_profile_quota_backoff,
     is_outage_error_kind,
@@ -55,6 +52,35 @@ from agentkit.memory._spawn import (
 from agentkit.memory._store import initialized_pools, validate_layout
 
 _SWEEP_WINDOW = 8
+
+if TYPE_CHECKING:
+    from agentkit.memory import StoreLayout
+    from agentkit.memory._extract import ExtractOutcome
+
+
+def extract_batches(
+    layout: StoreLayout,
+    real_state: Path,
+    batches: Iterable[TranscriptBatch],
+    *,
+    session: str | None,
+    config: HostConfig,
+    reason: str,
+    runner_override: Mapping[str, RunnerFn] | None,
+    auto_commit: bool = True,
+) -> ExtractOutcome:
+    from agentkit.memory._extract import extract_batches as _extract_batches
+
+    return _extract_batches(
+        layout,
+        real_state,
+        batches,
+        session=session,
+        config=config,
+        reason=reason,
+        runner_override=runner_override,
+        auto_commit=auto_commit,
+    )
 
 
 def _due_batch(
@@ -112,6 +138,8 @@ def _drain_transcript(
     slot_poll_interval: float = 0.5,
 ) -> ExtractOutcome:
     """Acquire per-transcript run lock, enforce concurrency slots, and extract if due."""
+    from agentkit.memory._extract import ExtractOutcome
+
     t0 = time.monotonic()
 
     def elapsed_ms() -> int:
@@ -404,6 +432,9 @@ def drain_all(
 
     try:
         hp = load_host_paths(host_config)
+        from agentkit.memory._extract_io import commit_validated_pool_snapshot
+        from agentkit.memory._pool_sync import sync_shared_pool
+
         warnings.extend(sync_shared_pool(hp, real_state).warnings)
         for pool in (Pool.SYNCED, Pool.LOCAL):
             commit_validated_pool_snapshot(

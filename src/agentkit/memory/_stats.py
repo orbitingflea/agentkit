@@ -15,8 +15,7 @@ from agentkit.memory import (
     ValidationError,
 )
 from agentkit.memory._bookmarks import REVIEW_NEEDED_FILENAME
-from agentkit.memory._compactor_context import item_created_epoch
-from agentkit.memory._ids import pool_for_item_id
+from agentkit.memory._ids import item_created_epoch, pool_for_item_id
 from agentkit.memory._routing import (
     is_channel_oversized,
     is_channel_undersized,
