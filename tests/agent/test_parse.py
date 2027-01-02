@@ -251,6 +251,31 @@ def test_claude_required_mcp_servers_rejects_omitted_server_and_missing_init() -
     assert "review (failed)" in parsed_noise.error_message
 
 
+def test_claude_mcp_init_watcher_handles_unicode_escaped_json_fields() -> None:
+    from agentkit.agent._parse import claude_mcp_init_watcher
+
+    watch_ok = claude_mcp_init_watcher(("review",))
+    escaped_ok_init = (
+        b'{"type":"system","subtype":"\\u0069nit","mcp_servers":'
+        b'[{"name":"review","status":"connected"}]}\n'
+    )
+    escaped_result = (
+        b'{"type":"\\u0072esult","subtype":"success","is_error":false,"result":"ok"}\n'
+    )
+    assert watch_ok(escaped_ok_init) == "continue"
+    assert watch_ok(escaped_result) == "done"
+
+    watch_fail = claude_mcp_init_watcher(("review",))
+    escaped_fail_init = (
+        b'{"type":"system","subtype":"\\u0069nit","mcp_servers":'
+        b'[{"name":"review","status":"failed"}]}\n'
+    )
+    assert watch_fail(escaped_fail_init) == "abort"
+
+    watch_missing = claude_mcp_init_watcher(("review",))
+    assert watch_missing(escaped_result) == "abort"
+
+
 def test_classify_error_marks_mcp_init_failures_as_setup_failed() -> None:
     from agentkit.agent._builtin import classify_error
 

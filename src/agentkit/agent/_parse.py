@@ -174,13 +174,11 @@ def claude_mcp_init_watcher(
 
     def _watch(raw_line: bytes) -> Literal["continue", "done", "abort"]:
         nonlocal saw_init
-        if b'"init"' not in raw_line and b'"result"' not in raw_line:
-            return "continue"
         try:
             line = raw_line.decode("utf-8").strip(" \t\r\n")
         except UnicodeDecodeError:
             return "continue"
-        if not line:
+        if not line.startswith("{"):
             return "continue"
         event = _json_object(line)
         if event is None:

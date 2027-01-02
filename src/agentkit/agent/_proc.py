@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import selectors
 import shutil
 import signal
 import subprocess
@@ -328,47 +329,132 @@ def _start_stdout_reader(
     stream: IO[bytes],
     on_stdout_line: StdoutLineCallback,
     abort_event: threading.Event,
-    stop_event: threading.Event,
     wake_event: threading.Event | None = None,
-) -> tuple[threading.Thread, list[bytes]]:
+) -> tuple[threading.Thread, list[bytes], Callable[[], None]]:
     chunks: list[bytes] = []
+    stop_event = threading.Event()
+    wake_pair: tuple[int, int] | None = None
+    stream_fd: int | None = None
+    if sys.platform != "win32":
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            stream_fd = stream.fileno()
+            wake_pair = os.pipe()
+            os.set_blocking(wake_pair[0], False)
+            os.set_blocking(wake_pair[1], False)
+    wake_lock = threading.Lock()
+    wake_closed = False
 
-    def _read() -> None:
+    def _stop_reader() -> None:
+        stop_event.set()
+        if wake_pair is None:
+            return
+        with wake_lock:
+            if not wake_closed:
+                with contextlib.suppress(OSError):
+                    os.write(wake_pair[1], b"\x01")
+
+    def _read_posix(fd: int, wake_r: int) -> None:
         watching = True
-        try:
+        pending = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(fd, selectors.EVENT_READ)
+            selector.register(wake_r, selectors.EVENT_READ)
             while not stop_event.is_set():
-                if watching:
-                    chunk = stream.readline()
-                    if not chunk or stop_event.is_set():
+                events = selector.select()
+                if stop_event.is_set():
+                    break
+                if not any(key.fileobj == fd for key, _ in events):
+                    continue
+                data = os.read(fd, 65536)
+                if not data:
+                    if watching and pending:
+                        line = bytes(pending)
+                        pending.clear()
+                        chunks.append(line)
+                        if on_stdout_line(line) == "abort":
+                            abort_event.set()
+                            if wake_event is not None:
+                                wake_event.set()
+                    break
+                if not watching:
+                    chunks.append(data)
+                    continue
+                pending.extend(data)
+                start = 0
+                while True:
+                    nl = pending.find(b"\n", start)
+                    if nl < 0:
                         break
-                    chunks.append(chunk)
-                    action = on_stdout_line(chunk)
+                    line = bytes(pending[start : nl + 1])
+                    start = nl + 1
+                    chunks.append(line)
+                    action = on_stdout_line(line)
                     if action == "abort":
-                        watching = False
                         abort_event.set()
                         if wake_event is not None:
                             wake_event.set()
-                        break
+                        return
                     if action == "done":
                         watching = False
-                else:
-                    chunk = (
-                        stream.read1(65536)
-                        if isinstance(stream, io.BufferedIOBase)
-                        else stream.read(65536)
-                    )
-                    if not chunk or stop_event.is_set():
+                        if start < len(pending):
+                            chunks.append(bytes(pending[start:]))
+                        pending.clear()
+                        start = 0
                         break
-                    chunks.append(chunk)
+                if start:
+                    del pending[:start]
+        if pending:
+            chunks.append(bytes(pending))
+
+    def _read_stream() -> None:
+        watching = True
+        while not stop_event.is_set():
+            if watching:
+                chunk = stream.readline()
+                if not chunk or stop_event.is_set():
+                    break
+                chunks.append(chunk)
+                action = on_stdout_line(chunk)
+                if action == "abort":
+                    watching = False
+                    abort_event.set()
+                    if wake_event is not None:
+                        wake_event.set()
+                    break
+                if action == "done":
+                    watching = False
+            else:
+                chunk = (
+                    stream.read1(65536)
+                    if isinstance(stream, io.BufferedIOBase)
+                    else stream.read(65536)
+                )
+                if not chunk or stop_event.is_set():
+                    break
+                chunks.append(chunk)
+
+    def _read() -> None:
+        nonlocal wake_closed
+        try:
+            if stream_fd is not None and wake_pair is not None:
+                _read_posix(stream_fd, wake_pair[0])
+            else:
+                _read_stream()
         except OSError:
             pass
         finally:
+            if wake_pair is not None:
+                with wake_lock:
+                    wake_closed = True
+                    for fd in wake_pair:
+                        with contextlib.suppress(OSError):
+                            os.close(fd)
             with contextlib.suppress(OSError):
                 stream.close()
 
     thread = threading.Thread(target=_read, name="agentkit-stdout", daemon=True)
     thread.start()
-    return thread, chunks
+    return thread, chunks, _stop_reader
 
 
 if sys.platform == "win32":
@@ -400,15 +486,15 @@ if sys.platform == "win32":
                 memory_limit_mb=memory_limit_mb,
             )
             reader_thread: threading.Thread | None = None
-            stop_event = threading.Event()
+            stop_reader: Callable[[], None] | None = None
             stdout_chunks: list[bytes] = []
             try:
                 abort_event: threading.Event | None = None
                 if on_stdout_line is not None:
                     assert job.popen.stdout is not None
                     abort_event = threading.Event()
-                    reader_thread, stdout_chunks = _start_stdout_reader(
-                        job.popen.stdout, on_stdout_line, abort_event, stop_event
+                    reader_thread, stdout_chunks, stop_reader = _start_stdout_reader(
+                        job.popen.stdout, on_stdout_line, abort_event
                     )
                 ended = job.wait(timeout_seconds, abort=abort_event)
                 peak = job.peak_memory_mb() if memory_limit_mb > 0 else None
@@ -416,7 +502,9 @@ if sys.platform == "win32":
                 job.close()
                 if reader_thread is not None:
                     reader_thread.join(timeout=2.0)
-                    stop_event.set()
+                    if reader_thread.is_alive() and stop_reader is not None:
+                        stop_reader()
+                        reader_thread.join(timeout=2.0)
             if on_stdout_line is not None:
                 stdout = b"".join(tuple(stdout_chunks))
                 stdout_chunks.clear()
@@ -511,7 +599,7 @@ def run_process(
         timed_out = False
         aborted = False
         abort_event: threading.Event | None = None
-        stop_event = threading.Event()
+        stop_reader: Callable[[], None] | None = None
         reader_thread: threading.Thread | None = None
         waiter_thread: threading.Thread | None = None
         stdout_chunks: list[bytes] = []
@@ -521,8 +609,8 @@ def run_process(
                 abort_event = threading.Event()
                 wake_event = threading.Event()
                 exited_event = threading.Event()
-                reader_thread, stdout_chunks = _start_stdout_reader(
-                    proc.stdout, on_stdout_line, abort_event, stop_event, wake_event
+                reader_thread, stdout_chunks, stop_reader = _start_stdout_reader(
+                    proc.stdout, on_stdout_line, abort_event, wake_event
                 )
 
                 def _wait_proc() -> None:
@@ -550,7 +638,9 @@ def run_process(
                 waiter_thread.join(timeout=2.0)
             if reader_thread is not None:
                 reader_thread.join(timeout=2.0)
-                stop_event.set()
+                if reader_thread.is_alive() and stop_reader is not None:
+                    stop_reader()
+                    reader_thread.join(timeout=2.0)
         if abort_event is not None and abort_event.is_set():
             aborted = True
         if on_stdout_line is not None:
