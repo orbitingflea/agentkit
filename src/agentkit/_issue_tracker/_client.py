@@ -13,14 +13,6 @@ from agentkit._issue_tracker._types import (
     IssueState,
     ValidationError,
 )
-from agentkit._store_access import (
-    StoreClient,
-    StoreError,
-    StoreHttpError,
-    StoreValidationError,
-    resolve_client_config,
-    validate_client_url,
-)
 
 
 def _given(**fields: object) -> dict[str, object]:
@@ -31,6 +23,9 @@ def is_valid_owner_url(url: object) -> bool:
     """Return whether url is a plain http(s) owner address without credentials."""
     if not isinstance(url, str):
         return False
+    from agentkit._store_access._tokens import validate_client_url
+    from agentkit._store_access._types import StoreValidationError
+
     try:
         validate_client_url(url)
     except StoreValidationError:
@@ -53,6 +48,9 @@ class RemoteTracker:
     def _request(
         self, method: str, path: str, payload: dict[str, object] | None = None
     ) -> dict[str, Any]:
+        from agentkit._store_access._client import StoreClient, resolve_client_config
+        from agentkit._store_access._types import StoreError, StoreHttpError
+
         try:
             client = StoreClient(self._url, resolve_client_config().token)
             return client.request_json(method, path, payload)

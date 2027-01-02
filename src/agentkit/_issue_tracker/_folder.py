@@ -6,10 +6,7 @@ import contextlib
 import json
 import os
 import tempfile
-import time
 from collections.abc import Generator, Sequence
-from dataclasses import replace
-from datetime import UTC, datetime
 from pathlib import Path
 
 from agentkit._issue_tracker._types import (
@@ -21,7 +18,6 @@ from agentkit._issue_tracker._types import (
     ValidationError,
 )
 from agentkit._markdown import literal_prefix, render
-from agentkit.agent._file_lock import ensure_private_dir, try_lock_file
 
 _LOCK_WAIT_SECONDS = 20.0
 
@@ -56,6 +52,8 @@ def parse_issue(text: str) -> Issue:
 
 
 def _now() -> str:
+    from datetime import UTC, datetime
+
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -71,6 +69,10 @@ class IssueFolder:
 
     @contextlib.contextmanager
     def _locked(self) -> Generator[None]:
+        import time
+
+        from agentkit.agent._file_lock import ensure_private_dir, try_lock_file
+
         self._root.parent.mkdir(parents=True, exist_ok=True)
         if not ensure_private_dir(self._root):
             raise IssueError(f"cannot use the issue folder {self._root}")
@@ -170,6 +172,8 @@ class IssueFolder:
         state: IssueState | None = None,
     ) -> Issue:
         with self._locked():
+            from dataclasses import replace
+
             issue = self.get(issue_id)
             return self._write(
                 replace(

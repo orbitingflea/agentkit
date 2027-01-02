@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import os
-import tomllib
+import sys
 from pathlib import Path
-from urllib.parse import urlsplit
 
-from agentkit._issue_tracker._client import RemoteTracker, is_valid_owner_url
-from agentkit._issue_tracker._folder import IssueFolder
 from agentkit._issue_tracker._types import IssueError, IssueTracker
 
 
@@ -27,13 +24,21 @@ def owner_url() -> str | None:
     """Return the address of the machine that owns the issues, or None on that machine."""
     path = _base_dir("XDG_CONFIG_HOME", ".config") / "config.toml"
     try:
-        config = tomllib.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         if path.is_symlink():
             raise IssueError(f"{path}: a link to nothing") from None
         return None
     except (OSError, ValueError) as exc:
         raise IssueError(f"{path}: {exc}") from exc
+    import tomllib
+
+    try:
+        config = tomllib.loads(raw)
+    except ValueError as exc:
+        raise IssueError(f"{path}: {exc}") from exc
+    from agentkit._issue_tracker._client import is_valid_owner_url
+
     url = config.pop("url", "")
     if config or not is_valid_owner_url(url):
         raise IssueError(
@@ -43,6 +48,8 @@ def owner_url() -> str | None:
 
 
 def _remote_tracker_key(url: str) -> str:
+    from urllib.parse import urlsplit
+
     parts = urlsplit(url.rstrip("/"))
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
@@ -56,9 +63,15 @@ def _remote_tracker_key(url: str) -> str:
 
 def tracker_key(tracker: IssueTracker) -> str | None:
     """Return a canonical key for a built-in tracker, or None for custom trackers."""
-    if isinstance(tracker, IssueFolder):
+    folder_cls = getattr(
+        sys.modules.get("agentkit._issue_tracker._folder"), "IssueFolder", None
+    )
+    if folder_cls is not None and isinstance(tracker, folder_cls):
         return tracker.root.resolve().as_uri()
-    if isinstance(tracker, RemoteTracker):
+    client_cls = getattr(
+        sys.modules.get("agentkit._issue_tracker._client"), "RemoteTracker", None
+    )
+    if client_cls is not None and isinstance(tracker, client_cls):
         return _remote_tracker_key(tracker.url)
     return None
 
@@ -67,5 +80,9 @@ def open_tracker() -> IssueTracker:
     """Open the local folder on the owner, or a connection to the owner elsewhere."""
     url = owner_url()
     if url is None:
+        from agentkit._issue_tracker._folder import IssueFolder
+
         return IssueFolder(default_root())
+    from agentkit._issue_tracker._client import RemoteTracker
+
     return RemoteTracker(url)
