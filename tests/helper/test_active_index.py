@@ -401,3 +401,66 @@ def test_prune_keeps_a_root_with_an_unknown_folder(
         os.utime(path, (old, old))
     _cli.sweep(tree.state_root)
     assert (root / name / "data").read_text("utf-8") == "keep"
+
+
+def test_sweep_and_reader_ignore_symlinked_active_dir(
+    tree: Any, clock: Any, saved: Any, spawner: Any
+) -> None:
+    root = saved("s", {"talk": _talk("a", clock.now)})
+    (root / "queue" / "1.json").write_text("{}", "utf-8")
+    outside = tree.tmp / "outside"
+    outside.mkdir()
+    keep = outside / "keep.txt"
+    keep.write_text("do not delete", "utf-8")
+    (tree.state_root / "active").symlink_to(outside)
+
+    assert _cli.sweep(tree.state_root) == [root]
+    assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"]
+
+    clock.advance(60)
+    assert _cli.sweep(tree.state_root) == [root]
+    assert keep.read_text("utf-8") == "do not delete"
+
+    marker = outside / ".all-sessions"
+    marker.write_text("", "utf-8")
+    os.utime(marker, (clock.now, clock.now))
+    assert (
+        ActiveSessions(tree.state_root).sessions(clock.now, _config.FULL_SWEEP_S)
+        is None
+    )
+    assert _cli.sweep(tree.state_root) == [root]
+    assert recent_resume_ids(clock.now - WINDOW_S, state_root=tree.state_root) == {"a"}
+    retire_session(str(tree.state_root / "keep.txt"), clock.now)
+    with pytest.raises(OSError):
+        ActiveSessions(tree.state_root).discard(str(tree.state_root / "keep.txt"))
+    with pytest.raises(OSError):
+        ActiveSessions(tree.state_root).add(str(root.parent))
+    assert keep.read_text("utf-8") == "do not delete"
+
+
+@pytest.mark.parametrize("kind", ["dir", "symlink", "fifo"])
+def test_non_regular_complete_marker_forces_full_scan(
+    tree: Any, clock: Any, saved: Any, spawner: Any, kind: str
+) -> None:
+    root = saved("s", {"talk": _talk("a", clock.now)})
+    (root / "queue" / "1.json").write_text("{}", "utf-8")
+    index = tree.state_root / "active"
+    index.mkdir()
+    marker = index / ".all-sessions"
+    if kind == "dir":
+        marker.mkdir()
+    elif kind == "symlink":
+        target = tree.tmp / "marker-target"
+        target.write_text("", "utf-8")
+        os.utime(target, (clock.now, clock.now))
+        marker.symlink_to(target)
+    else:
+        os.mkfifo(marker)
+    os.utime(marker, (clock.now, clock.now), follow_symlinks=False)
+
+    assert (
+        ActiveSessions(tree.state_root).sessions(clock.now, _config.FULL_SWEEP_S)
+        is None
+    )
+    assert recent_resume_ids(clock.now - WINDOW_S, state_root=tree.state_root) == {"a"}
+    assert _cli.sweep(tree.state_root) == [root]
