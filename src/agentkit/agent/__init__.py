@@ -122,7 +122,16 @@ if _typing.TYPE_CHECKING:
         estimate_event_work_tokens,
         filter_session_events,
     )
-    from agentkit.agent._view_render import render_session_view
+    from agentkit.agent._view_logical import (
+        LogicalRunnerInfo,
+        LogicalSessionInfo,
+        PhysicalSessionRef,
+    )
+    from agentkit.agent._view_logical_sources import list_session_runners
+    from agentkit.agent._view_render import (
+        render_logical_session_info,
+        render_session_view,
+    )
     from agentkit.agent._view_snapshot import (
         decode_jsonl_session_view,
         decode_t3_session_view,
@@ -277,7 +286,16 @@ _EXPORTS: dict[str, str] = {
                 "filter_session_events",
             ),
         ),
-        ("._view_render", ("render_session_view",)),
+        (
+            "._view_logical",
+            (
+                "LogicalRunnerInfo",
+                "LogicalSessionInfo",
+                "PhysicalSessionRef",
+            ),
+        ),
+        ("._view_logical_sources", ("list_session_runners",)),
+        ("._view_render", ("render_logical_session_info", "render_session_view")),
         (
             "._view_snapshot",
             ("decode_jsonl_session_view", "decode_t3_session_view"),
@@ -322,8 +340,11 @@ __all__ = [
     "LaunchConfig",
     "LaunchLane",
     "LedgerError",
+    "LogicalRunnerInfo",
+    "LogicalSessionInfo",
     "McpServer",
     "OneShotRequest",
+    "PhysicalSessionRef",
     "ResolvedSessionExcerpt",
     "RoundBatch",
     "RoundOutcome",
@@ -374,6 +395,7 @@ __all__ = [
     "find_program",
     "iter_native_transcripts",
     "list_calls",
+    "list_session_runners",
     "open_transcript_file",
     "parse_session_cursor",
     "parse_session_target",
@@ -384,6 +406,7 @@ __all__ = [
     "read_subscriptions",
     "read_t3_archive",
     "remove_lock_file",
+    "render_logical_session_info",
     "render_session_view",
     "resolve_hook_batch_target",
     "resolve_max_input_tokens",

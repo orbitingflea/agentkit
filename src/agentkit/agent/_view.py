@@ -37,6 +37,16 @@ from agentkit.agent._view_archive_config import (
 from agentkit.agent._view_archive_index import read_index
 from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_chat import READER_TEMPLATES
+from agentkit.agent._view_logical import (
+    parse_session_view_native_sessions,
+    select_native_session,
+    select_runner,
+)
+from agentkit.agent._view_logical_sources import (
+    list_session_runners,
+    merge_native_views,
+    read_native_session_view,
+)
 from agentkit.agent._view_snapshot import make_t3_view, read_file_session_view
 from agentkit.agent._view_types import (
     SessionSourceKind,
@@ -58,24 +68,10 @@ class _ArchiveKeys(NamedTuple):
 def _archive_keys(metadata: Mapping[str, Any]) -> _ArchiveKeys | None:
     if "nativeSessions" not in metadata:
         return _ArchiveKeys("primary") if metadata.get("empty") is True else None
-    refs = metadata["nativeSessions"]
-    if not isinstance(refs, list):
-        raise SessionViewError("t3 returned invalid nativeSessions")
-    sessions: set[tuple[str, str]] = set()
-    for ref in refs:
-        if not isinstance(ref, Mapping):
-            raise SessionViewError("t3 returned an invalid native session")
-        provider, uid = ref.get("provider"), ref.get("sessionId")
-        if (
-            provider not in ("claude", "codex", "antigravity")
-            or not isinstance(uid, str)
-            or not uid
-            or uid.strip() != uid
-            or "\0" in uid
-        ):
-            raise SessionViewError("t3 returned an invalid native session")
-        sessions.add((provider, uid))
-    return _ArchiveKeys("mapped", tuple(sorted(sessions)))
+    refs = parse_session_view_native_sessions(metadata["nativeSessions"])
+    return _ArchiveKeys(
+        "mapped", tuple(sorted((ref.provider, ref.session_id) for ref in refs))
+    )
 
 
 def make_t3_request(
@@ -177,6 +173,7 @@ def _read_thread_archive(
     keys: _ArchiveKeys | None = None,
     view: SessionViewKind,
     limit: int | None,
+    merge_native: bool = False,
 ) -> SessionView | None:
     if not config.enabled:
         return None
@@ -188,7 +185,19 @@ def _read_thread_archive(
         if config.archive_index is not None
         else None
     )
+    if keys.mode != "direct" and len(sessions) > 1 and not merge_native:
+        archived = read_t3_archive(
+            config,
+            thread_id,
+            view=view,
+            limit=limit,
+            primary_only=True,
+            index=index,
+        )
+        if archived:
+            return archived.view
     parts: dict[str, list[tuple[str | None, str]]] = {}
+    matched: list[tuple[str | None, str, ArchiveMatch]] = []
     for provider, uid in sessions:
         try:
             match = resolve_archived_for_session_id(
@@ -199,9 +208,12 @@ def _read_thread_archive(
                 raise
             parts.setdefault("unresolved", []).append((provider, uid))
             continue
-        if match is None or len(sessions) > 1:
-            status = "located" if match is not None else "missing"
-            parts.setdefault(status, []).append((provider, uid))
+        if match is None:
+            parts.setdefault("missing", []).append((provider, uid))
+            continue
+        if len(sessions) > 1:
+            parts.setdefault("located", []).append((provider, uid))
+            matched.append((provider, uid, match))
             continue
         result = _read_file_session_view(
             match,
@@ -216,6 +228,29 @@ def _read_thread_archive(
                 {"session": (provider, uid), "provider": result.provider}
             )
         return result
+
+    if (
+        merge_native
+        and len(sessions) > 1
+        and "missing" not in parts
+        and "unresolved" not in parts
+    ):
+        decoded_parts: list[tuple[str | None, str, SessionView]] = []
+        for provider, uid, match in matched:
+            result = _read_file_session_view(
+                match,
+                source="archive",
+                view=view,
+                start_line=1,
+                end_line=None,
+                limit=None,
+            )
+            if provider is not None and result.provider != match.provider:
+                raise SessionViewError(
+                    {"session": (provider, uid), "provider": result.provider}
+                )
+            decoded_parts.append((provider, uid, result))
+        return merge_native_views(thread_id, decoded_parts, view=view, limit=limit)
 
     if "located" in parts or "unresolved" in parts:
         raise SessionViewError({"thread_id": thread_id, **parts})
@@ -240,6 +275,7 @@ def _read_stored_thread(
     keys: _ArchiveKeys | None,
     view: SessionViewKind,
     limit: int | None,
+    merge_native: bool = False,
 ) -> SessionView | None:
     from agentkit._store_access import _sessions as store
 
@@ -260,9 +296,33 @@ def _read_stored_thread(
         thread_id=thread_id,
         provider=provider,
     )
-    if found is None and keys is not None and keys.mode == "mapped":
+    if found is not None:
+        return found
+    if keys is not None and keys.mode == "mapped":
+        if len(keys.sessions) > 1:
+            valid_sessions = [(p, u) for p, u in keys.sessions if p is not None]
+            located, missing, unresolved = store.read_stored_native_sessions(
+                valid_sessions,
+                view=view,
+                limit=None if merge_native else limit,
+            )
+            if merge_native and located and not missing and not unresolved:
+                return merge_native_views(
+                    thread_id,
+                    [(p, u, v) for p, u, v in located],
+                    view=view,
+                    limit=limit,
+                )
+            detail: dict[str, Any] = {"thread_id": thread_id}
+            if located:
+                detail["located"] = [(p, u) for p, u, _ in located]
+            if missing:
+                detail["missing"] = missing
+            if unresolved:
+                detail["unresolved"] = unresolved
+            raise SessionViewError(detail)
         raise SessionViewError({"thread_id": thread_id, "not in store": keys.sessions})
-    return found
+    return None
 
 
 def _read_stored_file(
@@ -369,6 +429,79 @@ def _read_local_session_view(
         )
 
 
+def _read_thread_view(
+    thread_id: str,
+    *,
+    base_dir: str | None,
+    environment_id: str | None,
+    view: SessionViewKind,
+    limit: int | None,
+    all_items: bool,
+    timeout_seconds: float,
+    archive_dir: Path | str | None,
+    archive_index: Path | str | None,
+    merge_native: bool,
+) -> SessionView:
+    result: SessionView | _T3UnavailableError
+    try:
+        result, keys = _read_t3_session_view(
+            thread_id,
+            base_dir=base_dir,
+            environment_id=environment_id,
+            view=view,
+            limit=limit,
+            all_items=all_items or limit is not None,
+            timeout_seconds=timeout_seconds,
+        )
+        if keys is None:
+            return result
+    except _T3UnavailableError as exc:
+        if environment_id is not None:
+            raise
+        result = exc
+        keys = None
+    try:
+        cfg = resolve_archive_config(
+            archive_dir=archive_dir, archive_index=archive_index
+        )
+        if cfg.enabled:
+            archived = _read_thread_archive(
+                thread_id,
+                cfg,
+                keys=keys,
+                view=view,
+                limit=limit,
+                merge_native=merge_native,
+            )
+        else:
+            archived = _read_stored_thread(
+                thread_id,
+                keys=keys,
+                view=view,
+                limit=limit,
+                merge_native=merge_native,
+            )
+    except SessionViewError as archive_exc:
+        if isinstance(result, SessionView):
+            raise
+        raise SessionViewError(
+            f"{result} (archive fallback: {archive_exc})"
+        ) from archive_exc
+    if archived is not None:
+        if isinstance(result, SessionView) and result.design_tree_markdown:
+            return replace(
+                archived,
+                thread={
+                    **(archived.thread or {}),
+                    "design_tree_markdown": result.design_tree_markdown,
+                },
+            )
+        return archived
+    if isinstance(result, _T3UnavailableError):
+        raise result
+    return result
+
+
 def read_session_view(
     *,
     path: Path | str | None = None,
@@ -383,8 +516,11 @@ def read_session_view(
     timeout_seconds: float = DEFAULT_T3_TIMEOUT_SECONDS,
     archive_dir: Path | str | None = None,
     archive_index: Path | str | None = None,
+    runner: str | None = None,
+    native_session: str | None = None,
+    merge_native: bool = False,
 ) -> SessionView:
-    """Read a normalized session view from a local transcript, T3 thread, configured archive, or artifact store."""
+    """Read a normalized session view from a local transcript, T3 thread, runner, archive, or store."""
     resolved_view = validate_session_view_kind(view)
     validate_archive_inputs(archive_dir=archive_dir, archive_index=archive_index)
     if (path is None) == (thread_id is None):
@@ -392,69 +528,90 @@ def read_session_view(
     if limit is not None:
         check_positive_int(limit, "limit")
     validate_line_range(start_line, end_line)
+    if native_session is not None and merge_native:
+        raise ConfigError("native_session and merge_native cannot be combined")
 
     if thread_id is not None:
-        if start_line != 1 or end_line is not None:
+        if (start_line != 1 or end_line is not None) and native_session is None:
             raise ConfigError(
                 "start_line and end_line are only supported for local transcript files"
             )
         _check_clean_str(thread_id, "thread_id")
-        base_dir = _resolve_t3_base_dir(base_dir)
-        result: SessionView | _T3UnavailableError
-        try:
-            result, keys = _read_t3_session_view(
+        resolved_base = _resolve_t3_base_dir(base_dir)
+        if runner is not None or native_session is not None:
+            info = list_session_runners(
                 thread_id,
-                base_dir=base_dir,
+                base_dir=resolved_base,
+                environment_id=environment_id,
+                timeout_seconds=timeout_seconds,
+                archive_dir=archive_dir,
+                archive_index=archive_index,
+            )
+            chosen = select_runner(info, runner) if runner is not None else None
+            if native_session is not None:
+                pool = (
+                    chosen.native_sessions
+                    if chosen is not None
+                    else info.native_sessions
+                )
+                ref = select_native_session(pool, native_session, thread_id=thread_id)
+                return read_native_session_view(
+                    thread_id,
+                    ref,
+                    view=resolved_view,
+                    start_line=start_line,
+                    end_line=end_line,
+                    limit=limit,
+                    archive_dir=archive_dir,
+                    archive_index=archive_index,
+                    runner=chosen,
+                )
+            assert chosen is not None
+            runner_view = _read_thread_view(
+                chosen.physical_thread_id,
+                base_dir=resolved_base,
                 environment_id=environment_id,
                 view=resolved_view,
                 limit=limit,
-                all_items=all_items or limit is not None,
+                all_items=all_items,
                 timeout_seconds=timeout_seconds,
+                archive_dir=archive_dir,
+                archive_index=archive_index,
+                merge_native=merge_native,
             )
-            if keys is None:
-                return result
-        except _T3UnavailableError as exc:
-            if environment_id is not None:
-                raise
-            result = exc
-            keys = None
-        try:
-            cfg = resolve_archive_config(
-                archive_dir=archive_dir, archive_index=archive_index
+            return replace(
+                runner_view,
+                thread={
+                    **(runner_view.thread or {}),
+                    "logical_thread_id": info.thread_id,
+                    "runner_id": chosen.runner_id,
+                    "runner_name": chosen.name,
+                    "runner_role": chosen.role,
+                    "physical_thread_id": chosen.physical_thread_id,
+                },
             )
-            if cfg.enabled:
-                archived = _read_thread_archive(
-                    thread_id, cfg, keys=keys, view=resolved_view, limit=limit
-                )
-            else:
-                archived = _read_stored_thread(
-                    thread_id, keys=keys, view=resolved_view, limit=limit
-                )
-        except SessionViewError as archive_exc:
-            if isinstance(result, SessionView):
-                raise
-            raise SessionViewError(
-                f"{result} (archive fallback: {archive_exc})"
-            ) from archive_exc
-        if archived is not None:
-            if isinstance(result, SessionView) and result.design_tree_markdown:
-                return replace(
-                    archived,
-                    thread={
-                        **(archived.thread or {}),
-                        "design_tree_markdown": result.design_tree_markdown,
-                    },
-                )
-            return archived
-        if isinstance(result, _T3UnavailableError):
-            raise result
-        return result
+        return _read_thread_view(
+            thread_id,
+            base_dir=resolved_base,
+            environment_id=environment_id,
+            view=resolved_view,
+            limit=limit,
+            all_items=all_items,
+            timeout_seconds=timeout_seconds,
+            archive_dir=archive_dir,
+            archive_index=archive_index,
+            merge_native=merge_native,
+        )
 
     assert path is not None
     if base_dir is not None:
         raise ConfigError("base_dir is only supported with thread_id")
     if environment_id is not None:
         raise ConfigError("environment_id is only supported with thread_id")
+    if runner is not None or native_session is not None or merge_native:
+        raise ConfigError(
+            "runner, native_session, and merge_native are only supported with thread_id"
+        )
     return _read_local_session_view(
         path,
         view=resolved_view,

@@ -55,7 +55,7 @@ def is_store_configured() -> bool:
     return resolve_client_config_path().is_file()
 
 
-def _iter_stored(aliases: Sequence[str]) -> Iterator[tuple[str, bytes, str]]:
+def iter_stored_aliases(aliases: Sequence[str]) -> Iterator[tuple[str, bytes, str]]:
     """Yield alias, content and Content-Type of each alias that the store has."""
     client = StoreClient.from_config()
     is_found = False
@@ -72,7 +72,10 @@ def _iter_stored(aliases: Sequence[str]) -> Iterator[tuple[str, bytes, str]]:
         client.request_json("GET", "/healthz")
 
 
-def upload_session(target: SessionTarget) -> None:
+_iter_stored = iter_stored_aliases
+
+
+def upload_session(target: SessionTarget, *, include_runners: bool = False) -> None:
     """Make the current transcript of one session available in the store."""
     client = StoreClient.from_config()
     if isinstance(target, T3SessionTarget):
@@ -81,6 +84,8 @@ def upload_session(target: SessionTarget) -> None:
             export_t3_trace(target),
             content_type=T3_TRANSCRIPT_CONTENT_TYPE,
         )
+        if include_runners:
+            _upload_logical_runners(client, target)
         return
     for _, session_id, path in iter_native_transcripts([Path(target.path)]):
         with open_transcript_file(path) as (handle, info):
@@ -93,6 +98,88 @@ def upload_session(target: SessionTarget) -> None:
             )
         return
     raise StoreValidationError(f"not a native session transcript: {target.path}")
+
+
+def _upload_logical_runners(client: StoreClient, target: T3SessionTarget) -> None:
+    from agentkit.agent._transcripts import default_transcript_roots
+    from agentkit.agent._view_logical_sources import read_sqlite_logical_session
+
+    info = read_sqlite_logical_session(target.thread_id, base_dir=target.base_dir)
+    if info is None:
+        return
+    wanted_native: set[tuple[str, str]] = set()
+    for runner in info.runners:
+        for ref in runner.native_sessions:
+            wanted_native.add((ref.provider, ref.session_id.lower()))
+        if runner.physical_thread_id == target.thread_id:
+            continue
+        runner_target = T3SessionTarget(
+            runner.physical_thread_id, base_dir=target.base_dir
+        )
+        try:
+            payload = export_t3_trace(runner_target)
+        except SessionViewError:
+            continue
+        client.upsert_bytes_by_aliases(
+            [f"{_T3_TRACE}:{runner.physical_thread_id}"],
+            payload,
+            content_type=T3_TRANSCRIPT_CONTENT_TYPE,
+        )
+    if not wanted_native:
+        return
+    uploaded: set[str] = set()
+    for provider, session_id, path in iter_native_transcripts(
+        default_transcript_roots()
+    ):
+        key = (provider, session_id.lower())
+        if key not in wanted_native or session_id in uploaded:
+            continue
+        try:
+            with open_transcript_file(path) as (handle, stat_info):
+                if not stat_info.st_size:
+                    continue
+                client.upsert_file_by_aliases(
+                    [f"{_NATIVE_TRACE}:{session_id}"],
+                    handle,
+                    content_type=JSONL_TRANSCRIPT_CONTENT_TYPE,
+                )
+            uploaded.add(session_id)
+        except OSError:
+            continue
+
+
+def read_stored_native_sessions(
+    sessions: Sequence[tuple[str, str]],
+    *,
+    view: SessionViewKind,
+    limit: int | None,
+) -> tuple[
+    list[tuple[str, str, SessionView]],
+    list[tuple[str, str]],
+    list[tuple[str, str]],
+]:
+    """Read each confirmed native session from the store, separating located, missing, and unresolved."""
+    from agentkit.agent._view_archive_config import view_provider_name
+
+    located: list[tuple[str, str, SessionView]] = []
+    missing: list[tuple[str, str]] = []
+    unresolved: list[tuple[str, str]] = []
+    for mapped_provider, uid in sessions:
+        try:
+            found = read_stored_session(
+                list_native_aliases(uid, mapped_provider),
+                view=view,
+                limit=limit,
+                provider=view_provider_name(mapped_provider),
+            )
+        except SessionViewError:
+            unresolved.append((mapped_provider, uid))
+            continue
+        if found is None:
+            missing.append((mapped_provider, uid))
+        else:
+            located.append((mapped_provider, uid, found))
+    return located, missing, unresolved
 
 
 def _t3_thread_id(decoded: SessionView, media_type: str) -> str | None:
