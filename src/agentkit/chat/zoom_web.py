@@ -10,7 +10,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from agentkit._markdown import render
 from agentkit.chat._bounded import BoundedDict
@@ -124,7 +124,7 @@ class ZoomWebAdapter:
         self._lock = threading.Lock()
         self._drain_lock = threading.Lock()
         self._in_meeting = False
-        self._saw_history = False
+        self._chat_state: Literal["history", "live", "leaving"] = "history"
         self._opened_chat = False
         self._speaker_id = "meeting"
         self._speaker_seen_at = 0.0
@@ -172,6 +172,9 @@ class ZoomWebAdapter:
     def poll_once(self) -> ZoomPageState:
         """Read the Zoom page once, and keep the new chat messages it shows."""
         state = self._dom.poll_state()
+        should_read_chat = (
+            state.in_meeting or state.has_ended or not self._require_in_meeting
+        )
         with self._lock:
             old_room, room = self._room, self._find_room(state)
             self._room = room
@@ -179,20 +182,31 @@ class ZoomWebAdapter:
             has_left = was_in_meeting and not state.in_meeting
             self._in_meeting = state.in_meeting
             room_changed = old_room[0] != room[0]
-            rejoined = (
-                self._require_in_meeting
-                and not was_in_meeting
-                and state.in_meeting
-                and not state.has_ended
-            )
             if has_left or room_changed:
                 self._keep_clips(self._segmenter.flush_all(), old_room)
                 self._opened_chat = False
-            if room_changed or rejoined:
-                self._saw_history = False
-            is_live = self._saw_history
+            if room_changed:
+                self._chat_state = "history"
+            elif has_left and not state.has_ended and self._chat_state == "live":
+                self._chat_state = "leaving"
+            elif (
+                state.in_meeting
+                and not state.has_ended
+                and self._chat_state == "leaving"
+            ):
+                self._chat_state = "history"
+            is_live = self._chat_state == "live" or (
+                self._chat_state == "leaving" and state.has_ended
+            )
             if state.has_ended:
-                self._saw_history = False
+                self._chat_state = "history"
+            elif (
+                should_read_chat
+                and not has_left
+                and self._chat_state != "live"
+                and (state.chat_messages or state.chat_input_ready)
+            ):
+                self._chat_state = "live"
             self._shown_own_name = _plain_name(state.self_name) or self._shown_own_name
             if speaker := " ".join(state.active_speaker.split()):
                 self._speaker_id = normalize_speaker_id(speaker)
@@ -200,7 +214,7 @@ class ZoomWebAdapter:
                 self._segmenter.set_speaker_name(self._speaker_id, speaker)
         if state.in_meeting and not self._opened_chat:
             self._opened_chat = state.chat_input_ready or self._try_open_chat()
-        if state.in_meeting or state.has_ended or not self._require_in_meeting:
+        if should_read_chat:
             self._waiting.append(
                 partial(
                     self._store_chat,
@@ -209,8 +223,6 @@ class ZoomWebAdapter:
                     is_live=is_live,
                 )
             )
-            if not state.has_ended and (state.chat_messages or state.chat_input_ready):
-                self._saw_history = True
         return state
 
     def _try_open_chat(self) -> bool:
