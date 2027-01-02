@@ -68,20 +68,29 @@ class Router:
         system_prompt: str = DEFAULT_SYSTEM_PROMPT,
         max_open_threads: int | None = None,
         externals: Sequence[E.ExternalBackend] = (),
+        recover: bool = True,
     ) -> None:
         m = max_open_threads
         if m is not None and (isinstance(m, bool) or not isinstance(m, int) or m < 1):
             raise ValueError("max_open_threads must be a positive integer or None")
+        if not isinstance(recover, bool):
+            raise TypeError("recover must be a bool")
         self._core, self._externals = core, E.validate_externals(externals)
         self._engine = DeliveryEngine(
             core, runtime, data_dir, system_prompt, m, self.dispatch_command
         )
         self._life = self._engine.life
-        try:
-            self._engine.start_recovery()
-        except BaseException:
-            self.close()
-            raise
+        if recover:
+            try:
+                self._engine.start_recovery()
+            except BaseException:
+                self.close()
+                raise
+
+    @gated
+    def start_recovery(self) -> None:
+        """Wake threads loaded at startup that still have unread messages."""
+        self._engine.start_recovery()
 
     @property
     def core(self) -> Core:

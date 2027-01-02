@@ -225,36 +225,41 @@ class T3Runtime:
         files: Sequence[Attachment] = (),
         voice_part: VoicePart | None = None,
     ) -> None:
+        # Retries reuse both ids so T3 replays the first receipt instead of
+        # delivering the message twice.
+        command_id = str(uuid.uuid4())
+        message_id = str(uuid.uuid4())
+        attachments = [self._client.upload(file) for file in files]
         with self._lock:
             pending = self._pending_prompts.get(session_id, "")
             sent = self._sent_prompts.get(session_id, "")
             voice = self._voice
         chat_thread_id = voice.join(session_id) if voice is not None else None
         # Without a voice call the agent answers with `post`, which has its own prompt.
-        first, later = self._system_prompt or pending, self._reply_hint
-        known = (self._system_prompt, sent, later)
-        if voice is not None and chat_thread_id is not None:
-            first = later = voice.prompt
-            known = (later,)
-        # Retries reuse both ids so T3 replays the first receipt instead of
-        # delivering the message twice.
-        command_id = str(uuid.uuid4())
-        message_id = str(uuid.uuid4())
-        attachments = [self._client.upload(file) for file in files]
-        context: dict[str, Any] | None = None
-        if chat_thread_id is not None:
-            context = _voice_context(
-                voice_part, self._earlier_parts(session_id, voice_part)
-            )
+        plain_first, plain_later = self._system_prompt or pending, self._reply_hint
+        plain_known = (self._system_prompt, sent, plain_later)
+        earlier_parts = self._earlier_parts(session_id, voice_part)
+        used_voice = False
 
         def attempt(deadline: float) -> None:
+            nonlocal used_voice
             with self._client.connect(deadline) as ws:
                 _, messages = live_thread(ws, session_id, deadline)
+                use_voice = (
+                    voice is not None
+                    and chat_thread_id is not None
+                    and voice.speak_in(session_id, chat_thread_id)
+                )
+                first, later, known = (
+                    (voice.prompt, voice.prompt, (voice.prompt,))
+                    if use_voice and voice is not None
+                    else (plain_first, plain_later, plain_known)
+                )
                 # An empty T3 history means the agent has not seen the system
                 # prompt yet; explicit runtime prompt overrides Core's default.
                 prompt = "" if messages else first
                 sent_system_prompt = (
-                    prompt if chat_thread_id is None and "--after" in prompt else ""
+                    prompt if not use_voice and "--after" in prompt else ""
                 )
                 if messages and later and not _has_any(messages, known):
                     prompt = later
@@ -271,11 +276,10 @@ class T3Runtime:
                     "createdBy": "user",
                     "creationSource": "web",
                 }
-                if context is not None:
-                    command["context"] = context
+                if use_voice:
+                    command["context"] = _voice_context(voice_part, earlier_parts)
                 result = rpc(ws, "orchestration.dispatchCommand", command, deadline)
-                if voice is not None and chat_thread_id is not None:
-                    voice.speak_in(session_id, chat_thread_id)
+                used_voice = use_voice
                 if sent_system_prompt:
                     with self._lock:
                         self._sent_prompts[session_id] = sent_system_prompt
@@ -293,7 +297,7 @@ class T3Runtime:
                 self._pending_dispatches.pop(session_id, None)
             raise
         self._drop_pending(session_id)
-        if context is not None and voice_part is not None:
+        if used_voice and voice_part is not None:
             self._note_part(session_id, voice_part, message_id)
 
     def attach_voice(self, voice: T3Voice) -> None:

@@ -162,6 +162,9 @@ def test_open_t3_stack_shutdown_order_and_partial_rollback(
         def __exit__(self, *_: object) -> None:
             events.append(f"close:{self.label}")
 
+        def start_recovery(self) -> None:
+            events.append(f"recover:{self.label}")
+
     for owner, name in (
         (_app, "Core"),
         (_app, "Router"),
@@ -188,6 +191,7 @@ def test_open_t3_stack_shutdown_order_and_partial_rollback(
         "open:T3Bridge",
         "open:T3FailureWatcher",
         "open:T3Voice",
+        "recover:Router",
         "close:T3Voice",
         "close:T3FailureWatcher",
         "close:T3Bridge",
