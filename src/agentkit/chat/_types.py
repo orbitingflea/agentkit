@@ -68,13 +68,22 @@ class DeliveryUnknown(RuntimeError):
     or None when none are known. Distinct from `PartialDelivery`.
     """
 
-    def __init__(self, cause: BaseException, visible_ext_id: str | None = None) -> None:
+    def __init__(
+        self,
+        cause: BaseException,
+        visible_ext_id: str | None = None,
+        *,
+        delivered_text: str | None = None,
+    ) -> None:
         if not isinstance(cause, BaseException):
             raise TypeError("cause must be a BaseException")
         if visible_ext_id is not None and not isinstance(visible_ext_id, str):
             raise TypeError("visible_ext_id must be a string or None")
+        if delivered_text is not None and not isinstance(delivered_text, str):
+            raise TypeError("delivered_text must be a string or None")
         self.cause: BaseException = cause
         self.visible_ext_id: str | None = visible_ext_id
+        self.delivered_text: str | None = delivered_text
         super().__init__(
             f"Delivery outcome unknown (visible_ext_id={visible_ext_id!r}): {cause}"
         )

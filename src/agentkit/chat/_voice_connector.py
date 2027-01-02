@@ -445,7 +445,13 @@ class CallChat:
             try:
                 send_part(part)
             except DeliveryUnknown as exc:
-                raise DeliveryUnknown(exc.cause, ",".join(seen) or None) from exc
+                raise DeliveryUnknown(
+                    exc.cause,
+                    ",".join(seen) or None,
+                    delivered_text=cleaned[:delivered_end]
+                    if seen
+                    else exc.delivered_text,
+                ) from exc
             except Exception as exc:
                 with self._lock:
                     if entry in self._sent:
