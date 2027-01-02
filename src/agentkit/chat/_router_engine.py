@@ -61,6 +61,9 @@ class DeliveryEngine:
         self._core, self.runtime = core, RuntimePort(runtime)
         self._sys_prompt, self._max_open = system_prompt, max_open_threads
         self._store = RouterStore(data_dir)
+        self._recovery_lock = threading.Lock()
+        self._recovery_active = 0
+        self._explicit_wakes: set[str] = set()
         self._wake_hint = threading.local()
         self._desk = DeliveryCore(self._find_log, self._save)
         self.ask = self._desk.ask
@@ -122,6 +125,22 @@ class DeliveryEngine:
     def _require_allowed(self) -> bool:
         return bool(getattr(self._wake_hint, "require_allowed", False))
 
+    def _needs_allowed(self, tid: str, *, require_allowed: bool = False) -> bool:
+        if not (require_allowed or self._require_allowed()):
+            return False
+        with self._recovery_lock:
+            return tid not in self._explicit_wakes
+
+    def _enter_recovery(self) -> None:
+        with self._recovery_lock:
+            self._recovery_active += 1
+
+    def _leave_recovery(self) -> None:
+        with self._recovery_lock:
+            self._recovery_active -= 1
+            if self._recovery_active == 0:
+                self._explicit_wakes.clear()
+
     @contextlib.contextmanager
     def _log_scope(
         self,
@@ -142,7 +161,7 @@ class DeliveryEngine:
     def _find_log(
         self, tid: str, project_hint: str | None = None
     ) -> tuple[str, T.ThreadLog] | None:
-        require_allowed = self._require_allowed()
+        require_allowed = self._needs_allowed(tid)
         if project_hint is None:
             hint = getattr(self._wake_hint, "pair", None)
             if hint is not None and hint[0] == tid:
@@ -209,16 +228,20 @@ class DeliveryEngine:
         return list(statuses)
 
     def start_recovery(self) -> None:
-        for tid in self._threads:
-            try:
-                found = self._core.find_thread_by_id(tid, check_allowed=False)
-                if found is None or not self._core.is_project_allowed(found[0]):
+        self._enter_recovery()
+        try:
+            for tid in self._threads:
+                try:
+                    found = self._core.find_thread_by_id(tid, check_allowed=False)
+                    if found is None or not self._core.is_project_allowed(found[0]):
+                        continue
+                except DISK_ERRS as exc:
+                    logger.warning("Skipping unreadable thread %s: %s", tid, exc)
                     continue
-            except DISK_ERRS as exc:
-                logger.warning("Skipping unreadable thread %s: %s", tid, exc)
-                continue
-            with self._log_scope(pair=(tid, found[0]), require_allowed=True):
-                self.wake(tid, strict=False)
+                with self._log_scope(pair=(tid, found[0]), require_allowed=True):
+                    self.wake(tid, strict=False)
+        finally:
+            self._leave_recovery()
 
     def _is_idle(self) -> bool:
         try:
@@ -250,6 +273,10 @@ class DeliveryEngine:
 
         Raises the error of a log that cannot be read, or only logs it without `strict`.
         """
+        if not self._require_allowed():
+            with self._recovery_lock:
+                if self._recovery_active > 0:
+                    self._explicit_wakes.add(tid)
         while owners := groups(self.ask("wake", tid, strict=strict), 2):
             if not sync:
                 self._submit(owners, notify=True)
@@ -277,9 +304,16 @@ class DeliveryEngine:
         futs: list[Future[Exception | None]] = []
         try:
             for owner in owners:
-                fut = self._executor.submit(
-                    self._drain, owner, notify=notify, require_allowed=allowed
-                )
+                if allowed:
+                    self._enter_recovery()
+                try:
+                    fut = self._executor.submit(
+                        self._drain, owner, notify=notify, require_allowed=allowed
+                    )
+                except BaseException:
+                    if allowed:
+                        self._leave_recovery()
+                    raise
                 if notify:
                     fut.add_done_callback(_log_drain_err)
                 futs.append(fut)
@@ -418,8 +452,12 @@ class DeliveryEngine:
                     self._submit((owner,), notify=True, require_allowed=require_allowed)
                     return error
         finally:
-            if not is_done:
-                self.quit(owner, require_allowed=require_allowed)
+            try:
+                if not is_done:
+                    self.quit(owner, require_allowed=require_allowed)
+            finally:
+                if require_allowed:
+                    self._leave_recovery()
 
     def deliver_prompt(self, tid: str, prompt: str) -> None:
         if error := self._drain(("thread", tid), notify=False, prompt=prompt):
@@ -452,8 +490,8 @@ class DeliveryEngine:
     def _notify_failure(self, tid: str, *, require_allowed: bool = False) -> None:
         try:
             if found := self._core.find_thread_by_id(tid, check_allowed=False):
-                if (
-                    require_allowed or self._require_allowed()
+                if self._needs_allowed(
+                    tid, require_allowed=require_allowed
                 ) and not self._core.is_project_allowed(found[0]):
                     return
                 self._core.notify_by_id(found[0], tid, _FAIL_NOTICE)
