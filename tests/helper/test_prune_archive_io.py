@@ -72,6 +72,31 @@ def test_prune_archives_idle_root_and_removes_empty_session_parent(
     assert r_sib_live.is_dir() and (r_sib_live / "state.json").is_file()
 
 
+def test_prune_archives_max_length_helper_name(tree: Any, clock: Any) -> None:
+    clock.set(5_000_000.0)
+    now = clock.now
+    old_idle = now - _config.IDLE_STATE_PRUNE_S - 10.0
+
+    helper_name = "h" * 255
+    r_long = tree.state_root / "sess_long" / helper_name
+    (r_long / "queue").mkdir(parents=True)
+    (r_long / "queue" / "1.dead").write_text('{"dead":1}', encoding="utf-8")
+    (r_long / "state.json").write_text('{"mark":{"ran_at":10.0}}', encoding="utf-8")
+    (r_long / "worker.log").write_text("worker output\n", encoding="utf-8")
+    os.utime(r_long / "queue" / "1.dead", (old_idle, old_idle))
+    os.utime(r_long / "state.json", (old_idle, old_idle))
+
+    Root(r_long).prune(now)
+
+    day = datetime.fromtimestamp(now, tz=UTC).date().isoformat()
+    arch_long = tree.state_root / "archive" / day / "sess_long" / helper_name
+    assert not r_long.exists()
+    assert not r_long.parent.exists()
+    assert (arch_long / "1.dead").read_text("utf-8") == '{"dead":1}'
+    assert (arch_long / "state.json").read_text("utf-8") == '{"mark":{"ran_at":10.0}}'
+    assert (arch_long / "worker.log").read_text("utf-8") == "worker output\n"
+
+
 def test_prune_under_lock_skips_contended_root_and_prunes_stateless_root_by_mtime(
     tree: Any, clock: Any
 ) -> None:

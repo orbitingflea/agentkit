@@ -529,8 +529,7 @@ class Root:
                 self.state_root / "archive" / day / self.path.parent.name / self.helper
             )
             staging = (
-                self.path.parent
-                / f".{self.helper}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+                self.path.parent / f".prune.{os.getpid()}.{secrets.token_hex(6)}.tmp"
             )
             with suppress(OSError):
                 for entry in found.dead:
