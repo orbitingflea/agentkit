@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -12,7 +13,9 @@ from pathlib import Path
 import pytest
 
 from agentkit import _doctor as doctor
-from agentkit.agent._platform import home_env
+from agentkit import cli as agentkit_cli
+from agentkit.agent import _platform as platform_mod
+from agentkit.agent._platform import find_command, home_env
 from agentkit.cli import main as cli_main
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +49,13 @@ def _run_cli(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
         errors="replace",
         check=False,
     )
+
+
+def _make_exec(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
 
 
 def _has_hooks_runner() -> bool:
@@ -90,6 +100,219 @@ def test_config_and_sync_skipped(tmp_path: Path) -> None:
         missing_sync[0].status == "warn" and "does not exist" in missing_sync[0].summary
     )
 
+    project_missing = doctor.check_sync(
+        tmp_path, node_path="/usr/bin/node", project=tmp_path / "no-such-project"
+    )
+    assert len(project_missing) == 2
+    assert project_missing[1].name == "project"
+    assert project_missing[1].status == "error"
+    assert "does not exist" in project_missing[1].summary
+
+    project_file = tmp_path / "not-a-dir"
+    project_file.write_text("x", encoding="utf-8")
+    project_not_dir = doctor.check_sync(
+        tmp_path, node_path="/usr/bin/node", project=project_file
+    )
+    assert project_not_dir[1].status == "error"
+    assert "not a directory" in project_not_dir[1].summary
+
+
+def test_windows_path_parity_skips_cwd_and_accepts_cmd_wrappers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cwd_dir = tmp_path / "untrusted-cwd"
+    cwd_dir.mkdir()
+    decoy_node = _make_exec(cwd_dir / "node.exe", "#!/bin/sh\necho v99.0.0\n")
+    _make_exec(cwd_dir / "node.cmd", "#!/bin/sh\necho v99.0.0\n")
+
+    good_bin = tmp_path / "good-bin"
+    good_node_cmd = _make_exec(good_bin / "node.cmd", "#!/bin/sh\necho v22.20.0\n")
+    good_git_exe = _make_exec(good_bin / "git.exe", "#!/bin/sh\nexit 0\n")
+
+    monkeypatch.chdir(cwd_dir)
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+
+    assert find_command("node", path="", is_windows=True) is None
+    assert find_command("node", path=".;relative-bin", is_windows=True) is None
+
+    resolved_node = find_command("node", path=f".;{good_bin}", is_windows=True)
+    assert resolved_node == str(good_node_cmd)
+    assert resolved_node != str(decoy_node)
+    assert find_command("node", path=f'"{good_bin}"', is_windows=True) == str(
+        good_node_cmd
+    )
+
+    checks, usable_node = doctor.check_runtimes(is_windows=True, path=f".;{good_bin}")
+    assert usable_node == str(good_node_cmd)
+    by_name = {c.name: c for c in checks}
+    assert by_name["node"].status == "ok"
+    assert str(good_node_cmd) in by_name["node"].summary
+    assert by_name["git"].status == "ok"
+    assert by_name["git"].summary == str(good_git_exe)
+
+    monkeypatch.setattr(platform_mod, "IS_WINDOWS", True)
+    monkeypatch.setenv("PATH", f".;{good_bin}")
+    captured: list[list[str]] = []
+
+    def _fake_call(cmd: list[str], *, env: dict[str, str]) -> int:
+        captured.append(list(cmd))
+        return 0
+
+    monkeypatch.setattr(subprocess, "call", _fake_call)
+    assert agentkit_cli._settings("check", ["global"]) == 0
+    assert captured and captured[0][0] == str(good_node_cmd)
+
+    monkeypatch.setenv("PATH", ".")
+    with pytest.raises(ValueError, match="install Node.js"):
+        agentkit_cli._settings("check", ["global"])
+
+
+def test_check_helpers_and_agents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for var in (
+        "AGENTKIT_HOOKS_RUNNER_BIN",
+        "AGENTKIT_CLAUDE_BIN",
+        "AGENTKIT_CODEX_BIN",
+        "AGENTKIT_AGY_BIN",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    home = tmp_path / "home"
+    home.mkdir()
+    empty_bin = tmp_path / "empty-bin"
+    empty_bin.mkdir()
+    fake_repo = tmp_path / "repo"
+
+    missing_helpers = doctor.check_helpers(
+        home, is_windows=False, path=str(empty_bin), repo_root=fake_repo
+    )
+    assert [c.name for c in missing_helpers] == [
+        "agentkit-hooks-runner",
+        "agentkit-t3-command-check",
+    ]
+    assert all(c.status == "warn" for c in missing_helpers)
+
+    win_helpers = doctor.check_helpers(
+        home, is_windows=True, path=str(empty_bin), repo_root=fake_repo
+    )
+    assert len(win_helpers) == 1 and win_helpers[0].status == "ok"
+
+    installed_runner = _make_exec(
+        home / ".agentkit" / "hooks-runner" / "agentkit-hooks-runner"
+    )
+    checkout_t3 = _make_exec(
+        fake_repo / "hooks-rs" / "target" / "release" / "agentkit-t3-command-check"
+    )
+    found_helpers = {
+        c.name: c
+        for c in doctor.check_helpers(
+            home, is_windows=False, path=str(empty_bin), repo_root=fake_repo
+        )
+    }
+    assert found_helpers["agentkit-hooks-runner"].status == "ok"
+    assert str(installed_runner) in found_helpers["agentkit-hooks-runner"].summary
+    assert found_helpers["agentkit-t3-command-check"].status == "ok"
+    assert str(checkout_t3) in found_helpers["agentkit-t3-command-check"].summary
+
+    monkeypatch.setenv("AGENTKIT_HOOKS_RUNNER_BIN", str(tmp_path / "missing-runner"))
+    broken_override = {
+        c.name: c
+        for c in doctor.check_helpers(
+            home, is_windows=False, path=str(empty_bin), repo_root=fake_repo
+        )
+    }
+    assert broken_override["agentkit-hooks-runner"].status == "error"
+
+    agent_bin = tmp_path / "agent-bin"
+    claude_bin = _make_exec(agent_bin / "claude")
+    codex_override = _make_exec(tmp_path / "custom-codex")
+    monkeypatch.setenv("AGENTKIT_CODEX_BIN", str(codex_override))
+    monkeypatch.setenv("AGENTKIT_AGY_BIN", str(tmp_path / "missing-agy"))
+
+    agent_checks = {
+        c.name: c for c in doctor.check_agents(is_windows=False, path=str(agent_bin))
+    }
+    assert agent_checks["claude"].status == "ok"
+    assert agent_checks["claude"].summary == str(claude_bin)
+    assert agent_checks["codex"].status == "ok"
+    assert "AGENTKIT_CODEX_BIN" in agent_checks["codex"].summary
+    assert agent_checks["agy"].status == "error"
+
+    monkeypatch.delenv("AGENTKIT_CODEX_BIN")
+    monkeypatch.delenv("AGENTKIT_AGY_BIN")
+    win_agent_bin = tmp_path / "win-agents"
+    _make_exec(win_agent_bin / "claude.exe")
+    _make_exec(win_agent_bin / "codex.cmd")
+    win_agents = {
+        c.name: c for c in doctor.check_agents(is_windows=True, path=str(win_agent_bin))
+    }
+    assert win_agents["claude"].status == "ok"
+    assert win_agents["codex"].status == "warn"
+    assert "AGENTKIT_CODEX_BIN" in win_agents["codex"].summary
+    assert win_agents["agy"].status == "warn"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX subscription store checks")
+def test_check_subscriptions_readonly_and_validation(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+
+    assert doctor.check_subscriptions(home, is_windows=True)[0].status == "ok"
+    assert (
+        doctor.check_subscriptions(tmp_path / "absent", is_windows=False)[0].status
+        == "warn"
+    )
+
+    clean = doctor.check_subscriptions(home, is_windows=False)
+    assert clean[0].status == "ok" and clean[0].summary == "no saved scopes"
+    assert list(home.iterdir()) == []
+
+    subs_dir = home / ".agentkit" / "state" / "subscriptions"
+    subs_dir.mkdir(parents=True)
+    rule_file = home / "rule.md"
+    rule_file.write_text("# Rule\n", encoding="utf-8")
+    scope_file = subs_dir / "sid-a.json"
+    scope_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "entries": [str(rule_file)],
+                "last_session_id": "sid-a",
+                "updated_at": "2027-01-01T00:00:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    old_ts = 1_700_000_000
+    os.utime(scope_file, (old_ts, old_ts))
+
+    valid = doctor.check_subscriptions(home, is_windows=False)
+    assert valid[0].status == "ok"
+    assert "1 scope(s), 1 subscribed file(s)" == valid[0].summary
+    st = scope_file.stat()
+    assert stat.S_ISREG(st.st_mode) and int(st.st_mtime) == old_ts
+
+    rule_file.unlink()
+    missing_entry = doctor.check_subscriptions(home, is_windows=False)
+    assert missing_entry[0].status == "warn"
+    assert "1 missing subscribed file(s)" in missing_entry[0].summary
+    assert str(rule_file) in missing_entry[0].detail
+
+    (subs_dir / "broken.json").write_text("{bad json", encoding="utf-8")
+    corrupt = doctor.check_subscriptions(home, is_windows=False)
+    assert corrupt[0].status == "error"
+    assert "1 corrupt scope file(s)" in corrupt[0].summary
+    assert any("broken.json" in line for line in corrupt[0].detail)
+
+    (subs_dir / "broken.json").unlink()
+    link_target = tmp_path / "outside.json"
+    link_target.write_text("{}", encoding="utf-8")
+    (subs_dir / "sym.json").symlink_to(link_target)
+    sym_check = doctor.check_subscriptions(home, is_windows=False)
+    assert sym_check[0].status == "error"
+    assert any("sym.json" in line for line in sym_check[0].detail)
+
 
 def test_cli_lazy_readonly_and_broken_config(tmp_path: Path) -> None:
     probe = """
@@ -121,6 +344,7 @@ print(json.dumps({"help": buf.getvalue(), "loaded": sorted(sys.modules)}))
 
     assert _run_cli(tmp_path, "doctor", "--help").returncode == 0
     assert _run_cli(tmp_path, "doctor", "--home", "").returncode == 2
+    assert _run_cli(tmp_path, "doctor", "--project", "").returncode == 2
 
     empty_home = tmp_path / "readonly"
     empty_home.mkdir()
@@ -147,7 +371,7 @@ print(json.dumps({"help": buf.getvalue(), "loaded": sorted(sys.modules)}))
     or not _has_hooks_runner(),
     reason="requires POSIX, node >= 22.18, and agentkit-hooks-runner",
 )
-def test_e2e_synced_home(tmp_path: Path) -> None:
+def test_e2e_synced_home_and_project(tmp_path: Path) -> None:
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
     (home / ".agents" / "skills" / "demo").mkdir(parents=True)
@@ -155,6 +379,13 @@ def test_e2e_synced_home(tmp_path: Path) -> None:
         "# Demo\n", encoding="utf-8"
     )
     (home / ".agents" / "AGENTS.md").write_text("# Instructions\n", encoding="utf-8")
+
+    project = tmp_path / "project"
+    (project / ".agents" / "skills" / "proj-skill").mkdir(parents=True)
+    (project / ".agents" / "skills" / "proj-skill" / "SKILL.md").write_text(
+        "# Project Skill\n", encoding="utf-8"
+    )
+    (project / "AGENTS.md").write_text("# Project Rules\n", encoding="utf-8")
 
     before = _run_cli(home, "doctor", "--home", str(home), "--json")
     assert before.returncode == 1
@@ -168,12 +399,50 @@ def test_e2e_synced_home(tmp_path: Path) -> None:
     assert synced.returncode == 0, synced.stdout + synced.stderr
 
     after = _run_cli(home, "doctor", "--home", str(home), "--json")
-    after_sync = next(
-        c for c in json.loads(after.stdout)["checks"] if c["section"] == "sync"
-    )
+    after_data = json.loads(after.stdout)
+    after_sync = next(c for c in after_data["checks"] if c["section"] == "sync")
     assert after_sync["status"] == "ok"
+    sections = {c["section"] for c in after_data["checks"]}
+    assert {
+        "config",
+        "runtimes",
+        "helpers",
+        "agents",
+        "subscriptions",
+        "sync",
+    } <= sections
 
-    text = _run_cli(home, "doctor", "--home", str(home))
-    assert text.returncode == after.returncode
-    assert "[sync]" in text.stdout and "Summary:" in text.stdout
+    proj_before = _run_cli(
+        home, "doctor", "--home", str(home), "--project", str(project), "--json"
+    )
+    assert proj_before.returncode == 1
+    proj_before_data = json.loads(proj_before.stdout)
+    assert proj_before_data["project"] == str(project.resolve())
+    proj_before_checks = {
+        c["name"]: c for c in proj_before_data["checks"] if c["section"] == "sync"
+    }
+    assert proj_before_checks["global"]["status"] == "ok"
+    assert proj_before_checks["project"]["status"] == "error"
+    assert proj_before_checks["project"]["summary"] == "out of sync"
+
+    synced_proj = _run_cli(home, "sync", "project", str(project), "--home", str(home))
+    assert synced_proj.returncode == 0, synced_proj.stdout + synced_proj.stderr
+
+    proj_after = _run_cli(
+        home, "doctor", "--home", str(home), "--project", str(project), "--json"
+    )
+    proj_after_checks = {
+        c["name"]: c
+        for c in json.loads(proj_after.stdout)["checks"]
+        if c["section"] == "sync"
+    }
+    assert proj_after_checks["global"]["status"] == "ok"
+    assert proj_after_checks["project"]["status"] == "ok"
+
+    text = _run_cli(home, "doctor", "--home", str(home), "--project", str(project))
+    assert text.returncode == proj_after.returncode
+    assert "project:" in text.stdout
+    assert "[helpers]" in text.stdout and "[agents]" in text.stdout
+    assert "[subscriptions]" in text.stdout and "[sync]" in text.stdout
+    assert "Summary:" in text.stdout
     assert cli_main(["doctor", "--home", str(home)]) == after.returncode

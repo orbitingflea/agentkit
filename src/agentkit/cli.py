@@ -12,21 +12,22 @@ SETTINGS = {
     "hooks": "Manage hooks and session inboxes.",
 }
 UTILITIES = {
-    "doctor": "Diagnose config, runtimes, and global sync.",
+    "doctor": "Diagnose config, runtimes, sync, helpers, and agents.",
 }
 
 
 def _settings(command: str, args: list[str]) -> int:
     import os
-    import shutil
     import subprocess
+
+    from agentkit.agent._platform import find_command
 
     root = Path(__file__).resolve().parent
     env = os.environ.copy()
-    runner = shutil.which("agentkit-hooks-runner")
+    runner = find_command("agentkit-hooks-runner")
     if runner:
         env.setdefault("AGENTKIT_HOOKS_RUNNER_BIN", runner)
-    node = shutil.which("node")
+    node = find_command("node")
     if not node:
         raise ValueError("install Node.js 24 to manage agent settings")
     if command == "hooks":

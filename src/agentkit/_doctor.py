@@ -1,4 +1,4 @@
-"""Read-only diagnostics for agentkit config, runtimes, and global sync."""
+"""Read-only diagnostics for agentkit config, runtimes, helpers, agents, subscriptions, and sync."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import argparse
 import json
 import os
 import re
-import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentkit import __version__
-from agentkit.agent._platform import IS_WINDOWS
+from agentkit.agent._errors import SubscriptionError
+from agentkit.agent._platform import IS_WINDOWS, find_command
+from agentkit.agent._sub_state import parse_state
 from agentkit.modules import MODULES, WINDOWS_MODULES, enabled
 
 Status = Literal["ok", "warn", "error"]
@@ -24,6 +26,11 @@ _MIN_NODE = (22, 18, 0)
 _NODE_VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 _MAX_DETAIL_LINES = 20
 _SUBPROC_TIMEOUT_S = 15.0
+_AGENT_CLIS: tuple[str, ...] = ("claude", "codex", "agy")
+_RUST_HELPERS: tuple[tuple[str, str | None, bool], ...] = (
+    ("agentkit-hooks-runner", "AGENTKIT_HOOKS_RUNNER_BIN", True),
+    ("agentkit-t3-command-check", None, False),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +66,7 @@ class DoctorReport:
     platform: str
     home: str
     checks: tuple[DoctorCheck, ...]
+    project: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -77,7 +85,7 @@ class DoctorReport:
         return sum(1 for check in self.checks if check.status == "ok")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "version": self.version,
             "platform": self.platform,
             "home": self.home,
@@ -89,6 +97,9 @@ class DoctorReport:
             },
             "checks": [check.to_dict() for check in self.checks],
         }
+        if self.project is not None:
+            payload["project"] = self.project
+        return payload
 
 
 def _bounded(lines: list[str]) -> tuple[str, ...]:
@@ -96,6 +107,16 @@ def _bounded(lines: list[str]) -> tuple[str, ...]:
         return tuple(lines)
     extra = len(lines) - _MAX_DETAIL_LINES
     return (*lines[:_MAX_DETAIL_LINES], f"... and {extra} more")
+
+
+def _is_executable_file(path: Path, *, is_windows: bool) -> bool:
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    return is_windows or os.access(path, os.X_OK)
 
 
 def _module_summary(active: frozenset[str], *, is_windows: bool) -> DoctorCheck:
@@ -127,12 +148,14 @@ def check_config(home: Path, *, is_windows: bool) -> list[DoctorCheck]:
     return [_module_summary(active, is_windows=is_windows)]
 
 
-def check_runtimes() -> tuple[list[DoctorCheck], str | None]:
+def check_runtimes(
+    *, is_windows: bool = IS_WINDOWS, path: str | None = None
+) -> tuple[list[DoctorCheck], str | None]:
     """Check Python, Node.js (>= 22.18), and git availability."""
     py_ver = f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     checks: list[DoctorCheck] = [DoctorCheck("runtimes", "python", "ok", py_ver)]
 
-    node_path = shutil.which("node")
+    node_path = find_command("node", path=path, is_windows=is_windows)
     usable_node: str | None = None
     if not node_path:
         checks.append(
@@ -190,7 +213,7 @@ def check_runtimes() -> tuple[list[DoctorCheck], str | None]:
                     DoctorCheck("runtimes", "node", "ok", f"{raw} ({node_path})")
                 )
 
-    git_path = shutil.which("git")
+    git_path = find_command("git", path=path, is_windows=is_windows)
     checks.append(
         DoctorCheck("runtimes", "git", "ok", git_path)
         if git_path
@@ -199,28 +222,286 @@ def check_runtimes() -> tuple[list[DoctorCheck], str | None]:
     return checks, usable_node
 
 
-def check_sync(home: Path, *, node_path: str | None) -> list[DoctorCheck]:
-    """Delegate global settings and hook verification to sync/cli.ts check global."""
+def check_helpers(
+    home: Path,
+    *,
+    is_windows: bool = IS_WINDOWS,
+    path: str | None = None,
+    repo_root: Path | None = None,
+) -> list[DoctorCheck]:
+    """Check native Rust helper binaries via env overrides, PATH, checkout, and install dir."""
+    if is_windows:
+        return [
+            DoctorCheck("helpers", "hooks-rs", "ok", "skipped (not used on Windows)")
+        ]
+    checkout_release = (
+        (repo_root if repo_root is not None else Path(__file__).resolve().parents[2])
+        / "hooks-rs"
+        / "target"
+        / "release"
+    )
+    checks: list[DoctorCheck] = []
+    for binary, env_var, check_installed in _RUST_HELPERS:
+        if env_var is not None:
+            override = os.environ.get(env_var, "").strip()
+            if override:
+                if _is_executable_file(Path(override), is_windows=is_windows):
+                    checks.append(
+                        DoctorCheck(
+                            "helpers", binary, "ok", f"{override} (via {env_var})"
+                        )
+                    )
+                else:
+                    checks.append(
+                        DoctorCheck(
+                            "helpers",
+                            binary,
+                            "error",
+                            f"{env_var} is not an executable file: {override}",
+                        )
+                    )
+                continue
+        on_path = find_command(binary, path=path, is_windows=is_windows)
+        if on_path:
+            checks.append(DoctorCheck("helpers", binary, "ok", on_path))
+            continue
+        checkout_bin = checkout_release / binary
+        if _is_executable_file(checkout_bin, is_windows=is_windows):
+            checks.append(
+                DoctorCheck("helpers", binary, "ok", f"{checkout_bin} (checkout)")
+            )
+            continue
+        if check_installed:
+            installed_bin = home / ".agentkit" / "hooks-runner" / binary
+            if _is_executable_file(installed_bin, is_windows=is_windows):
+                checks.append(
+                    DoctorCheck("helpers", binary, "ok", f"{installed_bin} (installed)")
+                )
+                continue
+        checks.append(
+            DoctorCheck(
+                "helpers",
+                binary,
+                "warn",
+                "not found on PATH",
+                hint=f"build hooks-rs or install {binary}",
+            )
+        )
+    return checks
+
+
+def check_agents(
+    *, is_windows: bool = IS_WINDOWS, path: str | None = None
+) -> list[DoctorCheck]:
+    """Check installed built-in agent CLIs via env overrides and PATH."""
+    checks: list[DoctorCheck] = []
+    for runner in _AGENT_CLIS:
+        env_var = f"AGENTKIT_{runner.upper()}_BIN"
+        override = os.environ.get(env_var, "").strip()
+        if override:
+            if not _is_executable_file(Path(override), is_windows=is_windows):
+                checks.append(
+                    DoctorCheck(
+                        "agents",
+                        runner,
+                        "error",
+                        f"{env_var} is not an executable file: {override}",
+                    )
+                )
+            elif is_windows and not override.lower().endswith(".exe"):
+                checks.append(
+                    DoctorCheck(
+                        "agents",
+                        runner,
+                        "warn",
+                        f"{override} (via {env_var}; headless Windows runs require .exe)",
+                    )
+                )
+            else:
+                checks.append(
+                    DoctorCheck("agents", runner, "ok", f"{override} (via {env_var})")
+                )
+            continue
+        found = find_command(runner, path=path, is_windows=is_windows)
+        if not found:
+            checks.append(DoctorCheck("agents", runner, "warn", "not found on PATH"))
+        elif is_windows and not found.lower().endswith(".exe"):
+            checks.append(
+                DoctorCheck(
+                    "agents",
+                    runner,
+                    "warn",
+                    f"{found} (wrapper; set {env_var} to {runner}.exe for headless runs)",
+                )
+            )
+        else:
+            checks.append(DoctorCheck("agents", runner, "ok", found))
+    return checks
+
+
+def _read_subscription_file(path: Path) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise SubscriptionError("not a regular file")
+        with open(fd, "rb", closefd=False) as fh:
+            return fh.read()
+    finally:
+        os.close(fd)
+
+
+def check_subscriptions(
+    home: Path, *, is_windows: bool = IS_WINDOWS
+) -> list[DoctorCheck]:
+    """Validate saved session subscription state read-only without touching timestamps."""
+    if is_windows:
+        return [
+            DoctorCheck("subscriptions", "state", "ok", "skipped (not used on Windows)")
+        ]
     if not home.is_dir():
         return [
             DoctorCheck(
-                "sync", "global", "warn", "skipped (home directory does not exist)"
+                "subscriptions",
+                "state",
+                "warn",
+                "skipped (home directory does not exist)",
             )
         ]
-    if node_path is None:
+    agentkit_dir = home / ".agentkit"
+    try:
+        base_stat = os.stat(agentkit_dir)
+    except FileNotFoundError:
+        return [DoctorCheck("subscriptions", "state", "ok", "no saved scopes")]
+    except OSError as exc:
         return [
-            DoctorCheck("sync", "global", "warn", "skipped (requires Node.js 22.18+)")
+            DoctorCheck(
+                "subscriptions",
+                "state",
+                "error",
+                f"cannot inspect {agentkit_dir}: {exc}",
+            )
         ]
+    if not stat.S_ISDIR(base_stat.st_mode):
+        return [
+            DoctorCheck(
+                "subscriptions", "state", "error", f"{agentkit_dir} is not a directory"
+            )
+        ]
+
+    cur = agentkit_dir
+    for part in ("state", "subscriptions"):
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            return [DoctorCheck("subscriptions", "state", "ok", "no saved scopes")]
+        except OSError as exc:
+            return [
+                DoctorCheck(
+                    "subscriptions", "state", "error", f"cannot inspect {cur}: {exc}"
+                )
+            ]
+        if not stat.S_ISDIR(st.st_mode):
+            return [
+                DoctorCheck(
+                    "subscriptions", "state", "error", f"{cur} is not a directory"
+                )
+            ]
+
+    try:
+        with os.scandir(cur) as it:
+            entries = sorted(it, key=lambda item: item.name)
+    except OSError as exc:
+        return [
+            DoctorCheck("subscriptions", "state", "error", f"cannot read {cur}: {exc}")
+        ]
+
+    valid_scopes = 0
+    total_entries = 0
+    errors: list[str] = []
+    missing_entries: list[str] = []
+    seen_missing: set[str] = set()
+    for entry in entries:
+        if entry.name.startswith(".") or not entry.name.endswith(".json"):
+            continue
+        file_path = cur / entry.name
+        try:
+            raw = _read_subscription_file(file_path)
+            state = parse_state(file_path, raw)
+        except (OSError, SubscriptionError) as exc:
+            errors.append(f"{entry.name}: {exc}")
+            continue
+        valid_scopes += 1
+        total_entries += len(state.entries)
+        for subscribed in state.entries:
+            if subscribed not in seen_missing and not os.path.isfile(subscribed):
+                seen_missing.add(subscribed)
+                missing_entries.append(subscribed)
+
+    if errors:
+        return [
+            DoctorCheck(
+                "subscriptions",
+                "state",
+                "error",
+                f"{len(errors)} corrupt scope file(s) ({valid_scopes} valid)",
+                detail=_bounded(errors),
+            )
+        ]
+    if valid_scopes == 0:
+        return [DoctorCheck("subscriptions", "state", "ok", "no saved scopes")]
+    if missing_entries:
+        return [
+            DoctorCheck(
+                "subscriptions",
+                "state",
+                "warn",
+                f"{valid_scopes} scope(s), {len(missing_entries)} missing subscribed file(s)",
+                detail=_bounded(missing_entries),
+            )
+        ]
+    return [
+        DoctorCheck(
+            "subscriptions",
+            "state",
+            "ok",
+            f"{valid_scopes} scope(s), {total_entries} subscribed file(s)",
+        )
+    ]
+
+
+def _run_sync_check(
+    name: str,
+    home: Path,
+    *,
+    node_path: str | None,
+    extra_args: Sequence[str],
+    target_dir: Path | None = None,
+) -> DoctorCheck:
+    if not home.is_dir():
+        return DoctorCheck(
+            "sync", name, "warn", "skipped (home directory does not exist)"
+        )
+    if target_dir is not None and not target_dir.is_dir():
+        msg = (
+            f"project path is not a directory: {target_dir}"
+            if target_dir.exists()
+            else f"project directory does not exist: {target_dir}"
+        )
+        return DoctorCheck("sync", name, "error", msg)
+    if node_path is None:
+        return DoctorCheck("sync", name, "warn", "skipped (requires Node.js 22.18+)")
     root = Path(__file__).resolve().parent
     script = root / "_sync" / "sync" / "cli.ts"
     env = os.environ.copy()
     env["AGENTKIT_ASSETS_DIR"] = str(root / "assets")
-    runner = shutil.which("agentkit-hooks-runner")
+    runner = find_command("agentkit-hooks-runner")
     if runner:
         env.setdefault("AGENTKIT_HOOKS_RUNNER_BIN", runner)
     try:
         proc = subprocess.run(
-            [node_path, str(script), "check", "--home", str(home), "global"],
+            [node_path, str(script), "check", "--home", str(home), *extra_args],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -231,9 +512,7 @@ def check_sync(home: Path, *, node_path: str | None) -> list[DoctorCheck]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return [
-            DoctorCheck("sync", "global", "error", f"could not run sync check: {exc}")
-        ]
+        return DoctorCheck("sync", name, "error", f"could not run sync check: {exc}")
 
     stdout_lines = [
         line.strip()
@@ -241,11 +520,7 @@ def check_sync(home: Path, *, node_path: str | None) -> list[DoctorCheck]:
         if line.strip() and line.strip() != "In sync."
     ]
     if proc.returncode == 0:
-        return [
-            DoctorCheck(
-                "sync", "global", "ok", "in sync", detail=_bounded(stdout_lines)
-            )
-        ]
+        return DoctorCheck("sync", name, "ok", "in sync", detail=_bounded(stdout_lines))
     if stdout_lines:
         ordered = [
             *(
@@ -263,24 +538,68 @@ def check_sync(home: Path, *, node_path: str | None) -> list[DoctorCheck]:
     else:
         ordered = [line.strip() for line in proc.stderr.splitlines() if line.strip()]
         summary = f"check exited {proc.returncode}"
-    return [DoctorCheck("sync", "global", "error", summary, detail=_bounded(ordered))]
+    return DoctorCheck("sync", name, "error", summary, detail=_bounded(ordered))
 
 
-def run_doctor(*, home: Path | None = None) -> DoctorReport:
-    """Run all read-only host diagnostic checks for home."""
+def check_sync(
+    home: Path,
+    *,
+    node_path: str | None,
+    project: Path | None = None,
+) -> list[DoctorCheck]:
+    """Delegate global and optional project verification to sync/cli.ts check."""
+    checks = [
+        _run_sync_check("global", home, node_path=node_path, extra_args=("global",))
+    ]
+    if project is not None:
+        resolved_project = Path(os.path.expanduser(os.fspath(project))).resolve()
+        checks.append(
+            _run_sync_check(
+                "project",
+                home,
+                node_path=node_path,
+                extra_args=("project", str(resolved_project)),
+                target_dir=resolved_project,
+            )
+        )
+    return checks
+
+
+def run_doctor(
+    *, home: Path | None = None, project: Path | None = None
+) -> DoctorReport:
+    """Run all read-only host diagnostic checks for home and optional project."""
     resolved_home = (
         Path(os.path.expanduser(os.fspath(home))).resolve()
         if home is not None
         else Path.home().resolve()
     )
+    resolved_project = (
+        Path(os.path.expanduser(os.fspath(project))).resolve()
+        if project is not None
+        else None
+    )
     config_checks = check_config(resolved_home, is_windows=IS_WINDOWS)
     runtime_checks, node_path = check_runtimes()
-    sync_checks = check_sync(resolved_home, node_path=node_path)
+    helper_checks = check_helpers(resolved_home, is_windows=IS_WINDOWS)
+    agent_checks = check_agents(is_windows=IS_WINDOWS)
+    subscription_checks = check_subscriptions(resolved_home, is_windows=IS_WINDOWS)
+    sync_checks = check_sync(
+        resolved_home, node_path=node_path, project=resolved_project
+    )
     return DoctorReport(
         version=__version__,
         platform=sys.platform,
         home=str(resolved_home),
-        checks=(*config_checks, *runtime_checks, *sync_checks),
+        project=str(resolved_project) if resolved_project is not None else None,
+        checks=(
+            *config_checks,
+            *runtime_checks,
+            *helper_checks,
+            *agent_checks,
+            *subscription_checks,
+            *sync_checks,
+        ),
     )
 
 
@@ -290,12 +609,20 @@ def format_report(report: DoctorReport) -> str:
         f"agentkit doctor {report.version} ({report.platform})",
         f"home: {report.home}",
     ]
+    if report.project is not None:
+        lines.append(f"project: {report.project}")
+    section_widths: dict[str, int] = {}
+    for check in report.checks:
+        section_widths[check.section] = max(
+            section_widths.get(check.section, 16), len(check.name)
+        )
     current_section: str | None = None
     for check in report.checks:
         if check.section != current_section:
             lines.extend(["", f"[{check.section}]"])
             current_section = check.section
-        lines.append(f"  {check.status:<5} {check.name:<16} {check.summary}")
+        width = section_widths[check.section]
+        lines.append(f"  {check.status:<5} {check.name:<{width}} {check.summary}")
         for item in check.detail:
             lines.append(f"        {item}")
         if check.hint is not None:
@@ -319,16 +646,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the `agentkit doctor` CLI and return exit code 0 if clean, 1 on errors."""
     parser = argparse.ArgumentParser(
         prog="agentkit doctor",
-        description="Read-only diagnostics for agentkit config, runtimes, and global sync.",
+        description="Read-only diagnostics for agentkit config, runtimes, helpers, agents, subscriptions, and sync.",
     )
     parser.add_argument(
         "--home", type=_nonempty_path, default=None, help="Override home directory."
     )
     parser.add_argument(
+        "--project",
+        type=_nonempty_path,
+        default=None,
+        help="Also check project-level sync for this folder.",
+    )
+    parser.add_argument(
         "--json", action="store_true", help="Print machine-readable JSON output."
     )
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
-    report = run_doctor(home=args.home)
+    report = run_doctor(home=args.home, project=args.project)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
