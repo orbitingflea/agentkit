@@ -141,6 +141,8 @@ def test_ingest_clip_skips_attachment_when_wav_empty(
         "truncated_ftyp",
         "empty_moov",
         "non_audio_track",
+        "non_aac_esds",
+        "chunk_past_mdat",
     ],
 )
 def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
@@ -167,6 +169,19 @@ def test_ingest_clip_falls_back_to_wav_when_ffmpeg_fails(
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
         if mode == "non_audio_track":
             Path(cmd[-1]).write_bytes(FAKE_M4A.replace(b"soun", b"vide", 1))
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if mode == "non_aac_esds":
+            Path(cmd[-1]).write_bytes(
+                FAKE_M4A.replace(
+                    b"\x04\x80\x80\x80\x17\x40", b"\x04\x80\x80\x80\x17\x6b", 1
+                )
+            )
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if mode == "chunk_past_mdat":
+            stco_at = FAKE_M4A.index(b"stco")
+            bad = bytearray(FAKE_M4A)
+            bad[stco_at + 12 : stco_at + 16] = (len(FAKE_M4A) - 1).to_bytes(4, "big")
+            Path(cmd[-1]).write_bytes(bytes(bad))
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
         Path(cmd[-1]).write_bytes(b"not-an-m4a")
         return subprocess.CompletedProcess(cmd, 0, b"", b"")

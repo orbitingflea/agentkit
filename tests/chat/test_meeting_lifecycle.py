@@ -501,7 +501,8 @@ def test_receiver_close_waits_for_active_control_rpc_even_if_unlink_fails(
 ) -> None:
     from agentkit.chat._rpc import UnixRpcServer, send_command
 
-    entered, release, closed = (
+    entered, release, unlink_called, closed = (
+        threading.Event(),
         threading.Event(),
         threading.Event(),
         threading.Event(),
@@ -520,6 +521,7 @@ def test_receiver_close_waits_for_active_control_rpc_even_if_unlink_fails(
 
     def failing_unlink(self: UnixRpcServer) -> None:
         real_unlink(self)
+        unlink_called.set()
         raise OSError("unlink permission denied")
 
     monkeypatch.setattr(UnixRpcServer, "_unlink_own_socket", failing_unlink)
@@ -542,7 +544,8 @@ def test_receiver_close_waits_for_active_control_rpc_even_if_unlink_fails(
 
         closer = threading.Thread(target=run_close, daemon=True)
         closer.start()
-        assert not closed.wait(0.4)
+        assert unlink_called.wait(2)
+        assert not closed.wait(0.25)
         release.set()
         assert closed.wait(2)
         closer.join(2)
