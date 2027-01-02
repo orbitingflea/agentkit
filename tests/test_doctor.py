@@ -60,28 +60,28 @@ def _has_hooks_runner() -> bool:
 
 def test_config_and_sync_skipped(tmp_path: Path) -> None:
     missing = doctor.check_config(tmp_path / "absent-home", is_windows=False)
-    assert missing[0].status == "error"
+    assert len(missing) == 1 and missing[0].status == "error"
 
     defaults = doctor.check_config(tmp_path, is_windows=False)
-    assert defaults[0].status == "ok" and "absent" in defaults[0].summary
-    assert "all " in defaults[1].summary
+    assert len(defaults) == 1 and defaults[0].status == "ok"
+    assert "all " in defaults[0].summary
 
     cfg = tmp_path / ".agentkit" / "config.json"
     cfg.parent.mkdir(parents=True)
     cfg.write_text("{broken", encoding="utf-8")
-    assert doctor.check_config(tmp_path, is_windows=False)[0].status == "error"
+    broken = doctor.check_config(tmp_path, is_windows=False)
+    assert len(broken) == 1 and broken[0].status == "error"
 
     cfg.write_text(json.dumps({"modules": {"bogus": True}}), encoding="utf-8")
-    assert doctor.check_config(tmp_path, is_windows=False)[0].status == "error"
+    invalid = doctor.check_config(tmp_path, is_windows=False)
+    assert len(invalid) == 1 and invalid[0].status == "error"
 
     cfg.write_text(json.dumps({"modules": {"issue": False}}), encoding="utf-8")
     win = doctor.check_config(tmp_path, is_windows=True)
-    assert win[0].status == "ok"
-    assert "1/2 Windows-supported enabled (review)" in win[1].summary
+    assert len(win) == 1 and win[0].status == "ok"
+    assert "1/2 Windows-supported enabled (review)" in win[0].summary
 
-    skipped = doctor.check_sync(
-        tmp_path, default_home=tmp_path, node_path=None, is_windows=False
-    )
+    skipped = doctor.check_sync(tmp_path, default_home=tmp_path, node_path=None)
     assert skipped[0].status == "warn" and "Node.js" in skipped[0].summary
 
 
@@ -130,16 +130,16 @@ print(json.dumps({"help": buf.getvalue(), "loaded": sorted(sys.modules)}))
     parsed = json.loads(broken_proc.stdout)
     assert parsed["ok"] is False
     assert any(
-        c["section"] == "config"
-        and c["name"] == "config.json"
-        and c["status"] == "error"
+        c["section"] == "config" and c["name"] == "modules" and c["status"] == "error"
         for c in parsed["checks"]
     )
 
 
 @pytest.mark.skipif(
-    sys.platform == "win32" or shutil.which("node") is None or not _has_hooks_runner(),
-    reason="requires POSIX, node, and agentkit-hooks-runner",
+    sys.platform == "win32"
+    or doctor.check_runtimes()[1] is None
+    or not _has_hooks_runner(),
+    reason="requires POSIX, node >= 22.18, and agentkit-hooks-runner",
 )
 def test_e2e_synced_home(tmp_path: Path) -> None:
     home = tmp_path / "home"

@@ -12,7 +12,7 @@ SETTINGS = {
     "hooks": "Manage hooks and session inboxes.",
 }
 UTILITIES = {
-    "doctor": "Diagnose installation, config, hooks, and subscriptions.",
+    "doctor": "Diagnose config, runtimes, and global sync.",
 }
 
 

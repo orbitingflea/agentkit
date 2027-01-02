@@ -6,7 +6,6 @@ import argparse
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -16,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentkit import __version__
-from agentkit.agent._platform import IS_WINDOWS
+from agentkit.agent._platform import IS_WINDOWS, find_program
 from agentkit.modules import MODULES, WINDOWS_MODULES, enabled
 
 Status = Literal["ok", "warn", "error"]
@@ -99,12 +98,10 @@ def _bounded(lines: list[str]) -> tuple[str, ...]:
     return (*lines[:_MAX_DETAIL_LINES], f"... and {extra} more")
 
 
-def _sync_hint(home: Path, default_home: Path, *, is_windows: bool) -> str:
+def _sync_hint(home: Path, default_home: Path) -> str:
     if home == default_home:
         return "run: agentkit sync global"
-    raw = str(home)
-    quoted = (f'"{raw}"' if " " in raw else raw) if is_windows else shlex.quote(raw)
-    return f"run: agentkit sync --home {quoted} global"
+    return "run: agentkit sync --home <dir> global"
 
 
 def _module_summary(active: frozenset[str], *, is_windows: bool) -> DoctorCheck:
@@ -122,28 +119,18 @@ def _module_summary(active: frozenset[str], *, is_windows: bool) -> DoctorCheck:
 
 
 def check_config(home: Path, *, is_windows: bool) -> list[DoctorCheck]:
-    """Validate host config.json via agentkit.modules.enabled and summarize modules."""
-    all_modules = frozenset(MODULES)
+    """Validate module switches in config.json via agentkit.modules.enabled."""
     if not home.is_dir():
         return [
             DoctorCheck(
                 "config", "home", "error", f"home directory does not exist: {home}"
-            ),
-            _module_summary(all_modules, is_windows=is_windows),
+            )
         ]
-    config_file = home / ".agentkit" / "config.json"
     try:
         active = enabled(home)
     except (ValueError, TypeError) as exc:
-        return [
-            DoctorCheck("config", "config.json", "error", str(exc)),
-            _module_summary(all_modules, is_windows=is_windows),
-        ]
-    summary = "valid" if config_file.exists() else "absent (using defaults)"
-    return [
-        DoctorCheck("config", "config.json", "ok", summary),
-        _module_summary(active, is_windows=is_windows),
-    ]
+        return [DoctorCheck("config", "modules", "error", str(exc))]
+    return [_module_summary(active, is_windows=is_windows)]
 
 
 def check_runtimes() -> tuple[list[DoctorCheck], str | None]:
@@ -151,7 +138,7 @@ def check_runtimes() -> tuple[list[DoctorCheck], str | None]:
     py_ver = f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     checks: list[DoctorCheck] = [DoctorCheck("runtimes", "python", "ok", py_ver)]
 
-    node_path = shutil.which("node")
+    node_path = find_program("node")
     usable_node: str | None = None
     if not node_path:
         checks.append(
@@ -209,7 +196,7 @@ def check_runtimes() -> tuple[list[DoctorCheck], str | None]:
                     DoctorCheck("runtimes", "node", "ok", f"{raw} ({node_path})")
                 )
 
-    git_path = shutil.which("git")
+    git_path = find_program("git")
     checks.append(
         DoctorCheck("runtimes", "git", "ok", git_path)
         if git_path
@@ -223,7 +210,6 @@ def check_sync(
     *,
     default_home: Path,
     node_path: str | None,
-    is_windows: bool,
 ) -> list[DoctorCheck]:
     """Delegate global settings and hook verification to sync/cli.ts check global."""
     if node_path is None:
@@ -234,10 +220,9 @@ def check_sync(
     script = root / "_sync" / "sync" / "cli.ts"
     env = os.environ.copy()
     env["AGENTKIT_ASSETS_DIR"] = str(root / "assets")
-    if not env.get("AGENTKIT_HOOKS_RUNNER_BIN", "").strip():
-        runner = shutil.which("agentkit-hooks-runner")
-        if runner:
-            env["AGENTKIT_HOOKS_RUNNER_BIN"] = runner
+    runner = shutil.which("agentkit-hooks-runner")
+    if runner:
+        env.setdefault("AGENTKIT_HOOKS_RUNNER_BIN", runner)
     try:
         proc = subprocess.run(
             [node_path, str(script), "check", "--home", str(home), "global"],
@@ -263,17 +248,15 @@ def check_sync(
     if proc.returncode == 0:
         return [DoctorCheck("sync", "global", "ok", "in sync", detail=_bounded(lines))]
     if not lines and proc.stderr.strip():
-        lines.append(proc.stderr.strip())
+        lines.extend(line.strip() for line in proc.stderr.splitlines() if line.strip())
     return [
         DoctorCheck(
             "sync",
             "global",
             "error",
-            f"{len(lines)} issue(s) reported by check global"
-            if lines
-            else f"check exited {proc.returncode}",
+            "out of sync" if lines else f"check exited {proc.returncode}",
             detail=_bounded(lines),
-            hint=_sync_hint(home, default_home, is_windows=is_windows),
+            hint=_sync_hint(home, default_home),
         )
     ]
 
@@ -292,7 +275,6 @@ def run_doctor(*, home: Path | None = None) -> DoctorReport:
         resolved_home,
         default_home=default_home,
         node_path=node_path,
-        is_windows=IS_WINDOWS,
     )
     return DoctorReport(
         version=__version__,
