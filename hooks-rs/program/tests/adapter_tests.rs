@@ -135,8 +135,52 @@ fn codex_audio_eviction_fires_no_postcompact() {
         eviction_before_reply,
         after.clone()
     ]));
-    assert!(restores(&[eviction, new_window, after.clone()]));
-    assert!(restores(&[after]));
+    assert!(restores(&[eviction.clone(), new_window, after.clone()]));
+    assert!(restores(&[after.clone()]));
+
+    let restores_raw = |raw: &str| {
+        let error_log = home.join(".agentkit").join("state").join("errors.jsonl");
+        let _ = fs::remove_file(&error_log);
+        fs::write(&transcript, raw).unwrap();
+        let mut start = recorded_payloads()["codex"]["sessionStartAfterCompaction"].clone();
+        start["transcript_path"] = json!(transcript);
+        start["cwd"] = json!(root);
+        let out = run_hooks(
+            Agent::Codex,
+            "SessionStart",
+            &start.to_string(),
+            home.to_str(),
+        );
+        assert!(out.is_empty() || out.contains("restored"), "{out}");
+        let logged = fs::read_to_string(&error_log).unwrap_or_default();
+        assert!(logged.is_empty(), "unexpected hook errors: {logged}");
+        !out.is_empty()
+    };
+
+    assert!(restores_raw(&format!(
+        "{eviction}\n{after}\n{{\"timestamp\":\"2026-12-29T22:45:00Z\",\"type\":\"compacted\",\"payload\":{{\"message\":\"\""
+    )));
+    assert!(restores_raw(&format!(
+        "{eviction}\n{after}\n{{\"timestamp\":\"2026-12-29T22:45:00Z\",\"type\":\"comp"
+    )));
+    assert!(restores_raw(&format!(
+        "{eviction}\n{after}\n{{\"timestamp\":\"2026-12-29T22:45:00Z\""
+    )));
+    assert!(!restores_raw(&format!(
+        "{eviction}\n{after}\n{{\"payload\":{{\"type\":\"compacted\"}},\"type\":\"response_item\",\"extra\":"
+    )));
+    assert!(!restores_raw(&format!(
+        "{eviction}\r\n\r\n{after}\n\n"
+    )));
+    let surrogate_eviction = r#"{"timestamp":"2026-12-29T22:44:26.745Z","type":"compacted","payload":{"message":"bad \uD800 surrogate","replacement_history":[{"type":"message","role":"assistant","content":[]}],"compaction_response_id":null}}"#;
+    let surrogate_after = r#"{"timestamp":"2026-12-29T22:44:27.000Z","type":"response_item","payload":{"text":"lone \uDC00 surrogate"}}"#;
+    assert!(!restores_raw(&format!(
+        "{surrogate_eviction}\n{surrogate_after}\n"
+    )));
+    assert!(!restores_raw(&format!(
+        "{eviction}\n{clip}\n{after}\n"
+    )));
+
     let _ = fs::remove_dir_all(&root);
 }
 
