@@ -146,7 +146,7 @@ def test_handle_orders_the_cards_of_all_pools_by_grade(
         ({}, 12, False),
         ({"max_channels": 16}, 16, False),
         ({"max_channels": 4}, 4, False),
-        ({"max_channels": 0}, 0, False),
+        ({"max_channels": 0}, 12, True),
         ({"max_channels": 17}, 12, True),
         ({"max_channels": "4"}, 12, True),
     ],
@@ -183,6 +183,6 @@ def test_handle_opens_the_best_ranked_channels_up_to_max_channels(
     ranked = slugs[::-1][:16]
     reply = json.dumps({"channels": ranked, "picks": [buffered]})
     more = handle(ctx, (BatchResult("root", _ok_record(reply)),))
-    expected = [f"channel:{slug}" for slug in ranked[:opened]] or ["check"]
+    expected = [f"channel:{slug}" for slug in ranked[:opened]]
     assert [r.key for r in more.requests] == expected
     assert ("max_channels must be an integer" in caplog.text) == warns

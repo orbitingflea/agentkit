@@ -108,15 +108,16 @@ def _options_from_ctx(ctx: Any) -> Mapping[str, Any]:
     return options if isinstance(options, Mapping) else {}
 
 
-def _int_option(ctx: Any, name: str, default: int, maximum: int) -> int:
-    """Return the option `name`, or `default` if it is not an integer in `0..maximum`."""
+def _int_option(ctx: Any, name: str, default: int, allowed: range) -> int:
+    """Return the option `name`, or `default` if it is not an integer in `allowed`."""
     value = _options_from_ctx(ctx).get(name, default)
-    if is_int(value) and 0 <= value <= maximum:
+    if is_int(value) and value in allowed:
         return value
     logging.getLogger(__name__).warning(
-        "%s must be an integer from 0 to %d, not %r; using %d",
+        "%s must be an integer from %d to %d, not %r; using %d",
         name,
-        maximum,
+        allowed[0],
+        allowed[-1],
         value,
         default,
     )
@@ -422,7 +423,12 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
                 host_paths,
                 max_in,
                 prompt_budget,
-                _int_option(ctx, "max_channels", MAX_MATCHED_CHANNELS, RANKED_CHANNELS),
+                _int_option(
+                    ctx,
+                    "max_channels",
+                    MAX_MATCHED_CHANNELS,
+                    range(1, RANKED_CHANNELS + 1),
+                ),
             )
             if not specs:
                 specs = _check_specs(run, ctx, host_paths, session_id)
@@ -450,7 +456,7 @@ def handle(ctx: Any, results: Sequence[Any]) -> Any:
             host_paths=host_paths,
             session_id=session_id,
             batch_token=batch_token,
-            min_grade=_int_option(ctx, "min_grade", MIN_DELIVERY_GRADE, 10),
+            min_grade=_int_option(ctx, "min_grade", MIN_DELIVERY_GRADE, range(11)),
             common_log=common_log,
             host_config=_host_config_from_ctx(ctx),
             target=target_from_ctx(events, cursor),

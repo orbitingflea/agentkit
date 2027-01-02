@@ -170,8 +170,6 @@ Run `agentkit sync global` with memory enabled to install the [memory hooks](../
 Add this plugin to `~/.config/agentkit-helper/config.toml`:
 
 ```toml
-max_concurrency = 12
-
 [helper.memory]
 workspace = "empty"
 stateless = true
@@ -200,8 +198,8 @@ The helper must have `stateless = true` and no other plugin; otherwise the plugi
 - `scheduled_turns = false` [skips retrieval](helper.md#work-and-recovery) in turns that a T3 Code scheduled task started. A person's message in the same thread gets memory as usual.
 - `request_launches.check` sets the model of the check. Without it, the check uses the model of `launch`.
 - `rules_files` lists the instruction files that the agent already follows, so that the check rejects items that repeat them. A relative path starts at the root of the repository of the session and must stay in it.
-- One selection runs up to `request_parallelism` model calls at once, and all helpers share the [`max_concurrency` slots](helper.md#work-and-recovery). With 12 channels, two calls at once take about 67 s at the median and four about 47 s. On a small machine, use `max_concurrency = 8` and `request_parallelism = 4`.
-- `max_channels` (0 to 16, default 12) is the number of matched channels that round 2 scans. A lower value costs less and misses more useful items.
+- One selection runs up to `request_parallelism` model calls at once, and all helpers share the [`max_concurrency` slots](helper.md#work-and-recovery), 4 by default. For the example, set `max_concurrency = 12` at the top of the file, before the first table. With 12 channels, two calls at once take about 67 s at the median and four about 47 s. On a small machine, use `max_concurrency = 8` and `request_parallelism = 4`.
+- `max_channels` (1 to 16, default 12) is the number of matched channels that round 2 scans. A lower value costs less and misses more useful items.
 - `min_grade` (0 to 10, default 3) is the lowest grade that is delivered. With 12 channels in the experiment, grade 3 delivered 7.2 items per run, 48% of them useful, and found 57% of the useful items. Grade 4 delivered 4.0 items, 63% of them useful, and found 42%.
 - An invalid `max_channels` or `min_grade` logs a warning, and the default applies.
 

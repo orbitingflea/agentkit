@@ -213,7 +213,6 @@ def test_channel_nominations_merge_known_names_by_their_best_rank() -> None:
         "c3",
         "c4",
     )
-    assert merge_channel_nominations([first], known, limit=0) == ()
 
 
 def test_i13_reply_validation_rejects_items_not_presented_on_page(
