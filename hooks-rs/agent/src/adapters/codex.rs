@@ -4,13 +4,15 @@
 //! (<https://github.com/openai/codex/issues/71658>).
 
 use crate::transcript::open_transcript;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::Deserialize;
+use std::fmt;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 
 const CHUNK_BYTES: usize = 64 * 1024;
-const COMPACTED_TYPE: &[u8] = b"compacted";
+const COMPACTED_TYPE: &str = "compacted";
 
 #[derive(Deserialize)]
 struct RolloutRecord {
@@ -63,149 +65,79 @@ impl HistoryCheckpoint {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TypeScan {
-    Compacted,
-    Other,
-    MaybeCompacted,
+#[derive(Default)]
+struct PartialTypeState {
+    kind: Option<String>,
+    duplicate_type: bool,
+    awaiting_type_value: bool,
 }
 
-enum PlainString<'a> {
-    Closed(&'a [u8]),
-    Truncated(&'a [u8]),
-    Escaped,
-}
+struct PartialTypeProbe<'a>(&'a mut PartialTypeState);
 
-fn skip_ws(bytes: &[u8], i: &mut usize) {
-    while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n') {
-        *i += 1;
+impl<'de> DeserializeSeed<'de> for PartialTypeProbe<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
     }
 }
 
-fn scan_plain_string<'a>(bytes: &'a [u8], i: &mut usize) -> PlainString<'a> {
-    *i += 1;
-    let start = *i;
-    while *i < bytes.len() {
-        match bytes[*i] {
-            b'\\' => return PlainString::Escaped,
-            b'"' => {
-                let slice = &bytes[start..*i];
-                *i += 1;
-                return PlainString::Closed(slice);
-            }
-            _ => *i += 1,
-        }
-    }
-    PlainString::Truncated(&bytes[start..])
-}
+impl<'de> Visitor<'de> for PartialTypeProbe<'_> {
+    type Value = ();
 
-fn skip_json_string(bytes: &[u8], i: &mut usize) -> bool {
-    *i += 1;
-    while *i < bytes.len() {
-        match bytes[*i] {
-            b'\\' => {
-                *i += 2;
-                if *i > bytes.len() {
-                    return false;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            if key == "type" {
+                if self.0.kind.is_some() {
+                    self.0.duplicate_type = true;
                 }
+                self.0.awaiting_type_value = true;
+                let value = map.next_value::<String>()?;
+                self.0.awaiting_type_value = false;
+                self.0.kind = Some(value);
+            } else {
+                map.next_value::<IgnoredAny>()?;
             }
-            b'"' => {
-                *i += 1;
-                return true;
-            }
-            _ => *i += 1,
         }
+        Ok(())
     }
-    false
 }
 
-fn skip_json_value(bytes: &[u8], i: &mut usize) -> bool {
-    let Some(&first) = bytes.get(*i) else {
+fn truncated_type_value_is_other(bytes: &[u8]) -> bool {
+    let Some(quote) = bytes.iter().rposition(|&b| b == b'"') else {
         return false;
     };
-    match first {
-        b'"' => skip_json_string(bytes, i),
-        b'{' | b'[' => {
-            let mut depth = 0usize;
-            while *i < bytes.len() {
-                match bytes[*i] {
-                    b'"' => {
-                        if !skip_json_string(bytes, i) {
-                            return false;
-                        }
-                    }
-                    b'{' | b'[' => {
-                        depth += 1;
-                        *i += 1;
-                    }
-                    b'}' | b']' => {
-                        depth -= 1;
-                        *i += 1;
-                        if depth == 0 {
-                            return true;
-                        }
-                    }
-                    _ => *i += 1,
-                }
-            }
-            false
-        }
-        b'-' | b'0'..=b'9' | b't' | b'f' | b'n' => {
-            while *i < bytes.len()
-                && !matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}')
-            {
-                *i += 1;
-            }
-            *i < bytes.len()
-        }
-        _ => false,
+    let before = bytes[..quote].trim_ascii_end();
+    if !before.ends_with(b":") {
+        return false;
     }
+    let prefix = &bytes[quote + 1..];
+    !prefix.contains(&b'\\') && !COMPACTED_TYPE.as_bytes().starts_with(prefix)
 }
 
-fn scan_top_level_type(bytes: &[u8]) -> TypeScan {
-    let mut i = 0;
-    skip_ws(bytes, &mut i);
-    if bytes.get(i) != Some(&b'{') {
-        return TypeScan::MaybeCompacted;
+/// Whether an unterminated trailing line is already known not to be a `compacted` record.
+fn partial_tail_is_other_type(bytes: &[u8]) -> bool {
+    let mut state = PartialTypeState::default();
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let outcome = PartialTypeProbe(&mut state)
+        .deserialize(&mut de)
+        .and_then(|()| de.end());
+    let eof = match outcome {
+        Ok(()) => false,
+        Err(err) if err.is_eof() => true,
+        Err(_) => return false,
+    };
+    if state.duplicate_type {
+        return false;
     }
-    i += 1;
-    loop {
-        skip_ws(bytes, &mut i);
-        if bytes.get(i) != Some(&b'"') {
-            return TypeScan::MaybeCompacted;
-        }
-        let PlainString::Closed(key) = scan_plain_string(bytes, &mut i) else {
-            return TypeScan::MaybeCompacted;
-        };
-        skip_ws(bytes, &mut i);
-        if bytes.get(i) != Some(&b':') {
-            return TypeScan::MaybeCompacted;
-        }
-        i += 1;
-        skip_ws(bytes, &mut i);
-        if key == b"type" {
-            if bytes.get(i) != Some(&b'"') {
-                return TypeScan::MaybeCompacted;
-            }
-            return match scan_plain_string(bytes, &mut i) {
-                PlainString::Closed(val) if val == COMPACTED_TYPE => TypeScan::Compacted,
-                PlainString::Closed(_) => TypeScan::Other,
-                PlainString::Truncated(prefix) if COMPACTED_TYPE.starts_with(prefix) => {
-                    TypeScan::MaybeCompacted
-                }
-                PlainString::Truncated(_) => TypeScan::Other,
-                PlainString::Escaped => TypeScan::MaybeCompacted,
-            };
-        }
-        if !skip_json_value(bytes, &mut i) {
-            return TypeScan::MaybeCompacted;
-        }
-        skip_ws(bytes, &mut i);
-        if bytes.get(i) != Some(&b',') {
-            return TypeScan::MaybeCompacted;
-        }
-        i += 1;
+    if let Some(kind) = state.kind {
+        return kind != COMPACTED_TYPE;
     }
+    eof && state.awaiting_type_value && truncated_type_value_is_other(bytes)
 }
 
 struct ReverseLines {
@@ -309,9 +241,7 @@ pub(super) fn newest_compaction_is_audio_eviction(path: Option<&str>) -> Result<
         ReverseLines::open(file, size, CHUNK_BYTES).map_err(|e| e.to_string())?;
     if has_partial_tail {
         if let Some(tail) = lines.next_line().map_err(|e| e.to_string())? {
-            if !tail.iter().all(u8::is_ascii_whitespace)
-                && scan_top_level_type(tail) != TypeScan::Other
-            {
+            if !tail.iter().all(u8::is_ascii_whitespace) && !partial_tail_is_other_type(tail) {
                 return Ok(false);
             }
         }
@@ -319,9 +249,6 @@ pub(super) fn newest_compaction_is_audio_eviction(path: Option<&str>) -> Result<
     while let Some(raw_line) = lines.next_line().map_err(|e| e.to_string())? {
         let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
         if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        if scan_top_level_type(line) == TypeScan::Other {
             continue;
         }
         let record: RolloutRecord = serde_json::from_slice(line).map_err(|e| e.to_string())?;
@@ -382,43 +309,37 @@ mod tests {
     }
 
     #[test]
-    fn scan_top_level_type_handles_nested_partial_and_escaped_records() {
-        assert_eq!(
-            scan_top_level_type(br#"{"timestamp":"t","type":"compacted","payload":{}}"#),
-            TypeScan::Compacted
-        );
-        assert_eq!(
-            scan_top_level_type(br#"{"timestamp":"t","type":"compacted","payload":{"#),
-            TypeScan::Compacted
-        );
-        assert_eq!(
-            scan_top_level_type(br#"{"timestamp":"t","type":"comp"#),
-            TypeScan::MaybeCompacted
-        );
-        assert_eq!(
-            scan_top_level_type(br#"{"timestamp":"t""#),
-            TypeScan::MaybeCompacted
-        );
-        assert_eq!(
-            scan_top_level_type(br#"{"type":"response_i"#),
-            TypeScan::Other
-        );
-        assert_eq!(
-            scan_top_level_type(br#"{"payload":{"type":"compacted"},"type":"response_item"}"#),
-            TypeScan::Other
-        );
-        assert_eq!(
-            scan_top_level_type(br#"{"type":"\u0063ompacted"}"#),
-            TypeScan::MaybeCompacted
-        );
-        assert_eq!(
-            scan_top_level_type(br#"{"timestamp":"t"}"#),
-            TypeScan::MaybeCompacted
-        );
-        assert_eq!(scan_top_level_type(br#"{}"#), TypeScan::MaybeCompacted);
-        assert_eq!(
-            scan_top_level_type(br#"not json"#),
-            TypeScan::MaybeCompacted
-        );
+    fn partial_tail_is_other_type_handles_nested_partial_and_escaped_records() {
+        assert!(!partial_tail_is_other_type(
+            br#"{"timestamp":"t","type":"compacted","payload":{}}"#
+        ));
+        assert!(!partial_tail_is_other_type(
+            br#"{"timestamp":"t","type":"compacted","payload":{"#
+        ));
+        assert!(!partial_tail_is_other_type(
+            br#"{"timestamp":"t","type":"comp"#
+        ));
+        assert!(!partial_tail_is_other_type(br#"{"timestamp":"t""#));
+        assert!(partial_tail_is_other_type(br#"{"type":"response_i"#));
+        assert!(partial_tail_is_other_type(
+            br#"{"payload":{"type":"compacted"},"type":"response_item"}"#
+        ));
+        assert!(!partial_tail_is_other_type(
+            br#"{"timestamp":nonsense,"type":"response_item"}"#
+        ));
+        assert!(!partial_tail_is_other_type(
+            br#"{"type":"response_item","type":"compacted"#
+        ));
+        assert!(!partial_tail_is_other_type(
+            br#"{"type":"response_item","payload":nonsense"#
+        ));
+        assert!(!partial_tail_is_other_type(br#"{"type":"#));
+        assert!(!partial_tail_is_other_type(br#"{"type":""#));
+        assert!(!partial_tail_is_other_type(
+            br#"{"type":"\u0063ompacted"}"#
+        ));
+        assert!(!partial_tail_is_other_type(br#"{"timestamp":"t"}"#));
+        assert!(!partial_tail_is_other_type(br#"{}"#));
+        assert!(!partial_tail_is_other_type(br#"not json"#));
     }
 }

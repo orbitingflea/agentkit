@@ -191,6 +191,14 @@ fn codex_audio_eviction_fires_no_postcompact() {
         true,
     ));
     assert!(restores_raw(
+        &format!("{eviction}\n{{\"type\":\"response_i\n"),
+        true,
+    ));
+    assert!(restores_raw(
+        &format!("{eviction}\n{{\"type\":\"response_item\",\"type\":\"compacted\"}}\n"),
+        true,
+    ));
+    assert!(restores_raw(
         r#"{"timestamp":"2026-12-29T22:44:26.745Z","type":"compacted","payload":{"replacement_history":[{"type":"message","role":"assistant"},{"role":"user"}],"compaction_response_id":null}}
 "#,
         true,
