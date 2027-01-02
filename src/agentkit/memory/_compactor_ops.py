@@ -11,8 +11,6 @@ from agentkit.memory._compactor_plan import (
     CompiledCompactorPlan,
     MutableChannel,
     OpState,
-    merge_sources,
-    opt_str_list,
     req_str,
 )
 from agentkit.memory._conflicts import RedirectEntry
@@ -40,6 +38,29 @@ def _validate_no_new_legacy_sources(
             raise ValidationError(
                 f"{op_name}: H1 cannot introduce new legacy source {src!r}"
             )
+
+
+def opt_str_list(obj: Mapping[str, Any], key: str, op: str) -> list[str]:
+    raw = obj.get(key)
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(
+        isinstance(x, str) and x.strip() for x in raw
+    ):
+        raise ValidationError(f"{op}: {key!r} must be a list of non-empty strings")
+    return [x.strip() for x in raw]
+
+
+def merge_sources(groups: Sequence[Sequence[str]]) -> tuple[str, ...]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for grp in groups:
+        for src in grp:
+            clean = src.strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                out.append(clean)
+    return tuple(out)
 
 
 def _opt_str(obj: Mapping[str, Any], key: str, default: str, op: str) -> str:
