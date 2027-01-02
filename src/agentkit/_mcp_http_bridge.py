@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import http.server
 import json
@@ -21,6 +22,7 @@ from urllib.parse import urlsplit
 BRIDGE_TOKEN_ENV = "AGENTKIT_MCP_BRIDGE_TOKEN"
 _STDERR_LIMIT = 4096
 _TERMINATE_WAIT_SECONDS = 0.5
+_CLOSE_WRITE_LOCK_TIMEOUT_SECONDS = 0.05
 _SAFE_CHILD_ENV_KEYS = frozenset(
     {
         "AGENTKIT_AUTOMATED",
@@ -104,7 +106,9 @@ def _toml_str(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _id_key(msg_id: Any) -> tuple[str, Any]:
+def _id_key(msg_id: Any) -> tuple[str, Any] | None:
+    if isinstance(msg_id, bool) or not isinstance(msg_id, (str, int, float)):
+        return None
     return (type(msg_id).__name__, msg_id)
 
 
@@ -126,8 +130,8 @@ def _with_loopback_no_proxy(env: dict[str, str]) -> dict[str, str]:
     return out
 
 
-class _StdioMcpServer:
-    """One stdio JSON-RPC MCP child process bridged for Streamable HTTP requests."""
+class _StdioSession:
+    """One stdio JSON-RPC MCP child process and its active Streamable HTTP session."""
 
     def __init__(
         self,
@@ -205,6 +209,43 @@ class _StdioMcpServer:
         except OSError:
             pass
 
+    def _write_message(self, msg: Mapping[str, Any]) -> str | None:
+        line = (json.dumps(msg, separators=(",", ":")) + "\n").encode("utf-8")
+        try:
+            with self._write_lock:
+                proc = self._proc
+                if (
+                    self._closed
+                    or proc is None
+                    or proc.stdin is None
+                    or proc.stdin.closed
+                ):
+                    return self._failure_detail()
+                proc.stdin.write(line)
+                proc.stdin.flush()
+        except (OSError, ValueError) as exc:
+            return f"write to MCP server {self.name} failed: {exc}"
+        return None
+
+    def _reply_server_request(self, msg_id: Any, method: Any) -> None:
+        if method == "ping":
+            reply: dict[str, Any] = {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+        else:
+            reply = {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32601, "message": "Method not found"},
+            }
+        self._write_message(reply)
+
+    def _fail_pending(self) -> None:
+        with self._pending_lock:
+            self._closed = True
+            waiters = list(self._pending.values())
+            self._pending.clear()
+        for waiter in waiters:
+            waiter.put(None)
+
     def _read_stdout(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
         stream = self._proc.stdout
@@ -220,14 +261,16 @@ class _StdioMcpServer:
                     msg = json.loads(line.decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
                     continue
-                if (
-                    not isinstance(msg, dict)
-                    or "method" in msg
-                    or "id" not in msg
-                    or msg["id"] is None
-                ):
+                if not isinstance(msg, dict):
                     continue
-                key = _id_key(msg["id"])
+                msg_id = msg.get("id")
+                if "method" in msg:
+                    if msg_id is not None:
+                        self._reply_server_request(msg_id, msg.get("method"))
+                    continue
+                key = _id_key(msg_id) if msg_id is not None else None
+                if key is None:
+                    continue
                 with self._pending_lock:
                     waiter = self._pending.pop(key, None)
                 if waiter is not None:
@@ -235,66 +278,121 @@ class _StdioMcpServer:
         except OSError:
             pass
         finally:
-            with self._pending_lock:
-                self._closed = True
-                waiters = list(self._pending.values())
-                self._pending.clear()
-            for waiter in waiters:
-                waiter.put(None)
+            self._fail_pending()
 
     def send(self, msg: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
         """Forward one JSON-RPC message; return ``(response, error)``."""
         has_id = "id" in msg and msg["id"] is not None
         key = _id_key(msg["id"]) if has_id else None
-        waiter: queue.Queue[dict[str, Any] | None] | None = None
-        if has_id:
-            waiter = queue.Queue(maxsize=1)
+        if has_id and key is None:
+            return None, "invalid JSON-RPC request id"
+        waiter: queue.Queue[dict[str, Any] | None] | None = (
+            queue.Queue(maxsize=1) if has_id else None
+        )
         with self._pending_lock:
             if self._closed or self._proc is None or self._proc.stdin is None:
                 return None, self._failure_detail()
-            if has_id and key is not None and waiter is not None:
+            if key is not None and waiter is not None:
                 self._pending[key] = waiter
-        line = (json.dumps(msg, separators=(",", ":")) + "\n").encode("utf-8")
-        try:
-            with self._write_lock:
-                assert self._proc is not None and self._proc.stdin is not None
-                self._proc.stdin.write(line)
-                self._proc.stdin.flush()
-        except OSError as exc:
-            if has_id and key is not None:
+        err = self._write_message(msg)
+        if err is not None:
+            if key is not None:
                 with self._pending_lock:
                     self._pending.pop(key, None)
-            return None, f"write to MCP server {self.name} failed: {exc}"
-        if not has_id or waiter is None:
+            return None, err
+        if waiter is None:
             return None, None
         reply = waiter.get()
-        if reply is None:
-            return None, self._failure_detail()
-        return reply, None
+        return (None, self._failure_detail()) if reply is None else (reply, None)
+
+    def _try_close_stdin(self, proc: subprocess.Popen[bytes]) -> bool:
+        if not self._write_lock.acquire(timeout=_CLOSE_WRITE_LOCK_TIMEOUT_SECONDS):
+            return False
+        try:
+            if proc.stdin is not None and not proc.stdin.closed:
+                with contextlib.suppress(OSError):
+                    proc.stdin.close()
+            return True
+        finally:
+            self._write_lock.release()
 
     def close(self) -> None:
+        self._fail_pending()
         proc = self._proc
         if proc is None:
             return
-        if proc.stdin is not None:
-            try:
-                proc.stdin.close()
-            except OSError:
-                pass
-        try:
-            proc.wait(timeout=_TERMINATE_WAIT_SECONDS)
-            return
-        except subprocess.TimeoutExpired:
-            pass
+        stdin_closed = self._try_close_stdin(proc)
+        if stdin_closed:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=_TERMINATE_WAIT_SECONDS)
+                return
         try:
             proc.terminate()
             proc.wait(timeout=_TERMINATE_WAIT_SECONDS)
         except (OSError, subprocess.TimeoutExpired):
-            try:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                 proc.kill()
                 proc.wait(timeout=_TERMINATE_WAIT_SECONDS)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+        if not stdin_closed:
+            self._try_close_stdin(proc)
+
+
+class _StdioMcpServer:
+    """Lifecycle manager for one bridged MCP server with resettable sessions."""
+
+    def __init__(
+        self,
+        name: str,
+        command: Sequence[str],
+        env: Mapping[str, str],
+    ) -> None:
+        self.name = name
+        self._command = tuple(command)
+        self._env = dict(env)
+        self._lock = threading.Lock()
+        self._shutdown = False
+        self._session: _StdioSession | None = _StdioSession(
+            self.name, self._command, self._env
+        )
+
+    def acquire_session(
+        self, requested_session_id: str | None = None
+    ) -> tuple[_StdioSession | None, bool]:
+        """Return ``(session, session_not_found)`` for an incoming HTTP POST."""
+        with self._lock:
+            if self._shutdown:
+                return None, False
+            if requested_session_id is not None:
+                if self._session is None or not hmac.compare_digest(
+                    requested_session_id, self._session.session_id
+                ):
+                    return None, True
+                return self._session, False
+            if self._session is None:
+                self._session = _StdioSession(self.name, self._command, self._env)
+            return self._session, False
+
+    def terminate_session(self, requested_session_id: str | None = None) -> bool:
+        """Close the active session on DELETE; return False if session ID mismatches."""
+        with self._lock:
+            session = self._session
+            if requested_session_id is not None and (
+                session is None
+                or not hmac.compare_digest(requested_session_id, session.session_id)
+            ):
+                return False
+            self._session = None
+        if session is not None:
+            session.close()
+        return True
+
+    def close(self) -> None:
+        with self._lock:
+            self._shutdown = True
+            session = self._session
+            self._session = None
+        if session is not None:
+            session.close()
 
 
 def _make_handler(
@@ -328,15 +426,29 @@ def _make_handler(
             if body:
                 self.wfile.write(body)
 
+        def _send_text(self, status: int, text: str) -> None:
+            self._send_bytes(
+                status, text.encode("utf-8", "replace"), content_type="text/plain"
+            )
+
+        def _send_json(self, value: Any, *, extra_headers: Mapping[str, str]) -> None:
+            body = json.dumps(value, separators=(",", ":")).encode("utf-8")
+            self._send_bytes(
+                200,
+                body,
+                content_type="application/json",
+                extra_headers=extra_headers,
+            )
+
         def _resolve_server(self) -> _StdioMcpServer | None:
             auth = self.headers.get("Authorization", "")
             if not hmac.compare_digest(auth, expected_auth):
-                self._send_bytes(401, b"unauthorized", content_type="text/plain")
+                self._send_text(401, "unauthorized")
                 return None
             name = urlsplit(self.path).path.lstrip("/")
             server = servers.get(name)
             if server is None:
-                self._send_bytes(404, b"unknown server", content_type="text/plain")
+                self._send_text(404, "unknown server")
                 return None
             return server
 
@@ -346,7 +458,11 @@ def _make_handler(
             self._send_bytes(405, extra_headers={"Allow": "POST, DELETE"})
 
         def do_DELETE(self) -> None:
-            if self._resolve_server() is None:
+            server = self._resolve_server()
+            if server is None:
+                return
+            if not server.terminate_session(self.headers.get("Mcp-Session-Id")):
+                self._send_text(404, "unknown session")
                 return
             self._send_bytes(204)
 
@@ -357,60 +473,45 @@ def _make_handler(
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
-                self._send_bytes(400, b"bad content-length", content_type="text/plain")
+                self._send_text(400, "bad content-length")
                 return
             raw = self.rfile.read(length) if length > 0 else b""
             try:
                 payload = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError):
-                self._send_bytes(400, b"bad json", content_type="text/plain")
+                self._send_text(400, "bad json")
                 return
-            headers = {"Mcp-Session-Id": server.session_id}
-            if isinstance(payload, dict):
-                reply, err = server.send(payload)
-                if err is not None:
-                    self._send_bytes(
-                        502, err.encode("utf-8", "replace"), content_type="text/plain"
-                    )
-                    return
-                if reply is None:
-                    self._send_bytes(202, extra_headers=headers)
-                    return
-                body = json.dumps(reply, separators=(",", ":")).encode("utf-8")
-                self._send_bytes(
-                    200,
-                    body,
-                    content_type="application/json",
-                    extra_headers=headers,
-                )
-                return
-            if isinstance(payload, list) and all(isinstance(x, dict) for x in payload):
-                replies: list[dict[str, Any]] = []
-                for item in payload:
-                    reply, err = server.send(item)
-                    if err is not None:
-                        self._send_bytes(
-                            502,
-                            err.encode("utf-8", "replace"),
-                            content_type="text/plain",
-                        )
-                        return
-                    if reply is not None:
-                        replies.append(reply)
-                if not replies:
-                    self._send_bytes(202, extra_headers=headers)
-                    return
-                body = json.dumps(replies, separators=(",", ":")).encode("utf-8")
-                self._send_bytes(
-                    200,
-                    body,
-                    content_type="application/json",
-                    extra_headers=headers,
-                )
-                return
-            self._send_bytes(
-                400, b"invalid json-rpc payload", content_type="text/plain"
+            session, not_found = server.acquire_session(
+                self.headers.get("Mcp-Session-Id")
             )
+            if not_found:
+                self._send_text(404, "unknown session")
+                return
+            if session is None:
+                self._send_text(502, "MCP bridge closed")
+                return
+            is_single = isinstance(payload, dict)
+            if not is_single and not (
+                isinstance(payload, list) and all(isinstance(x, dict) for x in payload)
+            ):
+                self._send_text(400, "invalid json-rpc payload")
+                return
+            items = [payload] if is_single else payload
+            replies: list[dict[str, Any]] = []
+            for item in items:
+                reply, err = session.send(item)
+                if err is not None:
+                    self._send_text(502, err)
+                    return
+                if reply is not None:
+                    replies.append(reply)
+            headers = {"Mcp-Session-Id": session.session_id}
+            if not replies:
+                self._send_bytes(202, extra_headers=headers)
+            else:
+                self._send_json(
+                    replies[0] if is_single else replies, extra_headers=headers
+                )
 
     return BridgeHandler
 

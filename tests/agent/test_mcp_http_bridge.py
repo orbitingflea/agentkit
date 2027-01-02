@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import contextlib
+import http.client
 import json
 import os
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -45,21 +49,27 @@ for line in sys.stdin:
 """
 
 
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _request(
     url: str,
     *,
     method: str = "POST",
     token: str | None = None,
     body: bytes | None = None,
+    session_id: str | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
     headers: dict[str, str] = {}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     if body is not None:
         headers["Content-Type"] = "application/json"
+    if session_id is not None:
+        headers["Mcp-Session-Id"] = session_id
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with _NO_PROXY_OPENER.open(req, timeout=5) as resp:
             return resp.status, dict(resp.headers.items()), resp.read()
     except urllib.error.HTTPError as err:
         return err.code, dict(err.headers.items()), err.read()
@@ -235,7 +245,7 @@ sys.exit(3)
     }
 
 
-def test_bridge_strips_runner_secrets_and_ignores_server_requests(
+def test_bridge_strips_runner_secrets_and_answers_server_requests(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "placeholder-runner-value")
@@ -246,10 +256,14 @@ def test_bridge_strips_runner_secrets_and_ignores_server_requests(
 import json, os, sys
 for raw in sys.stdin:
     msg = json.loads(raw)
-    if "id" not in msg:
+    if "method" not in msg or "id" not in msg:
         continue
-    # Emit a server-initiated request with the same id before the real response.
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "method": "ping"}) + "\\n")
+    sys.stdout.flush()
+    ping_reply = json.loads(sys.stdin.readline())
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": "srv-2", "method": "roots/list"}) + "\\n")
+    sys.stdout.flush()
+    unsupported_reply = json.loads(sys.stdin.readline())
     sys.stdout.write(json.dumps({
         "jsonrpc": "2.0",
         "id": msg["id"],
@@ -257,6 +271,8 @@ for raw in sys.stdin:
             "openai_key": os.environ.get("OPENAI_API_KEY"),
             "hook_token": os.environ.get("HOOK_LEASE_TOKEN"),
             "explicit": os.environ.get("EXPLICIT_MCP_VAR"),
+            "ping_reply": ping_reply,
+            "unsupported_code": unsupported_reply["error"]["code"],
         },
     }) + "\\n")
     sys.stdout.flush()
@@ -285,5 +301,123 @@ for raw in sys.stdin:
                 "openai_key": None,
                 "hook_token": None,
                 "explicit": "allowed",
+                "ping_reply": {"jsonrpc": "2.0", "id": 1, "result": {}},
+                "unsupported_code": -32601,
             },
         }
+
+
+def test_bridge_delete_resets_child_and_session_id_for_reconnect(
+    tmp_path: Path,
+) -> None:
+    repo_src = str(Path(__file__).resolve().parents[2] / "src")
+    srv_script = tmp_path / "real_mcp.py"
+    srv_script.write_text(
+        f"""
+import os, sys
+sys.path.insert(0, {repo_src!r})
+from agentkit._mcp import McpToolReply, McpToolSpec, object_schema, serve_stdio_mcp
+serve_stdio_mcp(
+    server_name="demo",
+    tools=[McpToolSpec("pid", "pid", object_schema({{}}))],
+    call_tool=lambda _name, _args: McpToolReply(str(os.getpid())),
+)
+""",
+        encoding="utf-8",
+    )
+    spec = {"demo": {"command": [sys.executable, "-u", str(srv_script)], "env": {}}}
+    init_body = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+    ).encode()
+    call_body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "pid", "arguments": {}},
+        }
+    ).encode()
+    with McpHttpBridge(spec, token="tok") as bridge:
+        url = bridge.url_for("demo")
+        status, h1, raw = _request(url, token="tok", body=init_body)
+        assert status == 200 and "result" in json.loads(raw)
+        sid1 = h1["Mcp-Session-Id"]
+
+        status, _, raw = _request(url, token="tok", body=call_body, session_id=sid1)
+        assert status == 200
+        pid1 = json.loads(raw)["result"]["content"][0]["text"]
+
+        status, _, _ = _request(url, method="DELETE", token="tok", session_id="wrong")
+        assert status == 404
+
+        status, _, _ = _request(url, method="DELETE", token="tok", session_id=sid1)
+        assert status == 204
+
+        status, _, _ = _request(url, token="tok", body=call_body, session_id=sid1)
+        assert status == 404
+
+        status, h2, raw = _request(url, token="tok", body=init_body)
+        assert status == 200 and "result" in json.loads(raw)
+        sid2 = h2["Mcp-Session-Id"]
+        assert sid2 != sid1
+
+        status, _, raw = _request(url, token="tok", body=call_body, session_id=sid2)
+        assert status == 200
+        pid2 = json.loads(raw)["result"]["content"][0]["text"]
+        assert pid2 != pid1
+
+
+def test_bridge_close_does_not_hang_when_child_stops_reading_full_pipe(
+    tmp_path: Path,
+) -> None:
+    stalled = tmp_path / "stalled.py"
+    stalled.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    spec = {"stalled": {"command": [sys.executable, "-u", str(stalled)], "env": {}}}
+    bridge = McpHttpBridge(spec, token="tok")
+    huge = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"blob": "x" * (4 * 1024 * 1024)},
+        }
+    ).encode()
+    done = threading.Event()
+    statuses: list[int] = []
+
+    def _send_huge() -> None:
+        try:
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                st, _, _ = _request(bridge.url_for("stalled"), token="tok", body=huge)
+                statuses.append(st)
+        finally:
+            done.set()
+
+    writer = threading.Thread(target=_send_huge, daemon=True)
+    writer.start()
+    time.sleep(0.2)
+    started = time.monotonic()
+    bridge.close()
+    elapsed = time.monotonic() - started
+    assert elapsed < 3.0
+    assert done.wait(timeout=3.0)
+
+
+def test_direct_bridge_request_ignores_host_proxy_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv_script = tmp_path / "echo_mcp.py"
+    srv_script.write_text(_ECHO_STDIO_MCP, encoding="utf-8")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    spec = {"review": {"command": [sys.executable, "-u", str(srv_script)], "env": {}}}
+    with McpHttpBridge(spec, token="tok") as bridge:
+        status, _, raw = _request(
+            bridge.url_for("review"),
+            token="tok",
+            body=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}).encode(),
+        )
+        assert status == 200
+        assert json.loads(raw)["id"] == 1
