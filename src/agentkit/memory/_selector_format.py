@@ -7,26 +7,22 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentkit._markdown import render
-from agentkit.agent._limits import CLI_OVERHEAD_TOKENS, estimate_text_tokens
-from agentkit.memory._routing import MergedChannel
-from agentkit.memory._selector_parse import MAX_MATCHED_CHANNELS
-from agentkit.memory._session_state import format_read_cmd
-from agentkit.memory._yaml import parse_iso_epoch
+
+if TYPE_CHECKING:
+    from agentkit.memory._routing import MergedChannel
 
 _DEFAULT_MAX_INPUT_TOKENS = 75_000
-_DEFAULT_OVERHEAD_RESERVE = CLI_OVERHEAD_TOKENS + 2
 _MAX_PROMPTS_CHARS = 4000
 _BAD_PROMPT_RE = re.compile(r"[\x00\ud800-\udfff]")
 
 
 def _est_tokens(text: str) -> int:
+    from agentkit.agent._limits import estimate_text_tokens
+
     return estimate_text_tokens(_BAD_PROMPT_RE.sub("\ufffd", text))
-
-
-_ROOT_SYSTEM_HEADER = render("memory/selector#root", limit=MAX_MATCHED_CHANNELS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,8 +43,10 @@ def available_input_tokens(
     """Compute available prompt input token budget after launcher/framing overhead."""
     if prompt_budget is not None:
         return max(0, prompt_budget)
+    from agentkit.agent._limits import CLI_OVERHEAD_TOKENS
+
     total = max_input_tokens or _DEFAULT_MAX_INPUT_TOKENS
-    return total - min(_DEFAULT_OVERHEAD_RESERVE, total // 5)
+    return total - min(CLI_OVERHEAD_TOKENS + 2, total // 5)
 
 
 BULLET = render("memory/selector#bullet", text="")
@@ -164,12 +162,15 @@ def paginate_root_requests(
     """Build token-budget-paginated Wave 0 `root` `PageSpec` requests."""
     if not matched_channels and not buffer_items:
         return []
+    from agentkit.memory._selector_parse import MAX_MATCHED_CHANNELS
+
+    root_system_header = render("memory/selector#root", limit=MAX_MATCHED_CHANNELS)
     budget = available_input_tokens(max_input_tokens, prompt_budget=prompt_budget)
     reply_format = render("memory/selector#router_reply")
     buf_hdr = "\n\n" + render("memory/selector#buffer") + "\n"
     none_tok = _est_tokens("\n(none on this page)")
     static_tok = (
-        _est_tokens(_ROOT_SYSTEM_HEADER)
+        _est_tokens(root_system_header)
         + _est_tokens(_scan_prompt("\n", reply_format))
         + _est_tokens(buf_hdr)
         + none_tok
@@ -183,7 +184,7 @@ def paginate_root_requests(
     user_base = _scan_prompt(ctx_text, reply_format)
     remaining = (
         budget
-        - _est_tokens(_ROOT_SYSTEM_HEADER)
+        - _est_tokens(root_system_header)
         - _est_tokens(user_base)
         - _est_tokens(buf_hdr)
         - none_tok
@@ -242,7 +243,7 @@ def paginate_root_requests(
     out: list[PageSpec] = []
     total_pages = len(page_pairs)
     for idx, (lbls, bufs, bids) in enumerate(page_pairs):
-        sys_lines = [_ROOT_SYSTEM_HEADER]
+        sys_lines = [root_system_header]
         if lbls:
             sys_lines.extend(lbls)
         else:
@@ -307,6 +308,8 @@ def _timestamp_of(raw: object) -> float | None:
         val = float(raw)
         return val if math.isfinite(val) else None
     if isinstance(raw, str) and any(ch in raw for ch in ("T", "t", " ")):
+        from agentkit.memory._yaml import parse_iso_epoch
+
         return parse_iso_epoch(raw)
     return None
 
@@ -382,6 +385,8 @@ def delivery_header(
     session: str, *, is_first: bool, host_config: Path | None = None
 ) -> str:
     """Format the top header line of a selector inbox delivery."""
+    from agentkit.memory._session_state import format_read_cmd
+
     read_cmd = format_read_cmd(session, host_config=host_config)
     if is_first:
         return render("memory/selector#session", session=session, command=read_cmd)

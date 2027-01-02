@@ -6,32 +6,33 @@ import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from agentkit.agent._errors import ConfigError, SessionViewError, _T3UnavailableError
-from agentkit.agent._session_reader import decode_events, read_answer
 from agentkit.agent._session_stream_types import (
     DEFAULT_TAIL_MAX_ITEMS,
     ResolvedSessionExcerpt,
-    SessionCursor,
     SessionStreamBatch,
     SessionStreamEvent,
     SessionStreamTail,
-    SessionTargetStatus,
     T3SessionCursor,
     _clean_nonempty,
+    _resolve_t3_base_dir,
     extract_iso_date,
 )
-from agentkit.agent._view import (
-    _resolve_t3_base_dir,
-    iter_t3_pages,
-    make_t3_request,
-)
-from agentkit.agent._view_archive_config import resolve_archive_config
-from agentkit.agent._view_archive_t3 import read_t3_archive, select_archived_events
-from agentkit.agent._view_decode import filter_session_events
-from agentkit.agent._view_render import render_trace_event
-from agentkit.agent._view_types import SessionEvent, check_positive_int
+
+if TYPE_CHECKING:
+    from agentkit.agent._session_stream_types import SessionCursor, SessionTargetStatus
+    from agentkit.agent._view_archive_config import resolve_archive_config
+    from agentkit.agent._view_types import SessionEvent
+else:
+
+    def resolve_archive_config(*args: Any, **kwargs: Any) -> Any:
+        from agentkit.agent._view_archive_config import (
+            resolve_archive_config as _resolve_archive_config,
+        )
+
+        return _resolve_archive_config(*args, **kwargs)
 
 
 def _follow(
@@ -41,6 +42,9 @@ def _follow(
     run_id: str | None = None,
     **options: Any,
 ) -> tuple[tuple[SessionEvent, ...], Mapping[str, Any]]:
+    from agentkit.agent._session_reader import decode_events, read_answer
+    from agentkit.agent._view import make_t3_request
+
     answer = read_answer(
         make_t3_request(
             "follow", thread_id, base_dir=base_dir, run_id=run_id, **options
@@ -56,6 +60,9 @@ def _make_batch(
     *,
     cur_pos: int,
 ) -> SessionStreamBatch:
+    from agentkit.agent._view_decode import filter_session_events
+    from agentkit.agent._view_render import render_trace_event
+
     events_list: list[SessionStreamEvent] = []
     source_lines: dict[int, str] = {}
     for ev in filter_session_events(events, "trace"):
@@ -135,6 +142,8 @@ class T3SessionTarget:
         """Return None when T3 cannot answer; a removed `base_dir` starts no program."""
         if self.base_dir is not None and not os.path.isdir(self.base_dir):
             return None
+        from agentkit.agent._view import iter_t3_pages
+
         try:
             return next(
                 iter_t3_pages(
@@ -200,6 +209,8 @@ class T3SessionTarget:
     ) -> SessionStreamTail:
         if cursor is not None and not isinstance(cursor, T3SessionCursor):
             raise ConfigError("t3 session target requires a t3 cursor")
+        from agentkit.agent._view_types import check_positive_int
+
         if work_limit is not None:
             check_positive_int(work_limit, "work_limit")
         check_positive_int(max_items, "max_items")
@@ -242,6 +253,9 @@ class T3SessionTarget:
 
 def render_excerpt(events: Sequence[SessionEvent]) -> str:
     """Return the text of events as a source locator quotes it."""
+    from agentkit.agent._view_decode import filter_session_events
+    from agentkit.agent._view_render import render_trace_event
+
     texts = map(render_trace_event, filter_session_events(events, "trace"))
     return "\n".join(text for text in texts if text)
 
@@ -299,6 +313,11 @@ def _resolve_t3_source_excerpt(
         return ResolvedSessionExcerpt(found=False, reason="source_error")
 
     if not selected:
+        from agentkit.agent._view_archive_t3 import (
+            read_t3_archive,
+            select_archived_events,
+        )
+
         try:
             cfg = resolve_archive_config()
             archived = (

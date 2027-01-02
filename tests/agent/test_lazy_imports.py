@@ -169,6 +169,52 @@ print(json.dumps(sorted(sys.modules)))
     assert not unexpected, unexpected
 
 
+def test_session_stream_and_transcript_roots_skip_heavy_imports(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text('{"type":"user","message":"hi"}\n', encoding="utf-8")
+    probe = f"""
+import json, sys
+from agentkit.agent import (
+    FileSessionTarget,
+    SessionTarget,
+    T3SessionTarget,
+    default_transcript_roots,
+    parse_session_target,
+)
+
+assert SessionTarget is not None
+assert default_transcript_roots()
+ft = FileSessionTarget(path={str(transcript)!r})
+t3 = T3SessionTarget(thread_id="thr-lazy-1")
+assert parse_session_target(ft.to_dict()) == ft
+assert parse_session_target(t3.to_dict()) == t3
+print(json.dumps(sorted(sys.modules)))
+"""
+    loaded = set(_run_probe(probe, home=home))
+    forbidden = (
+        *_FORBIDDEN_FAST_MODULES,
+        "agentkit.agent._limits",
+        "agentkit.agent._mounts",
+        "agentkit.agent._platform",
+        "agentkit.agent._proc",
+        "agentkit.agent._session_reader",
+        "agentkit.agent._sub_restore",
+        "agentkit.agent._sub_scope",
+        "agentkit.agent._types",
+        "agentkit.agent._view_archive_config",
+        "agentkit.agent._view_archive_t3",
+        "agentkit.agent._view_render",
+        "agentkit.agent._view_types",
+        "logging",
+    )
+    unexpected = sorted(mod for mod in forbidden if mod in loaded)
+    assert not unexpected, unexpected
+
+
 def test_cli_help_unknown_and_subscription_round_trip(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()

@@ -5,24 +5,25 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
 
-from agentkit._source_hash import SourceRef
 from agentkit.agent._errors import ConfigError
-from agentkit.agent._session_stream_file import (
-    FileSessionTarget,
-    _resolve_file_source_excerpt,
-)
-from agentkit.agent._session_stream_t3 import (
-    T3SessionTarget,
-    _resolve_t3_source_excerpt,
-)
-from agentkit.agent._session_stream_types import (
-    ResolvedSessionExcerpt,
-    _clean_nonempty,
-)
-from agentkit.agent._sub_restore import T3_MAIN_LAUNCHES
-from agentkit.agent._sub_scope import resolve_subscription_scope
+from agentkit.agent._session_stream_file import FileSessionTarget
+from agentkit.agent._session_stream_t3 import T3SessionTarget
+
+if TYPE_CHECKING:
+    from agentkit._source_hash import SourceRef
+    from agentkit.agent._session_stream_types import ResolvedSessionExcerpt
+    from agentkit.agent._sub_scope import resolve_subscription_scope
+else:
+
+    def resolve_subscription_scope(*args: Any, **kwargs: Any) -> Any:
+        from agentkit.agent._sub_scope import (
+            resolve_subscription_scope as _resolve_subscription_scope,
+        )
+
+        return _resolve_subscription_scope(*args, **kwargs)
+
 
 SessionTarget: TypeAlias = FileSessionTarget | T3SessionTarget
 
@@ -48,11 +49,13 @@ def parse_session_target(raw: Mapping[str, Any]) -> SessionTarget | None:
 
 
 def _is_t3_launch(event: Any) -> bool:
-    return (
-        isinstance(event, Mapping)
-        and isinstance(launch := event.get("launch"), str)
-        and launch in T3_MAIN_LAUNCHES
-    )
+    if not isinstance(event, Mapping) or not isinstance(
+        launch := event.get("launch"), str
+    ):
+        return False
+    from agentkit.agent._sub_restore import T3_MAIN_LAUNCHES
+
+    return launch in T3_MAIN_LAUNCHES
 
 
 def _is_unset(value: object) -> bool:
@@ -63,6 +66,8 @@ def _event_target(event: Any) -> SessionTarget | None:
     """Return the session that a hook event names, or raise `ConfigError` when the name is not valid."""
     if not isinstance(event, Mapping):
         return None
+    from agentkit.agent._session_stream_types import _clean_nonempty
+
     if not _is_t3_launch(event):
         path = event.get("transcript_path")
         if _is_unset(path):
@@ -149,10 +154,14 @@ def resolve_session_source_excerpt(
 ) -> ResolvedSessionExcerpt:
     """Resolve one parsed file (`session:`/`file:`) or T3 (`t3:`) session locator."""
     if ref.kind in {"session", "file"}:
+        from agentkit.agent._session_stream_file import _resolve_file_source_excerpt
+
         return _resolve_file_source_excerpt(ref, transcript_roots)
 
     if ref.kind == "t3":
         assert ref.session_id is not None
+        from agentkit.agent._session_stream_t3 import _resolve_t3_source_excerpt
+
         return _resolve_t3_source_excerpt(
             ref.session_id,
             run_id=ref.run_id,
@@ -161,4 +170,6 @@ def resolve_session_source_excerpt(
             pos_end=ref.pos_end,
             base_dir=base_dir,
         )
+    from agentkit.agent._session_stream_types import ResolvedSessionExcerpt
+
     return ResolvedSessionExcerpt(found=False, reason="unsupported_session_source")

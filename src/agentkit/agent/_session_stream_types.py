@@ -2,24 +2,19 @@
 
 from __future__ import annotations
 
-import datetime
-import json
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeAlias
 
-from agentkit._source_hash import (
-    excerpt_digest,
-    format_file_source_locator,
-    normalize_excerpt,
-    sanitize_source_session_id,
-)
 from agentkit.agent._errors import ConfigError
-from agentkit.agent._view_types import SessionEvent
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from agentkit.agent._session_stream import SessionTarget
+    from agentkit.agent._view_types import SessionEvent
 
 SessionTargetStatus: TypeAlias = Literal["live", "missing", "unreadable"]
 DEFAULT_TAIL_MAX_ITEMS = 500
@@ -33,6 +28,19 @@ def _clean_nonempty(value: object, label: str) -> str:
     return value.strip()
 
 
+def _resolve_t3_base_dir(base_dir: Path | str | None) -> str | None:
+    if base_dir is not None:
+        raw = os.fspath(base_dir)
+        return _clean_nonempty(raw, "base_dir")
+    for env_key in ("T3CODE_BASE_DIR", "T3CODE_HOME"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            if "\0" in val:
+                raise ConfigError(f"{env_key} must not contain NUL")
+            return val
+    return None
+
+
 def _nonneg_int(value: object, default: int = 0) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return default
@@ -41,6 +49,8 @@ def _nonneg_int(value: object, default: int = 0) -> int:
 
 def extract_iso_date(raw: object) -> str | None:
     """Extract a validated YYYY-MM-DD date from an ISO string or Unix timestamp."""
+    import datetime
+
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         ts = float(raw)
         if ts > 1e12:
@@ -72,6 +82,8 @@ def _find_iso_date(obj: Mapping[str, Any]) -> str | None:
 
 def extract_record_iso_date(raw_line: str) -> str | None:
     """Return a validated YYYY-MM-DD date from a raw JSONL transcript line."""
+    import json
+
     try:
         obj = json.loads(raw_line.strip())
     except ValueError:
@@ -196,6 +208,13 @@ class SessionStreamBatch:
         session_id: str | None = None,
     ) -> str:
         """Mint a portable anchored locator (`session:`/`file:` or `t3:`) with `#sha:<12hex>`."""
+        from agentkit._source_hash import (
+            excerpt_digest,
+            format_file_source_locator,
+            normalize_excerpt,
+            sanitize_source_session_id,
+        )
+
         if self.target.kind == "file":
             try:
                 return format_file_source_locator(
