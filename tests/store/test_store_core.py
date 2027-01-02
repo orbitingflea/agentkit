@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import os
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 from store_helpers import create_bytes, stage_bytes, upsert_bytes
@@ -10,8 +14,12 @@ from agentkit.store import (
     AliasConflictError,
     ArtifactOwnershipError,
     LocalStore,
+    ResticArchive,
     StoreError,
 )
+from agentkit.store._archive import blob_relpath
+from agentkit.store._storage import fsync_dir as _real_fsync_dir
+import agentkit.store._storage as store_storage
 
 
 def test_a_repeated_new_id_leaves_the_existing_artifact_alone(
@@ -174,3 +182,138 @@ def test_commit_interrupt_keeps_committed_blob_and_cleans_uncommitted_blob(
         )
     assert store.get_artifact_by_alias("n:auto-rolled-back") is None
     assert [path.name for path in store.blobs_dir.glob("*/*")] == [committed.sha256]
+
+
+def test_concurrent_local_store_init_across_processes(tmp_path: Path) -> None:
+    src_root = str(Path(__file__).resolve().parents[2] / "src")
+    env = {**os.environ, "PYTHONPATH": src_root}
+    worker = (
+        "import sys, time\n"
+        "from pathlib import Path\n"
+        "from agentkit.store import LocalStore\n"
+        "data_dir, ready_file, go_file = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
+        "ready_file.touch()\n"
+        "while not go_file.exists():\n"
+        "    time.sleep(0.002)\n"
+        "store = LocalStore(data_dir)\n"
+        "with store._connect() as conn:\n"
+        "    mode = conn.execute('PRAGMA journal_mode').fetchone()[0]\n"
+        "assert mode.lower() == 'wal', mode\n"
+    )
+    for trial in range(10):
+        trial_dir = tmp_path / f"trial-{trial}"
+        data_dir = trial_dir / "data"
+        go_file = trial_dir / "go"
+        trial_dir.mkdir()
+        procs: list[subprocess.Popen[str]] = []
+        ready_files: list[Path] = []
+        for idx in range(6):
+            ready = trial_dir / f"ready-{idx}"
+            ready_files.append(ready)
+            procs.append(
+                subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-c",
+                        worker,
+                        str(data_dir),
+                        str(ready),
+                        str(go_file),
+                    ],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+            )
+        while not all(ready.exists() for ready in ready_files):
+            assert all(proc.poll() is None for proc in procs)
+        go_file.touch()
+        failures = []
+        for proc in procs:
+            _out, err = proc.communicate(timeout=30)
+            if proc.returncode != 0:
+                failures.append((proc.returncode, err))
+        assert failures == [], f"trial {trial} failed: {failures}"
+
+    store = LocalStore(tmp_path / "timeout-check")
+    with store._connect() as conn:
+        timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    assert timeout >= 60000
+
+
+def test_cold_blob_publish_fsyncs_file_and_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = b"restored cold payload"
+    events: list[tuple[str, object]] = []
+    restored_stat: list[tuple[int, int]] = []
+
+    class _FakeArchive:
+        def __init__(self, on_restore: list[bool]) -> None:
+            self._replace_during_restore = on_restore
+
+        def restore(self, blobs: list[str], target: Path) -> None:
+            for sha256 in blobs:
+                out = target / blob_relpath(sha256)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(payload)
+                st = out.stat()
+                restored_stat.clear()
+                restored_stat.append((st.st_dev, st.st_ino))
+            if self._replace_during_restore:
+                upsert_bytes(store, "alice", b"replacement payload", ["n:cold"])
+
+    replace_flag: list[bool] = []
+    store = LocalStore(
+        tmp_path / "data",
+        cold_archive=cast(ResticArchive, _FakeArchive(replace_flag)),
+    )
+    artifact = upsert_bytes(store, "alice", payload, ["n:cold"])
+    dest = store.blob_path(artifact.sha256)
+    dest.unlink()
+
+    real_fsync = os.fsync
+    real_replace = os.replace
+
+    def tracking_fsync(fd: int) -> None:
+        st = os.fstat(fd)
+        if restored_stat and (st.st_dev, st.st_ino) == restored_stat[0]:
+            events.append(("fsync_blob", dest))
+        real_fsync(fd)
+
+    def tracking_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        if Path(dst) == dest:
+            events.append(("replace", dest))
+        real_replace(src, dst)
+
+    def tracking_fsync_dir(directory: str | Path) -> None:
+        events.append(("fsync_dir", Path(directory)))
+        _real_fsync_dir(directory)
+
+    monkeypatch.setattr(os, "fsync", tracking_fsync)
+    monkeypatch.setattr(os, "replace", tracking_replace)
+    monkeypatch.setattr(store_storage, "fsync_dir", tracking_fsync_dir)
+
+    opened = store.open_artifact(artifact.artifact_id)
+    assert opened is not None
+    with opened[1] as handle:
+        assert handle.read() == payload
+    assert dest.read_bytes() == payload
+    assert events == [
+        ("fsync_blob", dest),
+        ("replace", dest),
+        ("fsync_dir", dest.parent),
+        ("fsync_dir", store.blobs_dir),
+    ]
+
+    events.clear()
+    dest.unlink()
+    replace_flag.append(True)
+    opened = store.open_artifact_by_alias("n:cold")
+    assert opened is not None
+    with opened[1] as handle:
+        assert handle.read() == payload
+    assert not dest.exists()
+    assert ("replace", dest) not in events
+    assert ("fsync_blob", dest) not in events

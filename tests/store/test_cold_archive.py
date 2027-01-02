@@ -953,3 +953,148 @@ def test_restic_backup_wraps_malformed_json_in_store_error(
     )
     with pytest.raises(StoreError, match="malformed restic backup output"):
         archive.backup(root)
+
+
+def _write_fake_restic(tmp_path: Path, script_body: str) -> tuple[Path, Path]:
+    log_path = tmp_path / "restic-log.jsonl"
+    script = tmp_path / "fake-restic"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        f"LOG = Path({str(log_path)!r})\n"
+        "args = sys.argv[1:]\n"
+        "cmd = next((a for a in args if a in ('backup', 'unlock', 'snapshots', 'restore')), '')\n"
+        "rclone_opt = next((a for a in args if a.startswith('--option=rclone.args=')), '')\n"
+        "with LOG.open('a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps({'cmd': cmd, 'args': args, 'rclone_opt': rclone_opt}) + '\\n')\n"
+        + script_body,
+        encoding="utf-8",
+    )
+    script.chmod(0o700)
+    return script, log_path
+
+
+def _read_fake_restic_log(log_path: Path) -> list[dict[str, object]]:
+    return [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+
+
+def test_restic_backup_unlocks_stale_lock_and_retries_once(tmp_path: Path) -> None:
+    lock_marker = tmp_path / "exclusive.lock"
+    lock_marker.write_text("stale", encoding="utf-8")
+    script, log_path = _write_fake_restic(
+        tmp_path,
+        f"LOCK = Path({str(lock_marker)!r})\n"
+        "if cmd == 'unlock':\n"
+        "    LOCK.unlink(missing_ok=True)\n"
+        "    sys.exit(0)\n"
+        "if cmd == 'backup' and LOCK.exists():\n"
+        "    sys.stderr.write('unable to create lock in backend: repository is already locked exclusively by PID 99999 on host\\n')\n"
+        "    sys.exit(11)\n"
+        "if cmd == 'backup':\n"
+        "    sys.stdout.write(json.dumps({'snapshot_id': 'snap-after-unlock'}) + '\\n')\n"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n",
+    )
+    archive = ResticArchive(
+        str(tmp_path / "repo"), tmp_path / "pw", restic_bin=str(script)
+    )
+    root = tmp_path / "snapshot"
+    sha = hashlib.sha256(b"payload").hexdigest()
+    blob = root / "blobs" / sha[:2] / sha
+    blob.parent.mkdir(parents=True)
+    blob.write_bytes(b"payload")
+
+    added = archive.backup(root)
+    assert added == {sha: "snap-after-unlock"}
+    assert archive.snapshot_by_blob[sha] == "snap-after-unlock"
+    calls = _read_fake_restic_log(log_path)
+    assert [entry["cmd"] for entry in calls] == ["backup", "unlock", "backup"]
+    assert "--append-only" in str(calls[1]["rclone_opt"])
+    assert "--quiet" in calls[1]["args"]
+
+
+def test_restic_backup_propagates_persistent_lock_after_one_unlock(
+    tmp_path: Path,
+) -> None:
+    script, log_path = _write_fake_restic(
+        tmp_path,
+        "if cmd == 'unlock':\n"
+        "    sys.exit(0)\n"
+        "if cmd == 'backup':\n"
+        "    sys.stderr.write('repository is already locked exclusively by PID 1234 on other-host\\n')\n"
+        "    sys.exit(11)\n"
+        "sys.exit(1)\n",
+    )
+    archive = ResticArchive(
+        str(tmp_path / "repo"), tmp_path / "pw", restic_bin=str(script)
+    )
+    root = tmp_path / "snapshot"
+    root.mkdir()
+    (root / "catalog.sqlite3").write_bytes(b"db")
+
+    with pytest.raises(StoreError, match="repository is already locked exclusively"):
+        archive.backup(root)
+    calls = _read_fake_restic_log(log_path)
+    assert [entry["cmd"] for entry in calls] == ["backup", "unlock", "backup"]
+
+
+def test_restic_backup_does_not_unlock_on_non_lock_error(tmp_path: Path) -> None:
+    script, log_path = _write_fake_restic(
+        tmp_path,
+        "if cmd == 'backup':\n"
+        "    sys.stderr.write('open /blobs/aa/file: permission denied\\n')\n"
+        "    sys.exit(3)\n"
+        "sys.exit(1)\n",
+    )
+    archive = ResticArchive(
+        str(tmp_path / "repo"), tmp_path / "pw", restic_bin=str(script)
+    )
+    root = tmp_path / "snapshot"
+    root.mkdir()
+    (root / "catalog.sqlite3").write_bytes(b"db")
+
+    with pytest.raises(StoreError, match="exit code 3"):
+        archive.backup(root)
+    calls = _read_fake_restic_log(log_path)
+    assert [entry["cmd"] for entry in calls] == ["backup"]
+
+
+def test_sync_capture_connects_with_configured_sqlite_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = LocalStore(tmp_path / "data")
+    _put_bytes(store, "test:timeout", b"payload")
+    real_connect = sqlite3.connect
+    captured_timeouts: list[float | None] = []
+
+    def tracking_connect(database, *args, **kwargs) -> sqlite3.Connection:
+        if Path(database) == store.db_path:
+            captured_timeouts.append(kwargs.get("timeout"))
+        return real_connect(database, *args, **kwargs)
+
+    script, _log_path = _write_fake_restic(
+        tmp_path,
+        "if cmd == 'snapshots':\n"
+        "    sys.stdout.write('[]\\n')\n"
+        "    sys.exit(0)\n"
+        "if cmd == 'backup':\n"
+        "    sys.stdout.write(json.dumps({'snapshot_id': 'snap-1'}) + '\\n')\n"
+        "    sys.exit(0)\n"
+        "sys.exit(1)\n",
+    )
+    sync_store = LocalStore(
+        store.data_dir,
+        cold_archive=ResticArchive(
+            str(tmp_path / "repo"), tmp_path / "pw", restic_bin=str(script)
+        ),
+    )
+    monkeypatch.setattr("sqlite3.connect", tracking_connect)
+    result = sync_store.sync_cold()
+    assert result == SyncResult(1, 0, 0, 0)
+    assert captured_timeouts
+    assert all(timeout is not None and timeout >= 60.0 for timeout in captured_timeouts)
