@@ -247,8 +247,10 @@ class OpState:
             for pair, rec in list(self.conflicts.items()):
                 if rec.id_a == iid and rec.rev_a != rev.sha256:
                     self.conflicts[pair] = replace(rec, rev_a=rev.sha256)
+                    self._track_pair_reads(pair)
                 elif rec.id_b == iid and rec.rev_b != rev.sha256:
                     self.conflicts[pair] = replace(rec, rev_b=rev.sha256)
+                    self._track_pair_reads(pair)
 
     def remove_item(self, iid: str, *, reason: str) -> None:
         self.live_items.pop(iid, None)
@@ -275,8 +277,6 @@ class OpState:
             rec = self.conflicts[pair]
             other = rec.id_b if rec.id_a == old_id else rec.id_a
             is_cross_pool = pool_for_item_id(other) is not self.pool
-            if not is_cross_pool and other not in self.item_bytes:
-                continue
             del self.conflicts[pair]
             origins = self._conflict_origins.pop(pair, set())
             if is_cross_pool:
@@ -286,9 +286,17 @@ class OpState:
             if all(nid == other for nid in new_ids):
                 for orig in sorted(origins, key=_pair_key):
                     self.add_resolved(orig[0], orig[1])
+                if self._pair_exists_pre_op(pair):
+                    self.add_resolved(pair[0], pair[1])
                 self._count_resolved_origins(origins)
                 continue
             self._migrated_aliases.setdefault(pair, set()).update(origins)
+            other_raw = None if is_cross_pool else self.item_bytes.get(other)
+            other_rev = (
+                sha256_raw(other_raw)
+                if other_raw is not None
+                else (rec.rev_b if rec.id_b == other else rec.rev_a)
+            )
             for nid in new_ids:
                 if nid == other:
                     continue
@@ -311,15 +319,14 @@ class OpState:
                             partner_snapshot=rec.partner_snapshot,
                         )
                     continue
-                rev_b = (
-                    rec.rev_b
-                    if is_cross_pool
-                    else sha256_raw(self.item_bytes[new_pair[1]])
+                nid_rev = sha256_raw(self.item_bytes[nid])
+                rev_a, rev_b = (
+                    (nid_rev, other_rev) if new_pair[0] == nid else (other_rev, nid_rev)
                 )
                 self.conflicts[new_pair] = ConflictRecord(
                     id_a=new_pair[0],
                     id_b=new_pair[1],
-                    rev_a=sha256_raw(self.item_bytes[new_pair[0]]),
+                    rev_a=rev_a,
                     rev_b=rev_b,
                     noted_at=rec.noted_at,
                     recheck_after=rec.recheck_after,

@@ -13,11 +13,12 @@ from agentkit.memory import (
     OrganizerRequest,
     OrganizerResult,
     Pool,
+    format_item,
     load_routing,
 )
 from agentkit.memory._store import item_rel_path
 from tests.memory._compactor_mcp_client import CompactorMcpClient
-from tests.memory._support import put
+from tests.memory._support import make_src, put
 from tests.memory.test_v3_compactor_conflict_lifecycle import (
     _add_card,
     _apply,
@@ -275,3 +276,66 @@ def test_local_merge_then_dismiss_migrated_redirected_synced_conflict(
     _flush_local(synced, local, code, cfg, runner)
     assert replies[0]["conflicts_resolved"] == 1
     assert load_routing(synced, local, state_dir=state).conflicts == ()
+
+
+def test_local_update_tracks_redirected_synced_partner_cas(tmp_path: Path) -> None:
+    synced, local, code, cfg = _setup_pools(tmp_path)
+    state = cfg.paths.state_dir
+    s_old = _add_card(synced, Pool.SYNCED, state, code, "s_old")
+    s_new = _add_card(synced, Pool.SYNCED, state, code, "s_new")
+    l_1 = _add_card(
+        local, Pool.LOCAL, state, code, "l1", revises=(s_old,), synced_root=synced
+    )
+    put(
+        Pool.SYNCED,
+        synced,
+        state,
+        FileOp(rel_path=item_rel_path(s_old), content=None),
+        FileOp(
+            rel_path="v3/redirects.tsv",
+            content=f"{s_old}\t{s_new}\t2026-12-20\n".encode(),
+        ),
+    )
+    errors: list[str] = []
+
+    def runner(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            src_v2 = make_src(code, "s_new_v2.txt", "Concurrent synced edit\n")
+            put(
+                Pool.SYNCED,
+                synced,
+                state,
+                FileOp(
+                    rel_path=item_rel_path(s_new),
+                    content=format_item(
+                        s_new,
+                        "k",
+                        "Card s_new v2",
+                        (src_v2,),
+                        "Concurrent synced body.",
+                        as_of="2026-12-25",
+                    ).encode(),
+                ),
+            )
+            _verify(mcp, [l_1, s_old])
+            bad = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {
+                            "op": "update_item",
+                            "id": l_1,
+                            "summary": "Local edited",
+                            "body": "Local edited body.",
+                        },
+                        {"op": "file", "id": l_1, "channels": ["global"]},
+                    ]
+                },
+            )
+            assert bad.is_error
+            errors.append(bad.text)
+            _apply(mcp, [{"op": "file", "id": l_1, "channels": ["global"]}])
+        return OrganizerResult(reply="Filed local after synced CAS rejection.")
+
+    _flush_local(synced, local, code, cfg, runner)
+    assert "CAS" in errors[0] or "mismatch" in errors[0].lower()

@@ -22,6 +22,24 @@ from tests.memory.test_v3_compactor_conflict_lifecycle import (
 )
 
 
+def _merge_op(sources: list[str], target: str, label: str = "Merged") -> dict[str, Any]:
+    return {
+        "op": "merge",
+        "source_ids": sources,
+        "target_id": target,
+        "summary": label,
+        "body": f"{label} body.",
+    }
+
+
+def _resolve_op(id_a: str, id_b: str, action: str) -> dict[str, Any]:
+    return {"op": "resolve_conflict", "id_a": id_a, "id_b": id_b, "action": action}
+
+
+def _file_ops(*ids: str) -> list[dict[str, Any]]:
+    return [{"op": "file", "id": iid, "channels": ["global"]} for iid in ids]
+
+
 def test_same_batch_h7_origin_counts_and_reverted_update(
     tmp_path: Path,
 ) -> None:
@@ -223,38 +241,13 @@ def test_refreshing_migrated_conflict_keeps_single_origin_and_count(
                 "apply_operations",
                 {
                     "operations": [
-                        {
-                            "op": "merge",
-                            "source_ids": [id_a],
-                            "target_id": id_c,
-                            "summary": "Merged A into C",
-                            "body": "Merged A into C body.",
-                        },
+                        _merge_op([id_a], id_c, "Merged A into C"),
                         {"op": "record_conflict", "id_a": id_c, "id_b": id_b},
-                        {
-                            "op": "resolve_conflict",
-                            "id_a": id_a,
-                            "id_b": id_b,
-                            "action": "dismiss",
-                        },
-                        {
-                            "op": "merge",
-                            "source_ids": [id_d],
-                            "target_id": id_f,
-                            "summary": "Merged D into F",
-                            "body": "Merged D into F body.",
-                        },
+                        _resolve_op(id_a, id_b, "dismiss"),
+                        _merge_op([id_d], id_f, "Merged D into F"),
                         {"op": "record_conflict", "id_a": id_f, "id_b": id_e},
-                        {
-                            "op": "resolve_conflict",
-                            "id_a": id_f,
-                            "id_b": id_e,
-                            "action": "dismiss",
-                        },
-                        {"op": "file", "id": id_b, "channels": ["global"]},
-                        {"op": "file", "id": id_c, "channels": ["global"]},
-                        {"op": "file", "id": id_e, "channels": ["global"]},
-                        {"op": "file", "id": id_f, "channels": ["global"]},
+                        _resolve_op(id_f, id_e, "dismiss"),
+                        *_file_ops(id_b, id_c, id_e, id_f),
                     ]
                 },
             )
@@ -285,19 +278,8 @@ def test_resolve_conflict_rejects_redirected_loser_but_allows_self_collapse(
                 "apply_operations",
                 {
                     "operations": [
-                        {
-                            "op": "merge",
-                            "source_ids": [id_a],
-                            "target_id": id_c,
-                            "summary": "Merged A into C",
-                            "body": "Merged A into C body.",
-                        },
-                        {
-                            "op": "resolve_conflict",
-                            "id_a": id_a,
-                            "id_b": id_b,
-                            "action": "keep_b",
-                        },
+                        _merge_op([id_a], id_c, "Merged A into C"),
+                        _resolve_op(id_a, id_b, "keep_b"),
                     ]
                 },
             )
@@ -326,12 +308,7 @@ def test_resolve_conflict_rejects_redirected_loser_but_allows_self_collapse(
                                 },
                             ],
                         },
-                        {
-                            "op": "resolve_conflict",
-                            "id_a": id_a,
-                            "id_b": id_b,
-                            "action": "keep_b",
-                        },
+                        _resolve_op(id_a, id_b, "keep_b"),
                     ]
                 },
             )
@@ -342,21 +319,9 @@ def test_resolve_conflict_rejects_redirected_loser_but_allows_self_collapse(
                 "apply_operations",
                 {
                     "operations": [
-                        {
-                            "op": "merge",
-                            "source_ids": [id_a],
-                            "target_id": id_b,
-                            "summary": "Merged A into B",
-                            "body": "Merged A into B body.",
-                        },
-                        {
-                            "op": "resolve_conflict",
-                            "id_a": id_a,
-                            "id_b": id_b,
-                            "action": "keep_b",
-                        },
-                        {"op": "file", "id": id_b, "channels": ["global"]},
-                        {"op": "file", "id": id_c, "channels": ["global"]},
+                        _merge_op([id_a], id_b, "Merged A into B"),
+                        _resolve_op(id_a, id_b, "keep_b"),
+                        *_file_ops(id_b, id_c),
                     ]
                 },
             )
@@ -395,43 +360,13 @@ def test_chained_merge_intermediate_dismiss_and_deleted_loser_keep_a(
                 "apply_operations",
                 {
                     "operations": [
-                        {
-                            "op": "merge",
-                            "source_ids": [id_a],
-                            "target_id": id_b,
-                            "summary": "Merged A into B",
-                            "body": "Merged A into B body.",
-                        },
-                        {
-                            "op": "merge",
-                            "source_ids": [id_b],
-                            "target_id": id_c,
-                            "summary": "Merged B into C",
-                            "body": "Merged B into C body.",
-                        },
-                        {
-                            "op": "resolve_conflict",
-                            "id_a": id_b,
-                            "id_b": id_x,
-                            "action": "dismiss",
-                        },
-                        {
-                            "op": "merge",
-                            "source_ids": [id_d],
-                            "target_id": id_f,
-                            "summary": "Merged D into F",
-                            "body": "Merged D into F body.",
-                        },
+                        _merge_op([id_a], id_b, "Merged A into B"),
+                        _merge_op([id_b], id_c, "Merged B into C"),
+                        _resolve_op(id_b, id_x, "dismiss"),
+                        _merge_op([id_d], id_f, "Merged D into F"),
                         {"op": "delete_item", "id": id_e, "reason": "obsolete"},
-                        {
-                            "op": "resolve_conflict",
-                            "id_a": id_d,
-                            "id_b": id_e,
-                            "action": "keep_a",
-                        },
-                        {"op": "file", "id": id_c, "channels": ["global"]},
-                        {"op": "file", "id": id_x, "channels": ["global"]},
-                        {"op": "file", "id": id_f, "channels": ["global"]},
+                        _resolve_op(id_d, id_e, "keep_a"),
+                        *_file_ops(id_c, id_x, id_f),
                     ]
                 },
             )
@@ -448,3 +383,49 @@ def test_chained_merge_intermediate_dismiss_and_deleted_loser_keep_a(
     assert (synced / item_rel_path(id_x)).exists()
     assert (synced / item_rel_path(id_f)).exists()
     assert not (synced / item_rel_path(id_e)).exists()
+
+
+def test_collapse_merge_requires_target_h7_and_delete_before_merge_resolves_target(
+    tmp_path: Path,
+) -> None:
+    synced, _, code, cfg = _setup_pools(tmp_path)
+    state = cfg.paths.state_dir
+    id_a = _add_card(synced, Pool.SYNCED, state, code, "a")
+    id_b = _add_card(synced, Pool.SYNCED, state, code, "b", revises=(id_a,))
+    id_c = _add_card(synced, Pool.SYNCED, state, code, "c")
+    errors: list[str] = []
+
+    def runner(req: OrganizerRequest) -> OrganizerResult:
+        with CompactorMcpClient(req.mcp_server) as mcp:
+            _verify(mcp, [id_a, id_b])
+            bad = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        _merge_op([id_a, id_b], id_c, "Merged A+B into C"),
+                        *_file_ops(id_c),
+                    ]
+                },
+            )
+            assert bad.is_error
+            errors.append(bad.text)
+            _verify(mcp, [id_c])
+            ok = mcp.call(
+                "apply_operations",
+                {
+                    "operations": [
+                        {"op": "delete_item", "id": id_b, "reason": "obsolete"},
+                        _merge_op([id_a], id_c, "Merged A into C"),
+                        _resolve_op(id_c, id_b, "keep_a"),
+                        *_file_ops(id_c),
+                    ]
+                },
+            )
+            assert not ok.is_error, ok.text
+        return OrganizerResult(reply="Verified collapse H7 and delete-before-merge.")
+
+    _flush(synced, None, code, cfg, runner)
+    assert "H7 conflict gate blocked" in errors[0]
+    assert _raw_conflicts(synced, Pool.SYNCED) == ()
+    assert (synced / item_rel_path(id_c)).exists()
+    assert not (synced / item_rel_path(id_b)).exists()
