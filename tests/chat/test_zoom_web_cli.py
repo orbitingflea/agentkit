@@ -193,6 +193,93 @@ def test_the_connector_exits_when_the_meeting_ends(
         monkeypatch.setenv(ENV_T3_TOKEN, t3.token)
         path = write_config(tmp_path, _base_config(tmp_path, t3.base_url))
         stop.start()
-        assert cli_entrypoint(["--config", str(path), "--cdp-url", cdp.cdp_url]) == 0
-        assert not stop.finished.is_set()
-        stop.cancel()
+        try:
+            assert (
+                cli_entrypoint(["--config", str(path), "--cdp-url", cdp.cdp_url]) == 0
+            )
+            assert not stop.finished.is_set()
+        finally:
+            stop.cancel()
+
+
+def test_stalled_delivery_does_not_keep_chrome_or_connector_alive_past_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentkit.chat._zoom_web_cli as zoom_cli
+    import agentkit.chat.zoom_web as zoom_web_mod
+
+    monkeypatch.setattr(zoom_web_mod, "_LAST_MESSAGES_TIMEOUT_S", 0.2)
+    polls = itertools.count()
+    chrome_closed = threading.Event()
+    chrome_wait_release = threading.Event()
+
+    with contextlib.closing(FakeT3()) as t3, FakeCdpServer() as cdp:
+        t3.threads["sess-1"] = {
+            "id": "sess-1",
+            "title": "Sync",
+            "runtimeMode": "approval-required",
+            "messages": [],
+        }
+
+        def on_eval(_expr: str) -> dict[str, Any]:
+            n = next(polls)
+            if n == 0:
+                return {
+                    "url": "https://app.zoom.us/wc/1234567890/join",
+                    "title": "Sync - Zoom",
+                    "inMeeting": True,
+                    "hasEnded": False,
+                    "chatInputReady": True,
+                    "chatMessages": [],
+                }
+            t3.hang = True
+            return {
+                "url": "https://app.zoom.us/wc/1234567890/join",
+                "title": "Sync - Zoom",
+                "inMeeting": True,
+                "hasEnded": True,
+                "chatInputReady": True,
+                "chatMessages": [
+                    {
+                        "id": "final-1",
+                        "sender": "Alice",
+                        "text": "final message before stall",
+                    }
+                ],
+            }
+
+        cdp.on_evaluate = on_eval
+
+        class FakeChrome:
+            def __init__(self, **_kwargs: Any) -> None:
+                self.cdp_url = cdp.cdp_url
+
+            def __enter__(self) -> FakeChrome:
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                self.close()
+
+            def wait(self, timeout: float | None = None) -> int | None:
+                chrome_wait_release.wait(timeout)
+                return 0
+
+            def close(self) -> None:
+                chrome_closed.set()
+                chrome_wait_release.set()
+
+        monkeypatch.setattr(zoom_cli, "VisibleChromeProcess", FakeChrome)
+        monkeypatch.setenv(ENV_T3_TOKEN, t3.token)
+        cfg = _base_config(tmp_path, t3.base_url)
+        cfg["t3code"]["timeout"] = 10.0
+        path = write_config(tmp_path, cfg)
+
+        started = time.monotonic()
+        try:
+            rc = cli_entrypoint(["--config", str(path), "--session-id", "sess-1"])
+        finally:
+            chrome_wait_release.set()
+        elapsed = time.monotonic() - started
+        assert rc == 0
+        assert chrome_closed.is_set()
+        assert elapsed < 3.0

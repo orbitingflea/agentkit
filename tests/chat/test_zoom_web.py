@@ -409,6 +409,7 @@ def test_the_end_of_the_meeting_delivers_the_last_words_and_stops(
     tmp_path: Path,
 ) -> None:
     is_sending, can_send = threading.Event(), threading.Event()
+    stop = threading.Event()
 
     texts: list[str] = []
 
@@ -424,22 +425,56 @@ def test_the_end_of_the_meeting_delivers_the_last_words_and_stops(
     with chat(tmp_path, adapter, runtime) as (_, router):
         adapter.bind(router)
         poll(adapter)
-        running = threading.Thread(target=adapter.run, args=(threading.Event(),))
+        running = threading.Thread(target=adapter.run, args=(stop,))
         running.start()
-        adapter.push_audio_pcm(tone(0.6))
-        dom.state = replace(
-            live,
-            has_ended=True,
-            chat_messages=(ZoomChatMessage("c1", "Alice", "bye"),),
-        )
-        assert is_sending.wait(5)
-        running.join(0.3)
-        assert running.is_alive()
-        can_send.set()
-        running.join(5)
-        assert not running.is_alive()
+        try:
+            adapter.push_audio_pcm(tone(0.6))
+            dom.state = replace(
+                live,
+                has_ended=True,
+                chat_messages=(ZoomChatMessage("c1", "Alice", "bye"),),
+            )
+            assert is_sending.wait(5)
+            running.join(0.3)
+            assert running.is_alive()
+            can_send.set()
+            running.join(5)
+            assert not running.is_alive()
+        finally:
+            can_send.set()
+            stop.set()
+            running.join(5)
         assert len(runtime.audio) == 1
         assert "[chat] Alice: bye" in "".join(texts)
+
+
+def test_meeting_end_saves_final_chat_after_controls_disappear(
+    tmp_path: Path,
+) -> None:
+    live = ZoomPageState(in_meeting=True, chat_input_ready=True)
+    dom = FakeZoomDom(live)
+    runtime = HearingRuntime()
+    adapter = ZoomWebAdapter(dom=dom, meeting_key="zoom-1", poll_interval=0.02)
+    stop = threading.Event()
+    with chat(tmp_path, adapter, runtime) as (core, router):
+        adapter.bind(router)
+        poll(adapter)
+        running = threading.Thread(target=adapter.run, args=(stop,))
+        running.start()
+        try:
+            dom.state = ZoomPageState(
+                in_meeting=False,
+                has_ended=True,
+                chat_messages=(ZoomChatMessage("c-last", "Alice", "see you tomorrow"),),
+            )
+            running.join(5)
+            assert not running.is_alive()
+        finally:
+            stop.set()
+            running.join(5)
+        stored = [m.text for m in core.list_messages("zoom-web", "zoom-1")]
+        assert stored == ["[chat] Alice: see you tomorrow"]
+        assert any("see you tomorrow" in text for _, text, _ in runtime.calls)
 
 
 def test_concurrent_tick_and_flush_serialize_waiting_chat_and_room_reads(

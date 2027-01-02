@@ -317,3 +317,42 @@ def test_t3_client_rejects_control_chars_in_token_without_leaking(
     with pytest.raises(ValueError, match="control characters") as excinfo:
         t3_client_mod.T3Client(base_url="http://127.0.0.1:8787", token=bad_token)
     assert "secret-val" not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("stage", ["rpc", "upload", "retry"])
+def test_t3_client_close_aborts_in_flight_calls_and_rejects_new_ones(
+    fake: FakeT3, tmp_path: Any, stage: str
+) -> None:
+    import threading
+
+    runtime = make_t3_runtime(
+        fake,
+        timeout=10.0,
+        retry_delays=(10.0,) if stage == "retry" else (0.0,),
+    )
+    thread_id = runtime.start("")
+    if stage == "rpc":
+        fake.hang = True
+    elif stage == "upload":
+        fake.upload_delay = 5.0
+    else:
+        fake.ticket_statuses.append(503)
+
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFFdata")
+    timer = threading.Timer(0.15, runtime.close)
+    timer.start()
+    started = time.monotonic()
+    try:
+        with clip.open("rb") as fp, pytest.raises(RuntimeError, match="closed"):
+            if stage == "upload":
+                runtime.client.upload(("clip.wav", fp))
+            else:
+                runtime.turn(thread_id, "hi", {})
+    finally:
+        timer.cancel()
+        runtime.close()
+    assert time.monotonic() - started < 2.0
+    assert runtime.client.closed
+    with pytest.raises(RuntimeError, match="closed"):
+        runtime.turn(thread_id, "after close", {})
