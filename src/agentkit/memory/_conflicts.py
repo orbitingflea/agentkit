@@ -8,10 +8,9 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
-from agentkit.memory import Item, Pool, ValidationError
 from agentkit.memory._ids import item_sort_key, pool_for_item_id, validate_item_id
 from agentkit.memory._store import load_item, pool_items_dir
-from agentkit.memory._types import _CatalogLineMixin
+from agentkit.memory._types import Item, Pool, ValidationError, _CatalogLineMixin
 from agentkit.memory._yaml import (
     validate_as_of,
     validate_iso_date,

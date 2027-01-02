@@ -8,12 +8,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentkit.memory import V3_DIRNAME, AgentKitMemoryError, Pool, ValidationError
 from agentkit.memory._journal import check_pool_owned, read_locked_pools
 from agentkit.memory._locks import (
     ensure_safe_dir,
     file_lock,
     git_lock_path,
+)
+from agentkit.memory._types import (
+    V3_DIRNAME,
+    AgentKitMemoryError,
+    Pool,
+    ValidationError,
 )
 
 _GIT_ENV_STRIP = (

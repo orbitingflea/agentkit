@@ -10,14 +10,6 @@ from pathlib import Path
 from typing import Literal, cast, get_args
 
 from agentkit._markdown import render
-from agentkit.memory import (
-    ITEM_ID_RE,
-    MAX_CHANNEL_LABEL_CHARS,
-    Pool,
-    RevisionMarker,
-    StoreLayout,
-    ValidationError,
-)
 from agentkit.memory._conflicts import (
     ConflictRecord,
     RedirectEntry,
@@ -44,6 +36,14 @@ from agentkit.memory._store import (
     read_markdown_with_revision,
     resolve_target_pools,
     verify_v3_store,
+)
+from agentkit.memory._types import (
+    ITEM_ID_RE,
+    MAX_CHANNEL_LABEL_CHARS,
+    Pool,
+    RevisionMarker,
+    StoreLayout,
+    ValidationError,
 )
 from agentkit.memory._yaml import (
     parse_frontmatter_fields,

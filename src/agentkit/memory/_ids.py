@@ -9,7 +9,14 @@ import time
 from collections.abc import Collection
 from pathlib import Path
 
-from agentkit.memory import (
+from agentkit.memory._locks import (
+    atomic_write_json,
+    ensure_real_state_dir,
+    file_lock,
+    read_regular_bytes,
+)
+from agentkit.memory._types import (
+    _CROCKFORD_ID_BODY,
     CHANNEL_SLUG_RE,
     HOST_TAG_RE,
     LOCAL_ITEM_ID_RE,
@@ -17,13 +24,6 @@ from agentkit.memory import (
     Pool,
     ValidationError,
 )
-from agentkit.memory._locks import (
-    atomic_write_json,
-    ensure_real_state_dir,
-    file_lock,
-    read_regular_bytes,
-)
-from agentkit.memory._types import _CROCKFORD_ID_BODY
 
 CROCKFORD_ALPHABET: str = "0123456789abcdefghjkmnpqrstvwxyz"
 _CHAR_TO_VAL: dict[str, int] = {ch: idx for idx, ch in enumerate(CROCKFORD_ALPHABET)}

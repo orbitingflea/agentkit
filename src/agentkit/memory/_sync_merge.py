@@ -8,14 +8,6 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from agentkit.memory import (
-    CONFLICTS_FILENAME,
-    ITEMS_DIRNAME,
-    REDIRECTS_FILENAME,
-    V3_DIRNAME,
-    Pool,
-    RevisionMarker,
-)
 from agentkit.memory._conflicts import (
     ConflictRecord,
     canonical_conflict_pair,
@@ -27,6 +19,14 @@ from agentkit.memory._conflicts import (
 from agentkit.memory._ids import item_sort_key
 from agentkit.memory._locks import sha256_bytes
 from agentkit.memory._store import format_item, item_rel_path, parse_item_text
+from agentkit.memory._types import (
+    CONFLICTS_FILENAME,
+    ITEMS_DIRNAME,
+    REDIRECTS_FILENAME,
+    V3_DIRNAME,
+    Pool,
+    RevisionMarker,
+)
 from agentkit.memory._yaml import utc_now_rfc3339
 
 _ITEM_PREFIX = f"{V3_DIRNAME}/{ITEMS_DIRNAME}/"

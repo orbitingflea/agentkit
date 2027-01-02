@@ -18,7 +18,7 @@ agentkit = "agentkit.cli:main"
 discord = ["discord.py>=2.6", "websockets>=15"]
 discord-voice = ["av>=14", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.7,<2.8", "websockets>=15"]
 t3code = ["websockets>=15"]
-dev = ["av>=14", "black", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.7,<2.8", "pyrefly", "pytest", "pyyaml", "ruff", "websockets>=15", "setuptools>=68"]
+dev = ["av>=14", "black", "davey>=0.1.7,<0.2", "discord-ext-voice-recv==0.5.2a179", "discord.py>=2.7,<2.8", "import-linter>=2.18", "pyrefly", "pytest", "pyyaml", "ruff", "websockets>=15", "setuptools>=68"]
 
 [tool.setuptools.dynamic]
 version = {attr = "agentkit.__version__"}
@@ -43,3 +43,465 @@ addopts = "--import-mode=importlib"
 [tool.pyrefly]
 project-includes = ["src", "tests"]
 search-path = ["src", ".", "tests/chat", "tests/agent", "tests/doc", "tests/helper", "tests/memory", "tests/review", "tests/store", "tests/task"]
+
+[tool.importlinter]
+root_package = "agentkit"
+exclude_type_checking_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Feature modules are independent"
+type = "independence"
+modules = [
+    "agentkit.chat",
+    "agentkit.doc",
+    "agentkit.helper",
+    "agentkit.issue",
+    "agentkit.memory",
+    "agentkit.review",
+    "agentkit.store",
+    "agentkit.task",
+]
+ignored_imports = [
+    "agentkit.*.__main__ -> agentkit.cli",
+]
+unmatched_ignored_imports_alerting = "error"
+
+[[tool.importlinter.contracts]]
+name = "Core runtime and shared infrastructure do not depend on feature modules"
+type = "forbidden"
+source_modules = [
+    "agentkit.agent",
+    "agentkit._store_access",
+    "agentkit._issue_tracker",
+]
+forbidden_modules = [
+    "agentkit.chat",
+    "agentkit.doc",
+    "agentkit.helper",
+    "agentkit.issue",
+    "agentkit.memory",
+    "agentkit.review",
+    "agentkit.store",
+    "agentkit.task",
+    "agentkit.cli",
+]
+
+[[tool.importlinter.contracts]]
+name = "Store access does not depend on issue tracker"
+type = "forbidden"
+source_modules = ["agentkit._store_access"]
+forbidden_modules = ["agentkit._issue_tracker"]
+
+[[tool.importlinter.contracts]]
+name = "Shared leaf utilities stay free of runtime and feature modules"
+type = "forbidden"
+source_modules = [
+    "agentkit.modules",
+    "agentkit._markdown",
+    "agentkit._mcp",
+    "agentkit._mcp_http_bridge",
+    "agentkit._numbers",
+    "agentkit._runner",
+    "agentkit._slots",
+    "agentkit._source_hash",
+]
+forbidden_modules = [
+    "agentkit.agent",
+    "agentkit._store_access",
+    "agentkit._issue_tracker",
+    "agentkit.cli",
+    "agentkit.chat",
+    "agentkit.doc",
+    "agentkit.helper",
+    "agentkit.issue",
+    "agentkit.memory",
+    "agentkit.review",
+    "agentkit.store",
+    "agentkit.task",
+]
+
+[[tool.importlinter.contracts]]
+name = "Agent-free feature modules do not depend on agentkit.agent"
+type = "forbidden"
+source_modules = [
+    "agentkit.chat",
+    "agentkit.issue",
+    "agentkit.task",
+]
+forbidden_modules = [
+    "agentkit.agent",
+]
+ignored_imports = [
+    "agentkit.chat.__main__ -> agentkit.cli",
+    "agentkit.issue.__main__ -> agentkit.cli",
+    "agentkit.task.__main__ -> agentkit.cli",
+    "agentkit._issue_tracker._folder -> agentkit.agent._file_lock",
+]
+unmatched_ignored_imports_alerting = "error"
+
+[[tool.importlinter.contracts]]
+name = "Review subpackage layering"
+type = "layers"
+containers = ["agentkit.review"]
+layers = [
+    "_cli",
+    "_pr | _egress",
+    "_workflow",
+    "_workspace | _config",
+]
+ignored_imports = [
+    "agentkit.review -> agentkit.review._pr",
+    "agentkit.review -> agentkit.review._workflow",
+]
+unmatched_ignored_imports_alerting = "error"
+
+[[tool.importlinter.contracts]]
+name = "Memory storage core does not depend on orchestration or CLI layers"
+type = "forbidden"
+as_packages = false
+source_modules = [
+    "agentkit.memory._types",
+    "agentkit.memory._ids",
+    "agentkit.memory._yaml",
+    "agentkit.memory._locks",
+    "agentkit.memory._quota",
+    "agentkit.memory._store",
+    "agentkit.memory._routing",
+    "agentkit.memory._conflicts",
+    "agentkit.memory._journal",
+    "agentkit.memory._lint",
+    "agentkit.memory._source",
+    "agentkit.memory._config",
+    "agentkit.memory._publish_gates",
+    "agentkit.memory._publish",
+    "agentkit.memory._sync_merge",
+    "agentkit.memory._git_commit",
+    "agentkit.memory._session_state",
+]
+forbidden_modules = [
+    "agentkit.memory",
+    "agentkit.memory._cli",
+    "agentkit.memory._cli_ops",
+    "agentkit.memory._cli_parser",
+    "agentkit.memory._compactor",
+    "agentkit.memory._compactor_context",
+    "agentkit.memory._compactor_due",
+    "agentkit.memory._compactor_mcp",
+    "agentkit.memory._compactor_ops",
+    "agentkit.memory._compactor_plan",
+    "agentkit.memory._compactor_scheduler",
+    "agentkit.memory._compactor_slice",
+    "agentkit.memory._compactor_tool_state",
+    "agentkit.memory._compactor_tools",
+    "agentkit.memory._compactor_wake",
+    "agentkit.memory._extract",
+    "agentkit.memory._extract_io",
+    "agentkit.memory._extract_validate",
+    "agentkit.memory._drain",
+    "agentkit.memory._bookmarks",
+    "agentkit.memory._spawn",
+    "agentkit.memory._hooks",
+    "agentkit.memory._hook_policy",
+    "agentkit.memory._selector_check",
+    "agentkit.memory._selector_format",
+    "agentkit.memory._selector_parse",
+    "agentkit.memory._selector_runtime",
+    "agentkit.memory._selector_snapshot",
+    "agentkit.memory._delivery",
+    "agentkit.memory._delivery_state",
+    "agentkit.memory._pool_server",
+    "agentkit.memory._pool_sync",
+    "agentkit.memory._runners",
+    "agentkit.memory._builtin_runner",
+    "agentkit.memory._move",
+    "agentkit.memory._ops",
+    "agentkit.memory._prompts",
+    "agentkit.memory._replay",
+    "agentkit.memory._session",
+    "agentkit.memory._session_lifecycle",
+    "agentkit.memory._stats",
+    "agentkit.memory._stats_signals",
+    "agentkit.memory._sync_git",
+    "agentkit.memory._transcript_window",
+    "agentkit.memory._write",
+    "agentkit.memory._write_lint",
+    "agentkit.memory.helper_plugin",
+]
+
+[[tool.importlinter.contracts]]
+name = "Chat core and router do not depend on T3 runtime adapter"
+type = "forbidden"
+source_modules = [
+    "agentkit.chat._core",
+    "agentkit.chat._core_outbox",
+    "agentkit.chat._router",
+    "agentkit.chat._router_core",
+    "agentkit.chat._router_engine",
+    "agentkit.chat._router_store",
+    "agentkit.chat.router",
+    "agentkit.chat._store",
+    "agentkit.chat._store_cache",
+    "agentkit.chat._log",
+    "agentkit.chat._adapter_port",
+    "agentkit.chat._runtime_port",
+    "agentkit.chat._lifecycle",
+    "agentkit.chat._types",
+    "agentkit.chat._validate",
+]
+forbidden_modules = [
+    "agentkit.chat._t3_bridge",
+    "agentkit.chat._t3_client",
+    "agentkit.chat._t3_failures",
+    "agentkit.chat._t3_runtime",
+    "agentkit.chat._t3_voice",
+    "agentkit.chat._t3_watcher",
+    "agentkit.chat.t3code",
+]
+
+[[tool.importlinter.contracts]]
+name = "Chat transport adapters are independent"
+type = "independence"
+modules = [
+    "agentkit.chat.discord",
+    "agentkit.chat.discord_voice",
+    "agentkit.chat.zulip",
+    "agentkit.chat.wecom",
+    "agentkit.chat.meeting",
+    "agentkit.chat.zoom_web",
+    "agentkit.chat.web",
+]
+
+[[tool.importlinter.contracts]]
+name = "Discord adapter modules stay private to Discord"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._discord_backfill",
+    "agentkit.chat._discord_catchup",
+    "agentkit.chat._discord_chunks",
+    "agentkit.chat._discord_cli",
+    "agentkit.chat._discord_create",
+    "agentkit.chat._discord_directory",
+    "agentkit.chat._discord_events",
+    "agentkit.chat._discord_ingest",
+    "agentkit.chat._discord_loop",
+    "agentkit.chat._discord_names",
+    "agentkit.chat._discord_ready",
+    "agentkit.chat._discord_settings",
+    "agentkit.chat._discord_taskboard",
+    "agentkit.chat._discord_voice_audio",
+    "agentkit.chat._discord_voice_cli",
+    "agentkit.chat._discord_voice_room",
+    "agentkit.chat._discord_wire",
+    "agentkit.chat.discord",
+    "agentkit.chat.discord_voice",
+]
+allowed_importers = [
+    "agentkit.chat._discord_backfill",
+    "agentkit.chat._discord_catchup",
+    "agentkit.chat._discord_chunks",
+    "agentkit.chat._discord_cli",
+    "agentkit.chat._discord_create",
+    "agentkit.chat._discord_directory",
+    "agentkit.chat._discord_events",
+    "agentkit.chat._discord_ingest",
+    "agentkit.chat._discord_loop",
+    "agentkit.chat._discord_names",
+    "agentkit.chat._discord_ready",
+    "agentkit.chat._discord_settings",
+    "agentkit.chat._discord_taskboard",
+    "agentkit.chat._discord_voice_audio",
+    "agentkit.chat._discord_voice_cli",
+    "agentkit.chat._discord_voice_room",
+    "agentkit.chat._discord_wire",
+    "agentkit.chat.discord",
+    "agentkit.chat.discord_voice",
+]
+
+[[tool.importlinter.contracts]]
+name = "Zulip adapter modules stay private to Zulip"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._zulip_cli",
+    "agentkit.chat._zulip_events",
+    "agentkit.chat._zulip_http",
+    "agentkit.chat._zulip_ingest",
+    "agentkit.chat._zulip_outbound",
+    "agentkit.chat._zulip_read",
+    "agentkit.chat._zulip_settings",
+    "agentkit.chat._zulip_sync",
+    "agentkit.chat._zulip_typing",
+    "agentkit.chat._zulip_wire",
+    "agentkit.chat.zulip",
+]
+allowed_importers = [
+    "agentkit.chat._zulip_cli",
+    "agentkit.chat._zulip_events",
+    "agentkit.chat._zulip_http",
+    "agentkit.chat._zulip_ingest",
+    "agentkit.chat._zulip_outbound",
+    "agentkit.chat._zulip_read",
+    "agentkit.chat._zulip_settings",
+    "agentkit.chat._zulip_sync",
+    "agentkit.chat._zulip_typing",
+    "agentkit.chat._zulip_wire",
+    "agentkit.chat.zulip",
+]
+
+[[tool.importlinter.contracts]]
+name = "WeCom adapter modules stay private to WeCom"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._wecom_cli",
+    "agentkit.chat._wecom_history",
+    "agentkit.chat._wecom_mcp",
+    "agentkit.chat._wecom_wire",
+    "agentkit.chat._wecom_ws",
+    "agentkit.chat.wecom",
+]
+allowed_importers = [
+    "agentkit.chat._wecom_cli",
+    "agentkit.chat._wecom_history",
+    "agentkit.chat._wecom_mcp",
+    "agentkit.chat._wecom_wire",
+    "agentkit.chat._wecom_ws",
+    "agentkit.chat.wecom",
+]
+
+[[tool.importlinter.contracts]]
+name = "Meeting adapter modules stay private to Meeting"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._meeting_attendee",
+    "agentkit.chat._meeting_cli",
+    "agentkit.chat._meeting_server",
+    "agentkit.chat._meeting_zoom_oauth",
+    "agentkit.chat.meeting",
+]
+allowed_importers = [
+    "agentkit.chat._meeting_attendee",
+    "agentkit.chat._meeting_cli",
+    "agentkit.chat._meeting_server",
+    "agentkit.chat._meeting_zoom_oauth",
+    "agentkit.chat.meeting",
+]
+
+[[tool.importlinter.contracts]]
+name = "Zoom web adapter modules stay private to Zoom web"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._zoom_web_audio",
+    "agentkit.chat._zoom_web_cdp",
+    "agentkit.chat._zoom_web_cli",
+    "agentkit.chat._zoom_web_dom",
+    "agentkit.chat.zoom_web",
+]
+allowed_importers = [
+    "agentkit.chat._zoom_web_audio",
+    "agentkit.chat._zoom_web_cdp",
+    "agentkit.chat._zoom_web_cli",
+    "agentkit.chat._zoom_web_dom",
+    "agentkit.chat.zoom_web",
+]
+
+[[tool.importlinter.contracts]]
+name = "Web adapter modules stay private to Web"
+type = "protected"
+as_packages = false
+protected_modules = [
+    "agentkit.chat._web_adapter",
+    "agentkit.chat._web_cli",
+    "agentkit.chat._web_handler",
+    "agentkit.chat._web_http",
+    "agentkit.chat.web",
+]
+allowed_importers = [
+    "agentkit.chat._web_adapter",
+    "agentkit.chat._web_cli",
+    "agentkit.chat._web_handler",
+    "agentkit.chat._web_http",
+    "agentkit.chat.web",
+]
+ignored_imports = [
+    "agentkit.chat._meeting_server -> agentkit.chat._web_http",
+]
+unmatched_ignored_imports_alerting = "error"
+
+[[tool.importlinter.contracts]]
+name = "Store internal layers"
+type = "layers"
+containers = ["agentkit.store"]
+layers = [
+    "_cli",
+    "_server",
+    "_storage",
+    "_export",
+    "_sync",
+    "_archive",
+]
+
+[[tool.importlinter.contracts]]
+name = "Store access internal layers"
+type = "layers"
+containers = ["agentkit._store_access"]
+layers = [
+    "_sessions",
+    "_transcript",
+    "_client | _http",
+    "_delta | _tokens",
+    "_core",
+    "_types",
+]
+
+[[tool.importlinter.contracts]]
+name = "Task internal layers"
+type = "layers"
+containers = ["agentkit.task"]
+layers = [
+    "_cli",
+    "_mcp",
+    "_store | _watch",
+    "_format | _fs",
+    "_types",
+]
+
+[[tool.importlinter.contracts]]
+name = "Issue tracker internal layers"
+type = "layers"
+containers = ["agentkit._issue_tracker"]
+layers = [
+    "_open",
+    "_client | _server",
+    "_folder",
+    "_types",
+]
+
+[[tool.importlinter.contracts]]
+name = "Doc internal layers"
+type = "layers"
+containers = ["agentkit.doc"]
+layers = [
+    "_cli",
+    "_init",
+    "_patrol | _sync | _check",
+    "_git",
+    "_state",
+    "_config",
+]
+
+[[tool.importlinter.contracts]]
+name = "Helper internal layers"
+type = "layers"
+containers = ["agentkit.helper"]
+layers = [
+    "_cli",
+    "_stateful | _stateless | _workers",
+    "_batch",
+    "_root | _reply | _transcript | _slots",
+    "_launch | _config | _active | _deliver",
+    "_fs",
+]

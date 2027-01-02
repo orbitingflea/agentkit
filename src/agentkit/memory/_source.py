@@ -19,12 +19,12 @@ from agentkit._source_hash import (
 )
 from agentkit._store_access._sessions import fetch_session_excerpt
 from agentkit.agent import ResolvedSessionExcerpt, resolve_session_source_excerpt
-from agentkit.memory import AgentKitMemoryError, ValidationError
 from agentkit.memory._locks import (
     HEX64_RE,
     iter_jsonl,
 )
 from agentkit.memory._session_state import _append_jsonl
+from agentkit.memory._types import AgentKitMemoryError, ValidationError
 
 DEFAULT_MAX_EXCERPT_CHARS: int = 4000
 

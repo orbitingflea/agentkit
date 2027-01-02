@@ -8,18 +8,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentkit.memory import (
-    CONFLICTS_FILENAME,
-    ITEMS_DIRNAME,
-    REDIRECTS_FILENAME,
-    V3_DIRNAME,
-    AgentKitMemoryError,
-    GateError,
-    LintIssue,
-    Pool,
-    RevisionMarker,
-    ValidationError,
-)
 from agentkit.memory._conflicts import (
     ConflictRecord,
     RedirectEntry,
@@ -38,6 +26,18 @@ from agentkit.memory._source import (
     parse_source_ref,
 )
 from agentkit.memory._store import item_rel_path, parse_item_text, verify_v3_store
+from agentkit.memory._types import (
+    CONFLICTS_FILENAME,
+    ITEMS_DIRNAME,
+    REDIRECTS_FILENAME,
+    V3_DIRNAME,
+    AgentKitMemoryError,
+    GateError,
+    LintIssue,
+    Pool,
+    RevisionMarker,
+    ValidationError,
+)
 
 
 def _is_all_legacy(raw: bytes | None, item_id: str) -> bool:

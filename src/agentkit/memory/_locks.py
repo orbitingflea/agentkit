@@ -17,7 +17,7 @@ from agentkit._slots import atomic_write_bytes as _atomic_write_bytes
 from agentkit._slots import open_private_file
 from agentkit._source_hash import open_regular as _open_regular
 from agentkit._source_hash import read_regular_bytes
-from agentkit.memory import AgentKitMemoryError, Pool
+from agentkit.memory._types import AgentKitMemoryError, Pool
 
 PoolLockMode = Literal["sh", "ex"]
 

@@ -6,7 +6,7 @@ import datetime
 import json
 import re
 
-from agentkit.memory import ValidationError
+from agentkit.memory._types import ValidationError
 
 _KEY_LINE_RE: re.Pattern[str] = re.compile(r"^([a-z][a-z0-9_]*):(.*)$")
 _LIST_ITEM_RE: re.Pattern[str] = re.compile(r"^(\s*)-\s+(.*)$")

@@ -11,14 +11,6 @@ from pathlib import Path
 from typing import Any
 
 from agentkit._slots import fsync_dir
-from agentkit.memory import (
-    TMP_DIRNAME,
-    V3_DIRNAME,
-    AgentKitMemoryError,
-    ExternalMutationError,
-    Pool,
-    ValidationError,
-)
 from agentkit.memory._locks import (
     atomic_write_bytes,
     atomic_write_json,
@@ -29,6 +21,14 @@ from agentkit.memory._locks import (
     sha256_bytes,
     sha256_file_if_exists,
     state_subdir,
+)
+from agentkit.memory._types import (
+    TMP_DIRNAME,
+    V3_DIRNAME,
+    AgentKitMemoryError,
+    ExternalMutationError,
+    Pool,
+    ValidationError,
 )
 
 _TX_DIRNAME = "tx"
