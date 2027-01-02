@@ -337,3 +337,105 @@ def test_upload_session_with_include_runners_backs_up_logical_and_physical(
     assert b"native reply" in client.download_bytes_by_alias(
         f"native-trace:{NAT_WORKER}"
     )
+
+    serve_t3(
+        monkeypatch,
+        lambda *a, **kw: ProcOutcome(1, b"", b"offline", False, False),
+    )
+    discovered = list_session_runners(LOGICAL)
+    assert discovered.source == "store"
+    assert [r.name for r in discovered.runners] == ["main", "worker-a"]
+    assert any(ref.session_id == NAT_WORKER for ref in discovered.native_sessions)
+
+
+def test_store_discovery_handles_plain_trace_rejects_unowned_and_enriches_workers(
+    put: Put, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve_t3(
+        monkeypatch,
+        lambda *a, **kw: ProcOutcome(1, b"", b"offline", False, False),
+    )
+    unowned = "thread:store:unowned-1"
+    put(
+        f"t3-trace:{unowned}",
+        json.dumps(
+            {
+                "items": [],
+                "sessionViewV1": {
+                    "nativeSessions": [{"provider": "claude", "sessionId": NAT_1}]
+                },
+            }
+        ).encode(),
+        T3_TRANSCRIPT_CONTENT_TYPE,
+    )
+    with pytest.raises(SessionViewError):
+        list_session_runners(unowned)
+
+    plain = "thread:store:plain-1"
+    put(
+        f"t3-trace:{plain}",
+        json.dumps({"thread": {"threadId": plain}, "items": []}).encode(),
+        T3_TRANSCRIPT_CONTENT_TYPE,
+    )
+    plain_info = list_session_runners(plain)
+    assert plain_info.source == "store"
+    assert [r.name for r in plain_info.runners] == ["main"]
+    assert plain_info.native_sessions == ()
+
+    data = t3_fixture(LOGICAL)
+    data["tables"]["fork_logical_session_runners"] = [
+        {
+            "thread_id": LOGICAL,
+            "runner_id": "primary",
+            "role": "primary",
+            "physical_thread_id": LOGICAL,
+            "status": "active",
+            "name": "main",
+        },
+        {
+            "thread_id": LOGICAL,
+            "runner_id": "wrk-2",
+            "role": "worker",
+            "physical_thread_id": WORKER_PHYS,
+            "status": "active",
+            "name": "worker-b",
+        },
+    ]
+    put(
+        f"t3thread1:{LOGICAL}",
+        (t3_encode(data) + "\n").encode(),
+        T3_ARCHIVE_CONTENT_TYPE,
+    )
+    put(
+        f"t3-trace:{WORKER_PHYS}",
+        json.dumps(
+            {
+                "thread": {"threadId": WORKER_PHYS},
+                "items": [],
+                "sessionViewV1": {
+                    "nativeSessions": [{"provider": "codex", "sessionId": NAT_2}]
+                },
+            }
+        ).encode(),
+        T3_TRANSCRIPT_CONTENT_TYPE,
+    )
+    put(
+        f"codex:{NAT_2}",
+        _codex_timed(
+            "worker native ask",
+            "worker native reply",
+            "2026-01-01T00:06:00Z",
+            "2026-01-01T00:06:10Z",
+        ),
+        JSONL_TRANSCRIPT_CONTENT_TYPE,
+    )
+    enriched = list_session_runners(LOGICAL)
+    worker = next(r for r in enriched.runners if r.name == "worker-b")
+    assert [ref.session_id for ref in worker.native_sessions] == [NAT_2]
+    drilled = read_session_view(
+        thread_id=LOGICAL, runner="worker-b", native_session=NAT_2, view="messages"
+    )
+    assert [e.text for e in drilled.events] == [
+        "worker native ask",
+        "worker native reply",
+    ]

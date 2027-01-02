@@ -39,17 +39,19 @@ from agentkit.agent._view_archive_t3 import read_t3_archive
 from agentkit.agent._view_chat import READER_TEMPLATES
 from agentkit.agent._view_logical import (
     parse_session_view_native_sessions,
+    parse_session_view_runners,
     select_native_session,
     select_runner,
+    union_native_sessions,
 )
 from agentkit.agent._view_logical_sources import (
     list_session_runners,
     merge_native_views,
     read_native_session_view,
+    read_sqlite_logical_session,
 )
-from agentkit.agent._view_snapshot import make_t3_view, read_file_session_view
+from agentkit.agent._view_snapshot import make_t3_view, read_match_session_view
 from agentkit.agent._view_types import (
-    SessionSourceKind,
     SessionView,
     SessionViewKind,
     check_positive_int,
@@ -65,13 +67,27 @@ class _ArchiveKeys(NamedTuple):
     sessions: tuple[tuple[str | None, str], ...] = ()
 
 
-def _archive_keys(metadata: Mapping[str, Any]) -> _ArchiveKeys | None:
-    if "nativeSessions" not in metadata:
-        return _ArchiveKeys("primary") if metadata.get("empty") is True else None
-    refs = parse_session_view_native_sessions(metadata["nativeSessions"])
+def _mapped_keys(refs: Any) -> _ArchiveKeys:
     return _ArchiveKeys(
         "mapped", tuple(sorted((ref.provider, ref.session_id) for ref in refs))
     )
+
+
+def _archive_keys(metadata: Mapping[str, Any]) -> _ArchiveKeys | None:
+    has_native = "nativeSessions" in metadata
+    has_runners = "runners" in metadata
+    if not has_native and not has_runners:
+        return _ArchiveKeys("primary") if metadata.get("empty") is True else None
+    native = (
+        parse_session_view_native_sessions(metadata["nativeSessions"])
+        if has_native
+        else ()
+    )
+    runners = parse_session_view_runners("", metadata) if has_runners else ()
+    refs = union_native_sessions(runners, native)
+    if not refs and not has_native:
+        return _ArchiveKeys("primary") if metadata.get("empty") is True else None
+    return _mapped_keys(refs)
 
 
 def make_t3_request(
@@ -160,7 +176,7 @@ def _read_t3_session_view(
     )
     keys = (
         _archive_keys(answer["metadata"])
-        if answer["is_empty"] and answer["error"] is None
+        if clean_env is None and answer["is_empty"] and answer["error"] is None
         else None
     )
     return make_t3_view(answer, view), keys
@@ -185,7 +201,7 @@ def _read_thread_archive(
         if config.archive_index is not None
         else None
     )
-    if keys.mode != "direct" and len(sessions) > 1 and not merge_native:
+    if keys.mode != "direct" and len(sessions) > 1:
         archived = read_t3_archive(
             config,
             thread_id,
@@ -215,7 +231,7 @@ def _read_thread_archive(
             parts.setdefault("located", []).append((provider, uid))
             matched.append((provider, uid, match))
             continue
-        result = _read_file_session_view(
+        result = read_match_session_view(
             match,
             source="archive",
             view=view,
@@ -237,7 +253,7 @@ def _read_thread_archive(
     ):
         decoded_parts: list[tuple[str | None, str, SessionView]] = []
         for provider, uid, match in matched:
-            result = _read_file_session_view(
+            result = read_match_session_view(
                 match,
                 source="archive",
                 view=view,
@@ -349,30 +365,6 @@ def _read_stored_file(
     )
 
 
-def _read_file_session_view(
-    file: Path | ArchiveMatch,
-    *,
-    source: SessionSourceKind,
-    view: SessionViewKind,
-    start_line: int,
-    end_line: int | None,
-    limit: int | None,
-) -> SessionView:
-    match = file if isinstance(file, ArchiveMatch) else ArchiveMatch(file)
-    session_view = read_file_session_view(
-        match.path,
-        match.read() if match.read else None,
-        source=source,
-        view=view,
-        start_line=start_line,
-        end_line=end_line,
-        limit=limit,
-    )
-    if session_view.provider is None and match.provider is not None:
-        return replace(session_view, provider=match.provider)
-    return session_view
-
-
 def _read_local_session_view(
     path: Path | str,
     *,
@@ -388,7 +380,7 @@ def _read_local_session_view(
         raise ConfigError("path must be a non-empty path without NUL")
     file_path = Path(raw_path)
     try:
-        return _read_file_session_view(
+        return read_match_session_view(
             file_path,
             source="local",
             view=view,
@@ -419,7 +411,7 @@ def _read_local_session_view(
             return stored
         if match is None:
             raise
-        return _read_file_session_view(
+        return read_match_session_view(
             match,
             source="archive",
             view=view,
@@ -460,6 +452,10 @@ def _read_thread_view(
             raise
         result = exc
         keys = None
+    if merge_native and environment_id is None and (keys is None or not keys.sessions):
+        sqlite_info = read_sqlite_logical_session(thread_id, base_dir=base_dir)
+        if sqlite_info is not None and sqlite_info.native_sessions:
+            keys = _mapped_keys(sqlite_info.native_sessions)
     try:
         cfg = resolve_archive_config(
             archive_dir=archive_dir, archive_index=archive_index

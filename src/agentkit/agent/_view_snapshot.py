@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from agentkit.agent._errors import SessionViewError
 from agentkit.agent._session_reader import decode_events, read_answer
+from agentkit.agent._view_archive_config import ArchiveMatch
 from agentkit.agent._view_chat import READER_TEMPLATES
 from agentkit.agent._view_decode import read_file_view
 from agentkit.agent._view_types import (
@@ -79,6 +81,31 @@ def read_file_session_view(
         provider=answer["provider"],
         total_lines=answer["total_lines"],
     )
+
+
+def read_match_session_view(
+    file: Path | ArchiveMatch,
+    *,
+    source: SessionSourceKind,
+    view: SessionViewKind,
+    start_line: int = 1,
+    end_line: int | None = None,
+    limit: int | None = None,
+) -> SessionView:
+    """Read a local path or archived match into a SessionView, preserving archive provider fallback."""
+    match = file if isinstance(file, ArchiveMatch) else ArchiveMatch(file)
+    session_view = read_file_session_view(
+        match.path,
+        match.read() if match.read else None,
+        source=source,
+        view=view,
+        start_line=start_line,
+        end_line=end_line,
+        limit=limit,
+    )
+    if session_view.provider is None and match.provider is not None:
+        return replace(session_view, provider=match.provider)
+    return session_view
 
 
 def decode_jsonl_session_view(

@@ -48,9 +48,7 @@ pub fn heard(call: &Event, answer: &Event) -> Option<String> {
 
 /// Gives the text a `send_to_user` or `message_user` call showed the user.
 pub fn sent_to_user(call: &Event, answer: &Event) -> Option<String> {
-    let tool = call.tool_name.as_deref()?;
-    let is_wrapper = tool == "execute";
-    if (!is_user_message_tool(tool) && !is_wrapper)
+    if !is_user_message_tool(call.tool_name.as_deref()?)
         || call.is_error == Some(true)
         || answer.is_error == Some(true)
     {

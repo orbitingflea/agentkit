@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -21,12 +22,11 @@ from agentkit.agent._view_archive import resolve_archived_for_session_id
 from agentkit.agent._view_archive_config import (
     UUID_RE,
     ArchiveConfig,
-    ArchiveMatch,
     resolve_archive_config,
     validate_archive_inputs,
     view_provider_name,
 )
-from agentkit.agent._view_archive_t3 import read_t3_archive
+from agentkit.agent._view_archive_t3 import decode_t3_archive_view, read_t3_archive
 from agentkit.agent._view_chat import READER_TEMPLATES
 from agentkit.agent._view_logical import (
     LogicalRunnerInfo,
@@ -42,15 +42,15 @@ from agentkit.agent._view_logical import (
     sort_runners,
     union_native_sessions,
 )
-from agentkit.agent._view_snapshot import read_file_session_view
+from agentkit.agent._view_snapshot import read_match_session_view
 from agentkit.agent._view_types import (
     SessionEvent,
-    SessionSourceKind,
     SessionView,
     SessionViewKind,
 )
 
 _T3_PREFIX = "orchestration_v2_projection_"
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _sqlite_native_for_thread(
@@ -181,6 +181,8 @@ def _enrich_runners_from_archive(
                 limit=1,
                 primary_only=True,
             )
+            if archived is not None:
+                _ = archived.view
         except SessionViewError:
             archived = None
         if archived is not None:
@@ -211,12 +213,13 @@ def _read_archive_logical_session(
     )
     if archived is None:
         return None
+    _ = archived.view
     parsed = parse_json_dict(archived.raw.decode("utf-8", errors="replace"))
     info = extract_t3thread1_logical_session(parsed, source="archive")
     return _enrich_runners_from_archive(info, config) if info is not None else None
 
 
-def _read_store_logical_session(thread_id: str) -> LogicalSessionInfo | None:
+def _read_store_single_thread(thread_id: str) -> LogicalSessionInfo | None:
     from agentkit._store_access import _sessions as store
     from agentkit._store_access._transcript import (
         T3_ARCHIVE_CONTENT_TYPE,
@@ -235,20 +238,28 @@ def _read_store_logical_session(thread_id: str) -> LogicalSessionInfo | None:
             parsed = parse_json_dict(data.decode("utf-8", errors="replace"))
             candidate: LogicalSessionInfo | None = None
             if media == T3_ARCHIVE_CONTENT_TYPE:
+                decode_t3_archive_view(data, view="messages", limit=1)
                 info = extract_t3thread1_logical_session(parsed, source="store")
                 if info is not None and info.thread_id == thread_id:
                     candidate = info
             elif media == T3_TRANSCRIPT_CONTENT_TYPE:
-                meta = parsed.get("sessionViewV1")
                 thread = parsed.get("thread")
-                resp_id = (
-                    thread.get("threadId") if isinstance(thread, Mapping) else None
-                )
-                if resp_id is not None and resp_id != thread_id:
+                if (
+                    not isinstance(thread, Mapping)
+                    or thread.get("threadId") != thread_id
+                ):
                     continue
+                meta = parsed.get("sessionViewV1")
                 if isinstance(meta, Mapping):
                     candidate = info_from_session_view_v1(
                         thread_id, meta, source="store"
+                    )
+                if candidate is None:
+                    candidate = LogicalSessionInfo(
+                        thread_id=thread_id,
+                        runners=(implicit_primary_runner(thread_id, ()),),
+                        native_sessions=(),
+                        source="store",
                     )
             if candidate is None:
                 continue
@@ -262,6 +273,32 @@ def _read_store_logical_session(thread_id: str) -> LogicalSessionInfo | None:
     except (OSError, StoreError) as exc:
         raise SessionViewError(f"could not read the artifact store: {exc}") from exc
     return best
+
+
+def _read_store_logical_session(thread_id: str) -> LogicalSessionInfo | None:
+    info = _read_store_single_thread(thread_id)
+    if info is None or len(info.runners) <= 1:
+        return info
+    updated: list[LogicalRunnerInfo] = []
+    for runner in info.runners:
+        if runner.native_sessions or runner.physical_thread_id == info.thread_id:
+            updated.append(runner)
+            continue
+        try:
+            sub = _read_store_single_thread(runner.physical_thread_id)
+        except SessionViewError:
+            sub = None
+        if sub is not None and sub.native_sessions:
+            updated.append(replace(runner, native_sessions=sub.native_sessions))
+        else:
+            updated.append(runner)
+    ordered = sort_runners(updated)
+    return LogicalSessionInfo(
+        thread_id=info.thread_id,
+        runners=ordered,
+        native_sessions=union_native_sessions(ordered, info.native_sessions),
+        source=info.source,
+    )
 
 
 def _read_live_t3_logical_session(
@@ -325,10 +362,13 @@ def list_session_runners(
     validate_archive_inputs(archive_dir=archive_dir, archive_index=archive_index)
     resolved_base = _resolve_t3_base_dir(base_dir)
 
+    fallback: LogicalSessionInfo | None = None
     if clean_env is None:
         sqlite_info = read_sqlite_logical_session(tid, base_dir=resolved_base)
         if sqlite_info is not None:
-            return sqlite_info
+            if len(sqlite_info.runners) > 1 or sqlite_info.native_sessions:
+                return sqlite_info
+            fallback = sqlite_info
 
     live_info = _read_live_t3_logical_session(
         tid,
@@ -336,10 +376,14 @@ def list_session_runners(
         environment_id=clean_env,
         timeout_seconds=timeout_seconds,
     )
-    if live_info is not None and (
-        len(live_info.runners) > 1 or live_info.native_sessions or clean_env is not None
-    ):
-        return live_info
+    if live_info is not None:
+        if (
+            len(live_info.runners) > 1
+            or live_info.native_sessions
+            or clean_env is not None
+        ):
+            return live_info
+        fallback = fallback or live_info
 
     if clean_env is None:
         cfg = resolve_archive_config(
@@ -348,14 +392,18 @@ def list_session_runners(
         if cfg.enabled:
             archive_info = _read_archive_logical_session(tid, cfg)
             if archive_info is not None:
-                return archive_info
+                if len(archive_info.runners) > 1 or archive_info.native_sessions:
+                    return archive_info
+                fallback = fallback or archive_info
         else:
             store_info = _read_store_logical_session(tid)
             if store_info is not None:
-                return store_info
+                if len(store_info.runners) > 1 or store_info.native_sessions:
+                    return store_info
+                fallback = fallback or store_info
 
-    if live_info is not None:
-        return live_info
+    if fallback is not None:
+        return fallback
     raise SessionViewError(f"no logical session metadata found for thread {tid!r}")
 
 
@@ -371,30 +419,6 @@ def _find_local_native_file(ref: PhysicalSessionRef) -> Path | None:
         if candidate == wanted:
             return path
     return None
-
-
-def _decode_file_match(
-    file: Path | ArchiveMatch,
-    *,
-    source: SessionSourceKind,
-    view: SessionViewKind,
-    start_line: int,
-    end_line: int | None,
-    limit: int | None,
-) -> SessionView:
-    match = file if isinstance(file, ArchiveMatch) else ArchiveMatch(file)
-    decoded = read_file_session_view(
-        match.path,
-        match.read() if match.read else None,
-        source=source,
-        view=view,
-        start_line=start_line,
-        end_line=end_line,
-        limit=limit,
-    )
-    if decoded.provider is None and match.provider is not None:
-        return replace(decoded, provider=match.provider)
-    return decoded
 
 
 def read_native_session_view(
@@ -413,7 +437,7 @@ def read_native_session_view(
     result: SessionView | None = None
     local_path = _find_local_native_file(ref)
     if local_path is not None:
-        result = _decode_file_match(
+        result = read_match_session_view(
             local_path,
             source="local",
             view=view,
@@ -430,7 +454,7 @@ def read_native_session_view(
                 ref.session_id, cfg, provider_hint=ref.provider
             )
             if match is not None:
-                decoded = _decode_file_match(
+                decoded = read_match_session_view(
                     match,
                     source="archive",
                     view=view,
@@ -483,6 +507,17 @@ def read_native_session_view(
     return replace(result, thread=thread_meta)
 
 
+def _ts_sort_key(ts: str) -> tuple[int, datetime, str]:
+    if not ts:
+        return (2, _EPOCH_UTC, "")
+    try:
+        dt = datetime.fromisoformat(ts)
+    except ValueError:
+        return (1, _EPOCH_UTC, ts)
+    utc = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    return (0, utc, "")
+
+
 def merge_native_views(
     thread_id: str,
     parts: Sequence[tuple[str | None, str, SessionView]],
@@ -491,13 +526,15 @@ def merge_native_views(
     limit: int | None,
 ) -> SessionView:
     """Merge multiple decoded physical native session views chronologically."""
-    keyed: list[tuple[tuple[int, str, int, int], SessionEvent]] = []
+    keyed: list[tuple[tuple[int, datetime, str, int, int], SessionEvent]] = []
     for part_idx, (_, _, part_view) in enumerate(parts):
-        last_ts = ""
+        last_key = (2, _EPOCH_UTC, "")
         for ev_idx, ev in enumerate(part_view.events):
             if ev.ts:
-                last_ts = ev.ts
-            keyed.append(((0 if last_ts else 1, last_ts, part_idx, ev_idx), ev))
+                last_key = _ts_sort_key(ev.ts)
+            keyed.append(
+                ((last_key[0], last_key[1], last_key[2], part_idx, ev_idx), ev)
+            )
     keyed.sort(key=lambda item: item[0])
     merged = tuple(ev for _, ev in keyed)
     if limit is not None:

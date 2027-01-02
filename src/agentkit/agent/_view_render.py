@@ -285,6 +285,7 @@ def render_session_view(
         and source.source == "archive"
         and source.provider == "t3"
         and source.thread
+        and "gaps" in source.thread
     ):
         prefix = json.dumps(
             {

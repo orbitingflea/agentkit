@@ -312,11 +312,15 @@ def parse_session_view_runners(
 def extract_native_from_rows(
     provider_rows: Sequence[Mapping[str, Any]],
     attempt_rows: Sequence[Mapping[str, Any]],
-    aliases: Sequence[Any] = (),
+    *,
+    thread_id: str | None = None,
+    subagent_rows: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[PhysicalSessionRef, ...]:
     drivers: dict[str, str] = {}
     refs: list[PhysicalSessionRef] = []
     for row in provider_rows:
+        if thread_id is not None and row.get("thread_id") != thread_id:
+            continue
         pt_id = _optional_str(row.get("provider_thread_id"))
         raw_driver = _optional_str(row.get("driver")) or _optional_str(
             row.get("provider")
@@ -351,6 +355,8 @@ def extract_native_from_rows(
                     )
                 )
     for row in attempt_rows:
+        if thread_id is not None and row.get("thread_id") != thread_id:
+            continue
         payload = parse_json_dict(row.get("payload_json"))
         native_id = clean_id(payload.get("nativeThreadId"))
         if native_id is None:
@@ -370,12 +376,27 @@ def extract_native_from_rows(
                     or _optional_str(payload.get("startedAt")),
                 )
             )
-    for alias in aliases:
-        if isinstance(alias, (list, tuple)) and len(alias) == 2:
-            provider = normalize_provider(alias[0])
-            uid = clean_id(alias[1])
-            if provider is not None and uid is not None:
-                refs.append(PhysicalSessionRef(provider=provider, session_id=uid))
+    for row in subagent_rows:
+        if thread_id is not None and row.get("child_thread_id") != thread_id:
+            continue
+        payload = parse_json_dict(row.get("payload_json"))
+        if (
+            thread_id is not None
+            and payload.get("childThreadId") is not None
+            and payload.get("childThreadId") != thread_id
+        ):
+            continue
+        if payload.get("driver") != "claudeAgent":
+            continue
+        native_ref = payload.get("nativeTaskRef")
+        if (
+            isinstance(native_ref, Mapping)
+            and native_ref.get("driver") == "claudeAgent"
+            and native_ref.get("strength") == "strong"
+        ):
+            native_id = clean_id(native_ref.get("nativeId"))
+            if native_id is not None:
+                refs.append(PhysicalSessionRef(provider="claude", session_id=native_id))
     return dedup_native_sessions(refs)
 
 
@@ -450,25 +471,21 @@ def extract_t3thread1_logical_session(
     *,
     source: Literal["archive", "store"],
 ) -> LogicalSessionInfo | None:
-    """Extract logical session runners and native sessions from a `t3thread1` payload."""
+    """Extract logical session runners and native sessions from a validated `t3thread1` payload."""
     if data.get("format") != T3_ARCHIVE_FORMAT:
         return None
     thread_id = clean_id(data.get("thread_id"))
     tables = data.get("tables")
     if thread_id is None or not isinstance(tables, Mapping):
         return None
-    metadata = data.get("metadata")
-    aliases = (
-        metadata.get("aliases", ())
-        if isinstance(metadata, Mapping) and isinstance(metadata.get("aliases"), list)
-        else ()
-    )
     provider_rows = tables.get(f"{_T3_PREFIX}provider_threads")
     attempt_rows = tables.get(f"{_T3_PREFIX}run_attempts")
+    subagent_rows = tables.get(f"{_T3_PREFIX}subagents")
     primary_native = extract_native_from_rows(
         provider_rows if isinstance(provider_rows, list) else (),
         attempt_rows if isinstance(attempt_rows, list) else (),
-        aliases=aliases,
+        thread_id=thread_id,
+        subagent_rows=subagent_rows if isinstance(subagent_rows, list) else (),
     )
     raw_runners = tables.get("fork_logical_session_runners")
     if not isinstance(raw_runners, list) or not raw_runners:
@@ -481,7 +498,7 @@ def extract_t3thread1_logical_session(
         )
     runners: list[LogicalRunnerInfo] = []
     for row in raw_runners:
-        if not isinstance(row, Mapping):
+        if not isinstance(row, Mapping) or row.get("thread_id") != thread_id:
             continue
         phys = clean_id(row.get("physical_thread_id"))
         if phys is None:

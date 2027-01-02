@@ -92,7 +92,7 @@ def _view_runners(args: argparse.Namespace) -> int:
             "provide exactly one thread target for --runners"
         )
     thread_id = args.thread if args.thread is not None else args.target
-    if not thread_id or _looks_like_path(thread_id):
+    if not thread_id or (args.thread is None and _looks_like_path(thread_id)):
         raise agentkit.agent.ConfigError("--runners requires a T3 thread ID")
     info = agentkit.agent.list_session_runners(
         thread_id,
