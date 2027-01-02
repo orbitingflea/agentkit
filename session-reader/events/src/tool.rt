@@ -154,4 +154,47 @@ mod tests {
         );
         assert_eq!(unwrapped("tool_call", "{\"name\":\"tool_search\"}"), "tool_call  {\"name\":\"tool_search\"}");
     }
+
+    #[test]
+    fn matches_only_t3_dialogue_tools() {
+        for name in [
+            "voice_speak",
+            "voice_release_draft",
+            "mcp__t3-code__voice_speak",
+            "mcp__t3_code__voice_release_draft",
+            "mcp__t3-code-direct__voice_speak",
+            "mcp_t3-code_voice_speak",
+            "t3-code/voice_speak",
+        ] {
+            assert!(is_speech(name), "{name}");
+        }
+        for name in [
+            "preview_voice_speak",
+            "mcp__t3-code__preview_voice_speak",
+            "mcp__other__voice_speak",
+            "mcp_other_voice_speak",
+            "other/voice_speak",
+            "other:voice_release_draft",
+        ] {
+            assert!(!is_speech(name), "{name}");
+        }
+        for name in [
+            "send_to_user",
+            "message_user",
+            "mcp__t3-code__send_to_user",
+            "mcp_t3-code_send_to_user",
+            "mcp__t3-code-direct__message_user",
+            "t3-code/send_to_user",
+        ] {
+            assert!(is_user_message_tool(name), "{name}");
+        }
+        for name in [
+            "preview_send_to_user",
+            "mcp__other__send_to_user",
+            "other/message_user",
+            "mcp_other_message_user",
+        ] {
+            assert!(!is_user_message_tool(name), "{name}");
+        }
+    }
 }
