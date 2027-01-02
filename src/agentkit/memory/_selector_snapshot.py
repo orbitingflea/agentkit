@@ -302,14 +302,11 @@ def format_conflict_group(
         lines.extend(warnings)
 
         live_item = items.get(mid)
-        if live_item is not None and warnings:
-            lines.append(
-                render("memory/catalog#current", line=format_note(live_item, prefix=""))
-            )
-        elif live_item is not None:
+        if live_item is not None:
+            template = "memory/catalog#current" if warnings else "memory/catalog#nested"
             lines.append(
                 render(
-                    "memory/catalog#nested",
+                    template,
                     line=format_note(live_item, prefix=""),
                     sources=_compact_sources(live_item.sources),
                 )

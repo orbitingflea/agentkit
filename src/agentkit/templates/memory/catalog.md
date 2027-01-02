@@ -8,7 +8,7 @@
 - [CONFLICT — verify both sources via `agentkit memory source show <id>` before acting]
 
 <!-- current -->
-    (current live ${line})
+    (current live ${line}) (sources: ${sources})
 
 <!-- unavailable -->
   * ${id} [unavailable — verify via `agentkit memory source show ${id}`]

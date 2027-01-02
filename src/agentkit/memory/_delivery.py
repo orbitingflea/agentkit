@@ -83,22 +83,29 @@ def _fits_post(text: str) -> bool:
 def _split_unit(
     unit: _RankedUnit, header: str, items: Mapping[str, SnapshotItem]
 ) -> list[_RankedUnit]:
-    """Split a conflict group that exceeds one post into parts that keep each pair whole.
+    """Split a conflict group that exceeds one post while keeping both sides together.
 
     Only the last part completes the group.
     """
     group = unit.conflict_group
-    if (
-        group is None
-        or len(group.records) < 2
-        or _fits_post(f"{header}\n{unit.rendered}")
-    ):
+    if group is None or _fits_post(f"{header}\n{unit.rendered}"):
         return [unit]
-    mid = len(group.records) // 2
+    if len(group.records) >= 2:
+        mid = len(group.records) // 2
+        halves = (group.records[:mid], group.records[mid:])
+    elif len(group.records) == 1 and len(group.records[0].resolved_partner_ids) >= 2:
+        rec = group.records[0]
+        mid = len(rec.resolved_partner_ids) // 2
+        halves = (
+            (replace(rec, resolved_partner_ids=rec.resolved_partner_ids[:mid]),),
+            (replace(rec, resolved_partner_ids=rec.resolved_partner_ids[mid:]),),
+        )
+    else:
+        return [unit]
     parts: list[_RankedUnit] = []
     for records, completes in (
-        (group.records[:mid], False),
-        (group.records[mid:], unit.completes_group),
+        (halves[0], False),
+        (halves[1], unit.completes_group),
     ):
         nodes = {node for rec in records for node in _record_node_ids(rec)}
         part = replace(
