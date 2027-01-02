@@ -122,17 +122,20 @@ class DeliveryEngine:
     def _find_log(
         self, tid: str, project_hint: str | None = None
     ) -> tuple[str, T.ThreadLog] | None:
+        require_allowed = False
         if project_hint is None:
             hint = getattr(self._wake_hint, "pair", None)
             if hint is not None and hint[0] == tid:
                 self._wake_hint.pair = None
-                project_hint = hint[1]
+                project_hint, require_allowed = hint[1], True
         if project_hint is not None:
             try:
                 return project_hint, self._core.thread_log(project_hint, tid)
             except (RuntimeError, FileNotFoundError):
                 pass
         if found := self._core.find_thread_by_id(tid, check_allowed=False):
+            if require_allowed and not self._core.is_project_allowed(found[0]):
+                return None
             return found[0], self._core.thread_log(found[0], tid)
         return None
 
