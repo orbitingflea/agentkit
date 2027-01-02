@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import fcntl
 import json
-import logging
 import math
 import os
 import stat
 import time
 from contextlib import AbstractContextManager, suppress
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import logging
 
 from agentkit.helper import Checkpoint, HookEvent, Mark, PartialTurn, State, Talk
 from agentkit.helper._active import ActiveSessions, helper_folders
@@ -390,7 +392,12 @@ class Root:
     def scan(
         self, log: logging.Logger | None = None
     ) -> tuple[State, list[Path], tuple[HookEvent, ...]] | None:
-        logger = logging.getLogger(__name__) if log is None else log
+        if log is None:
+            import logging
+
+            logger = logging.getLogger(__name__)
+        else:
+            logger = log
         state = self.load()
         crashes = state["crashes"]
         files: list[Path] = []

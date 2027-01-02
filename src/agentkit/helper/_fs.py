@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime
 import errno
 import fcntl
 import json
@@ -139,6 +138,8 @@ def parse_timestamp(raw: object) -> float | None:
         text = raw.strip()
         if not text or not any(ch in text for ch in ("T", "t", " ")):
             return None
+        import datetime
+
         try:
             dt = datetime.datetime.fromisoformat(text)
         except ValueError:

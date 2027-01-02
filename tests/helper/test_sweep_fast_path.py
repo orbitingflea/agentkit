@@ -31,6 +31,50 @@ _FORBIDDEN_SWEEP_MODULES = (
     "agentkit.agent",
 )
 
+_FORBIDDEN_IDLE_SWEEP_MODULES = (
+    *_FORBIDDEN_SWEEP_MODULES,
+    "agentkit.helper._workers",
+    "agentkit._slots",
+    "subprocess",
+    "logging",
+    "dataclasses",
+    "inspect",
+    "tempfile",
+    "shutil",
+    "datetime",
+)
+
+
+def _run_idle_sweep_probe(tree: Any) -> dict[str, Any]:
+    probe = """
+import json, sys
+from agentkit.cli import main
+
+rc = main(["helper", "sweep"])
+loaded = sorted(sys.modules)
+print(json.dumps({
+    "rc": rc,
+    "loaded": loaded,
+    "agent_mods": [m for m in loaded if m == "agentkit.agent" or m.startswith("agentkit.agent.")],
+}))
+"""
+    env = {
+        "HOME": str(tree.home),
+        "PATH": os.environ.get("PATH", ""),
+        "XDG_CONFIG_HOME": str(tree.config_home),
+        "XDG_STATE_HOME": str(tree.state_home),
+        "PYTHONPATH": str(_SRC),
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return json.loads(proc.stdout)
+
 
 def _run_sweep_probe(tree: Any) -> dict[str, Any]:
     probe = """
@@ -133,6 +177,98 @@ def test_sweep_skips_worker_and_agent_imports(tree: Any) -> None:
     assert [
         m for m in _FORBIDDEN_SWEEP_MODULES if m != "secrets" and m in loaded_prune
     ] == []
+
+
+def test_idle_sweep_skips_workers_slots_and_subprocess_imports(tree: Any) -> None:
+    # 1. Empty state folder (first full sweep creating .all-sessions) stays minimal.
+    empty_res = _run_idle_sweep_probe(tree)
+    assert empty_res["rc"] == 0
+    assert not empty_res["agent_mods"]
+    empty_loaded = set(empty_res["loaded"])
+    assert [m for m in _FORBIDDEN_IDLE_SWEEP_MODULES if m in empty_loaded] == []
+
+    # 2. Idle, paused (future retry_at), and locked roots still skip worker/slot/subprocess imports.
+    now = time.time()
+    idle = tree.root_for("s-idle", "memory")
+    (idle / "queue").mkdir(parents=True)
+    tree.write_state(idle, _checkpoint_state(0.0))
+    os.utime(idle / "state.json", (now - 60.0, now - 60.0))
+
+    paused = tree.root_for("s-paused", "memory")
+    tree.enqueue("s-paused", "memory", tree.event(session_id="s-paused"))
+    tree.write_state(paused, _checkpoint_state(now + 30.0))
+
+    locked = tree.root_for("s-locked", "memory")
+    tree.enqueue("s-locked", "memory", tree.event(session_id="s-locked"))
+    tree.write_state(locked, _checkpoint_state(0.0))
+
+    # Force a full idle sweep visiting s-idle, s-paused, and s-locked, then an indexed idle sweep.
+    (tree.state_root / "active" / ".all-sessions").unlink()
+    with open(locked / "lock", "a", encoding="utf-8") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        full_idle_res = _run_idle_sweep_probe(tree)
+        indexed_idle_res = _run_idle_sweep_probe(tree)
+
+    for res in (full_idle_res, indexed_idle_res):
+        assert res["rc"] == 0
+        assert not res["agent_mods"]
+        loaded = set(res["loaded"])
+        assert [m for m in _FORBIDDEN_IDLE_SWEEP_MODULES if m in loaded] == []
+
+    # 3. Direct empty work() and lazy _cli.subprocess attribute compatibility.
+    compat_probe = """
+import json, sys
+from agentkit.helper import _cli
+
+ok = _cli.work([], {})
+before_sub = "subprocess" in sys.modules
+before_workers = "agentkit.helper._workers" in sys.modules
+sub_mod = _cli.subprocess
+after_sub = "subprocess" in sys.modules
+print(json.dumps({
+    "ok": ok,
+    "before_sub": before_sub,
+    "before_workers": before_workers,
+    "after_sub": after_sub,
+    "same_mod": sub_mod is sys.modules["subprocess"],
+}))
+"""
+    env = {
+        "HOME": str(tree.home),
+        "PATH": os.environ.get("PATH", ""),
+        "XDG_CONFIG_HOME": str(tree.config_home),
+        "XDG_STATE_HOME": str(tree.state_home),
+        "PYTHONPATH": str(_SRC),
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", compat_probe],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    compat = json.loads(proc.stdout)
+    assert compat == {
+        "ok": True,
+        "before_sub": False,
+        "before_workers": False,
+        "after_sub": True,
+        "same_mod": True,
+    }
+
+    # 4. Non-idle sweep with a due root still imports _workers/_slots and spawns normally.
+    due = tree.root_for("s-due", "memory")
+    tree.enqueue("s-due", "memory", tree.event(session_id="s-due"))
+    tree.write_state(due, _checkpoint_state(now - 5.0))
+    with open(locked / "lock", "a", encoding="utf-8") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        due_res = _run_sweep_probe(tree)
+    assert due_res["rc"] == 0
+    assert due_res["spawned"] == [str(due)]
+    due_loaded = set(due_res["loaded"])
+    assert "agentkit.helper._workers" in due_loaded
+    assert "agentkit._slots" in due_loaded
 
 
 def test_sweep_clamps_retry_at_against_per_root_clock(

@@ -1,14 +1,14 @@
 """Detached worker runtime, batch dispatch, and non-blocking sweep."""
 
-import logging
+from __future__ import annotations
+
 import math
 import os
-import subprocess
 import sys
 import time
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentkit.helper import Config
 from agentkit.helper._active import RESERVED, ActiveSessions, helper_folders, subdirs
@@ -20,6 +20,10 @@ from agentkit.helper._config import (
 )
 from agentkit.helper._fs import home, open_regular
 from agentkit.helper._root import Root, retire_session, sweep_path
+
+if TYPE_CHECKING:
+    import logging
+    import subprocess  # noqa: F401
 
 # A worker stays with a busy root for this time. After it, each other root gets one batch.
 WORKER_S = 30.0
@@ -48,6 +52,29 @@ _ENV = (
 )
 
 
+def _log() -> logging.Logger:
+    import logging
+
+    return logging.getLogger(__name__)
+
+
+def _subprocess() -> Any:
+    mod = globals().get("subprocess")
+    if mod is None:
+        import subprocess as mod
+
+        globals()["subprocess"] = mod
+    return mod
+
+
+if not TYPE_CHECKING:
+
+    def __getattr__(name: str) -> Any:
+        if name == "subprocess":
+            return _subprocess()
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def _open_worker_log(roots: tuple[Path, ...]) -> int | None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
     for root in roots:
@@ -61,6 +88,7 @@ def _open_worker_log(roots: tuple[Path, ...]) -> int | None:
 
 def spawn(root: Path, *more: Path, extra_env: Iterable[str] = ()) -> bool:
     """Start one detached worker for all these roots."""
+    sub = _subprocess()
     roots = (root, *more)
     cmd = [sys.executable, "-P", "-m", "agentkit", "helper", "run"]
     cmd += map(str, roots)
@@ -68,20 +96,18 @@ def spawn(root: Path, *more: Path, extra_env: Iterable[str] = ()) -> bool:
     env = {k: os.environ[k] for k in keys if k in os.environ}
     args = [cmd[0], *(a.replace("$", "$$") for a in cmd[1:])]
     unit = ["systemd-run", *_UNIT, *(f"--setenv={k}" for k in env), "--", *args]
-    io: Any = {"env": env, "stdin": (n := subprocess.DEVNULL), "stdout": n, "stderr": n}
+    io: Any = {"env": env, "stdin": (n := sub.DEVNULL), "stdout": n, "stderr": n}
     try:
-        subprocess.run(unit, check=True, timeout=5, **io)
+        sub.run(unit, check=True, timeout=5, **io)
         return True
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, sub.SubprocessError):
         fd = _open_worker_log(roots)
         if fd is None:
-            logging.getLogger(__name__).warning(
-                "cannot open regular worker.log for %s", root
-            )
+            _log().warning("cannot open regular worker.log for %s", root)
             return False
         try:
             io |= {"cwd": "/", "stdout": fd, "stderr": fd}
-            subprocess.Popen(cmd, start_new_session=True, **io)
+            sub.Popen(cmd, start_new_session=True, **io)
             return True
         finally:
             os.close(fd)
@@ -93,7 +119,7 @@ def batch(root: Path, conf: Config, *, slot_poll_interval: float = 0.25) -> bool
     from agentkit.helper._stateful import run_stateful
     from agentkit.helper._stateless import run_stateless
 
-    log = logging.getLogger(__name__)
+    log = _log()
     r = Root(root)
     if r.scan(log) is None:
         return False
@@ -137,6 +163,8 @@ def run(root: Path, conf: Config, until: float = math.inf) -> None:
 
 def work(roots: list[Path], conf: Config) -> bool:
     """Run each root in turn in one worker slot per state folder."""
+    if not roots:
+        return True
     from agentkit.helper._workers import take_worker
 
     groups: dict[Path, list[Path]] = {}
@@ -145,7 +173,7 @@ def work(roots: list[Path], conf: Config) -> bool:
         try:
             state_root = Root(root).state_root
         except IndexError:
-            logging.getLogger(__name__).exception("worker failed for %s", root)
+            _log().exception("worker failed for %s", root)
             ok = False
             continue
         groups.setdefault(state_root, []).append(root)
@@ -160,7 +188,8 @@ def work(roots: list[Path], conf: Config) -> bool:
                 try:
                     run(root, conf, until)
                 except Exception:
-                    logging.getLogger(__name__).exception("worker failed for %s", root)
+                    log = _log()
+                    log.exception("worker failed for %s", root)
                     ok = False
         finally:
             lease.release()
@@ -210,11 +239,10 @@ def _spawn_workers(
     wait_s: float,
 ) -> list[Path]:
     """Split the ready roots between the free worker slots."""
-    from agentkit.helper._workers import claim_slots
-
     if not ready:
         return []
-    log = logging.getLogger(__name__)
+    from agentkit.helper._workers import claim_slots
+
     deadline = time.monotonic() + wait_s
     try:
         while not (claimed := claim_slots(state_root, cap, len(ready))):
@@ -222,7 +250,7 @@ def _spawn_workers(
                 return []
             time.sleep(_SWEEP_POLL_S)
     except OSError:
-        log.exception("worker slots unavailable in %s", state_root)
+        _log().exception("worker slots unavailable in %s", state_root)
         return []
     workers = len(claimed)
     ordered = ready
@@ -243,6 +271,7 @@ def _spawn_workers(
         try:
             ok = spawn(*share, extra_env=extra_env) is not False
         except Exception:
+            log = _log()
             log.exception("sweep spawn failed for %s", share)
         if ok:
             started.update(share)
@@ -259,7 +288,6 @@ def sweep(
     wait_s: float = 0.0,
 ) -> list[Path]:
     """Hand all ready roots to workers. Wait up to `wait_s` when no worker slot is free."""
-    log = logging.getLogger(__name__)
     base = home("XDG_STATE_HOME", ".local/state") if state_root is None else state_root
     now = time.time()
     ready: list[Path] = []
@@ -272,7 +300,7 @@ def sweep(
         try:
             paths = helper_folders(session)
         except OSError:
-            log.exception("cannot inspect session %s", session)
+            _log().exception("cannot inspect session %s", session)
             indexed = False
             continue
         session_active = False
@@ -291,6 +319,7 @@ def sweep(
                 if got:
                     ready.append(root)
             except Exception:
+                log = _log()
                 log.exception("cannot check %s", root)
         try:
             if full and session_active:
@@ -298,13 +327,13 @@ def sweep(
             elif not full and not session_active:
                 retire_session(session, now)
         except OSError:
-            log.exception("cannot index %s", session)
+            _log().exception("cannot index %s", session)
             indexed = False
     if indexed:
         try:
             index.set_complete(now)
         except OSError:
-            log.exception("cannot complete the index in %s", base)
+            _log().exception("cannot complete the index in %s", base)
     return _spawn_workers(base, ready, cap, tuple(extra_env), wait_s)
 
 

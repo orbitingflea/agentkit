@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import os
 from typing import Any
 
@@ -27,6 +26,8 @@ DEFAULT_REQUEST_PARALLELISM = 1
 
 
 def _warn_invalid(field: str, raw: Any, default: int) -> int:
+    import logging
+
     logging.getLogger(__name__).warning(
         "invalid %s %s; falling back to %d", field, safe_repr(raw), default
     )
